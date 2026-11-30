@@ -36,7 +36,7 @@ from ..keymaster_version import diagnose_keymaster_version
 _LOGGER = logging.getLogger(__name__)
 _TRACKER_KEY: Final = "_keymaster_version_issue_tracker"
 _ISSUE_PREFIX: Final = "keymaster_version_"
-_ASSOCIATION_ISSUE_PREFIX: Final = "keymaster_association_repair_"
+ASSOCIATION_ISSUE_PREFIX: Final = "keymaster_association_repair_"
 _INVALID_ASSOCIATION_ISSUE_PREFIX: Final = "keymaster_association_invalid_"
 _SELECTOR_ISSUE_PREFIX: Final = "keymaster_selector_repair_"
 _REMOVED_ENTRY_ISSUE_PREFIX: Final = "keymaster_selected_entry_removed_"
@@ -45,7 +45,11 @@ _REMOVED_ENTRY_ISSUE_PREFIX: Final = "keymaster_selected_entry_removed_"
 def _report_entry_repairs(
     hass: HomeAssistant, prefix: str, translation_key: str, entry_ids: set[str]
 ) -> None:
-    """Create one persistent, non-fixable issue for each affected entry."""
+    """Create one persistent issue for each affected entry.
+
+    Only the legacy-unresolved association issue has a fix flow.
+    """
+    fixable = prefix == ASSOCIATION_ISSUE_PREFIX
     for entry_id in sorted(entry_ids):
         if hass.config_entries.async_get_entry(entry_id) is None:
             continue
@@ -54,7 +58,8 @@ def _report_entry_repairs(
             DOMAIN,
             f"{prefix}{entry_id}",
             config_entry_id=entry_id,
-            is_fixable=False,
+            data={"entry_id": entry_id} if fixable else None,
+            is_fixable=fixable,
             is_persistent=True,
             issue_domain=DOMAIN,
             severity=IssueSeverity.WARNING,
@@ -185,7 +190,7 @@ class KeymasterVersionIssueTracker:
             removed_entry_ids,
         ) = self._collect_entry_issues(domain_data)
         entry_repairs = {
-            _ASSOCIATION_ISSUE_PREFIX: (
+            ASSOCIATION_ISSUE_PREFIX: (
                 "keymaster_association_repair",
                 association_repair_entry_ids,
             ),

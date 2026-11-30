@@ -58,7 +58,38 @@
     },
     "keymaster_association_repair": {
       "title": "Repair the Keymaster association for {entry_name}",
-      "description": "Rental Control entry **{entry_name}** has an unresolved legacy Keymaster selection; Rental Control does not automatically associate entries by name or entity ID. If the shared registry is not ready, wait for it to load or follow any separate shared registry Repair guidance first. Then open this entry's Options and select the intended Keymaster configuration. Until the association is verified, Rental Control withholds setting and clearing door codes. Verifying the selection cannot override blocked registry history. If protected legacy allocations have no independent record identifying their original Keymaster entry, the options form will also require an explicit assertion that the selected entry controls the same original physical lock. Known work from another Keymaster entry cannot be transferred by this assertion."
+      "fix_flow": {
+        "step": {
+          "associate": {
+            "title": "Link {entry_name} to its Keymaster lock",
+            "description": "Rental Control entry **{entry_name}** must be linked to its Keymaster lock before it can manage door codes. Choose the Keymaster lock it uses below (or set **Verified Keymaster configuration** in this entry's Options). If asked, confirm it is still the same physical lock. Calendar tracking keeps working until then.",
+            "data": {
+              "association_keymaster_entry_choice": "Verified Keymaster configuration",
+              "association_attest_same_original_lock": "I attest this is the same original physical lock"
+            },
+            "data_description": {
+              "association_keymaster_entry_choice": "Normally the same lock as \"Keymaster configuration to manage\" in this entry's Options.",
+              "association_attest_same_original_lock": "Check only if asked: confirms the selected Keymaster lock is the same physical lock that existing door codes were set on."
+            }
+          }
+        },
+        "error": {
+          "association_unavailable": "The protected association history is not ready; no selection was saved",
+          "association_invalid_history": "Saved association details or lock selector are incomplete or invalid; no association or lock selection was changed. See the saved Keymaster association Repair for guidance on preserving evidence. This release cannot safely reconstruct the association automatically.",
+          "association_repair_required": "The committed association history cannot be verified. No legacy lock selection was saved; reload after the protected registry is available.",
+          "association_replay_required": "A protected association transaction is awaiting configuration projection. Submit again to replay it safely.",
+          "association_conflict": "This association change could transfer or obscure existing work and was not saved",
+          "attestation_required": "Confirm explicitly that this is the same original physical lock to associate legacy work",
+          "attestation_unused": "The same-lock assertion applies only when associating unresolved legacy work",
+          "invalid_association": "The association selection is invalid",
+          "invalid_candidate": "Select an existing, enabled Keymaster configuration"
+        },
+        "abort": {
+          "entry_not_found": "This Rental Control entry no longer exists.",
+          "entry_not_loaded": "This Rental Control entry is not loaded. Reload it and try again.",
+          "no_longer_unresolved": "This entry's Keymaster association is already resolved."
+        }
+      }
     },
     "keymaster_selector_repair": {
       "title": "Restore the Keymaster lock selector for {entry_name}",
@@ -147,7 +178,7 @@
           "code_buffer_before": "Minutes before check-in time to activate the lock code (0 = no buffer)",
           "code_buffer_after": "Minutes after checkout time to deactivate the lock code (0 = no buffer)",
           "date_only": "Displays each reservation as a single all-day block. Guest arrival and departure times are hidden from the calendar.",
-          "association_keymaster_entry_choice": "Choose a Keymaster entry by configuration ID. Disabled entries remain listed by ID but are rejected when saving. Explicitly lockless keeps calendar-only behavior.",
+          "association_keymaster_entry_choice": "Select the Keymaster lock this entry manages, normally the same lock as \"Keymaster configuration to manage\". Disabled entries are listed but rejected when saving. Explicitly lockless keeps calendar-only behavior.",
           "association_attest_same_original_lock": "This is a historical operator assertion used only for unresolved legacy allocations on a recreated Keymaster entry. It does not confirm a clear, release a code, or transfer work from a known entry."
         }
       }

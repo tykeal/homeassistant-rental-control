@@ -72,6 +72,8 @@ from ..const import DEFAULT_TRIM_NAMES
 from ..const import LOCK_ENTRY_NONE
 from ..const import LOCK_MANAGER
 from ..const import MIN_NAME_LENGTH
+from .association_choices import association_choice_options
+from .association_choices import legacy_keymaster_entry_id
 from .availability import protected_association_backend_registered
 from .models import SchemaBuildContext
 
@@ -362,6 +364,33 @@ def _options_fields(context: SchemaBuildContext) -> dict[Any, Any]:
     return fields
 
 
+def _legacy_preselect(context: SchemaBuildContext) -> str | None:
+    """Preselect the legacy lock only when its title round-trips exactly.
+
+    The legacy selector is displayed as a title and converted back on save,
+    so a duplicated title could otherwise rewrite it to another lock.
+    """
+    entry = (
+        context.hass.config_entries.async_get_entry(context.entry_id)
+        if context.entry_id is not None
+        else None
+    )
+    if entry is None:
+        return None
+    lockname = entry.data.get(CONF_LOCK_ENTRY)
+    candidate_id = legacy_keymaster_entry_id(context.hass, lockname)
+    candidate = (
+        context.hass.config_entries.async_get_entry(candidate_id)
+        if candidate_id is not None
+        else None
+    )
+    if candidate is None or (
+        lock_entry_convert(context.hass, candidate.title, True) != lockname
+    ):
+        return None
+    return candidate.entry_id
+
+
 def _association_fields(context: SchemaBuildContext) -> dict[Any, Any]:
     """Offer explicit entry identity and an initially unselected assertion."""
     data = context.defaults or {}
@@ -371,6 +400,11 @@ def _association_fields(context: SchemaBuildContext) -> dict[Any, Any]:
         and association.mode is AssociationMode.EXPLICIT_LOCKLESS
     ):
         default_choice = ASSOCIATION_CHOICE_LOCKLESS
+    elif (
+        association is not None
+        and association.mode is AssociationMode.LEGACY_UNRESOLVED
+    ):
+        default_choice = _legacy_preselect(context) or ASSOCIATION_CHOICE_NO_CHANGE
     else:
         selected_entry = (
             association.verified_keymaster_entry_id if association is not None else None
@@ -381,17 +415,9 @@ def _association_fields(context: SchemaBuildContext) -> dict[Any, Any]:
             else ASSOCIATION_CHOICE_NO_CHANGE
         )
 
-    choices = [
-        ASSOCIATION_CHOICE_NO_CHANGE,
-        ASSOCIATION_CHOICE_LOCKLESS,
-    ]
-    for entry in sorted(
-        context.hass.config_entries.async_entries(LOCK_MANAGER),
-        key=lambda item: (item.title.casefold(), item.entry_id),
-    ):
-        choices.append(entry.entry_id)
-    if isinstance(default_choice, str) and default_choice not in choices:
-        choices.append(default_choice)
+    choices = association_choice_options(
+        context.hass, include_no_change=True, extra_choice=default_choice
+    )
 
     return {
         probatio.Optional(

@@ -9,13 +9,14 @@ upgrade:
 
     Existing Keymaster-backed Rental Control entries must be re-linked to
     their Keymaster lock after upgrading. A Home Assistant Repair prompts
-    you to select the Keymaster entry in the integration's Options. Until
-    you do, Rental Control will not create, change, or clear door codes
-    and hides existing codes from its sensors. Calendar tracking keeps
-    working, and codes already on the lock are left untouched.
+    you to do this: select **Fix** on the Repair and choose the Keymaster
+    lock (or use the integration's Options). Until you do, Rental
+    Control will not create, change, or clear door codes and hides
+    existing codes from its sensors. Calendar tracking keeps working, and
+    codes already on the lock are left untouched.
 
     If Rental Control cannot confirm an entry's lock history (for example,
-    after the Keymaster entry was recreated), Options also asks you to
+    after the Keymaster entry was recreated), you are also asked to
     confirm it is still the same physical lock.
 
     Door-code tracking data is migrated to a new format automatically, so

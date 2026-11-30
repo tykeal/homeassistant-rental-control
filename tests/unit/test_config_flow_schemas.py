@@ -14,6 +14,7 @@ from homeassistant.const import CONF_URL
 from homeassistant.const import CONF_VERIFY_SSL
 import probatio
 from probatio import ALLOW_EXTRA
+import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.rental_control.config_flow import RentalControlFlowHandler
@@ -230,11 +231,14 @@ def test_association_options_list_entry_ids_and_disabled_candidates(
     options = selector.config["options"]
 
     assert selector.config["translation_key"] == CONF_ASSOCIATION_ENTRY_CHOICE
-    assert options[:2] == [
+    assert _select_options(selector)[:2] == [
         ASSOCIATION_CHOICE_NO_CHANGE,
         ASSOCIATION_CHOICE_LOCKLESS,
     ]
-    assert set(options[2:]) == {"km-one", "km-two"}
+    assert {option["value"]: option["label"] for option in options[2:]} == {
+        "km-one": "Same Name (km-one)",
+        "km-two": "Same Name (km-two)",
+    }
     assert _schema_key(schema, CONF_ASSOCIATION_ATTEST_SAME_LOCK).default() is False
 
 
@@ -253,6 +257,73 @@ def test_legacy_unresolved_options_default_to_no_change(hass: "HomeAssistant") -
         _schema_key(schema, CONF_ASSOCIATION_ENTRY_CHOICE).default()
         == ASSOCIATION_CHOICE_NO_CHANGE
     )
+
+
+def _legacy_rc_entry(hass: "HomeAssistant") -> MockConfigEntry:
+    """Add an unresolved RC entry whose stored selector is a lockname."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Rental",
+        data={CONF_LOCK_ENTRY: "front_door"},
+        entry_id="rc-entry",
+    )
+    entry.add_to_hass(hass)
+    return entry
+
+
+@pytest.mark.parametrize(
+    ("keymaster_entries", "expected"),
+    [
+        ([("km-front", "Front Door", "front_door", None)], "km-front"),
+        (
+            [
+                ("km-front", "Front Door", "front_door", None),
+                ("km-copy", "Front Door Copy", "front_door", None),
+            ],
+            ASSOCIATION_CHOICE_NO_CHANGE,
+        ),
+        (
+            [("km-front", "Front Door", "front_door", ConfigEntryDisabler.USER)],
+            ASSOCIATION_CHOICE_NO_CHANGE,
+        ),
+        ([("km-back", "Back Door", "back_door", None)], ASSOCIATION_CHOICE_NO_CHANGE),
+        (
+            [
+                ("km-other", "Front Door", "other_door", None),
+                ("km-front", "Front Door", "front_door", None),
+            ],
+            ASSOCIATION_CHOICE_NO_CHANGE,
+        ),
+    ],
+    ids=["unique", "ambiguous", "disabled", "no-match", "duplicate-title"],
+)
+def test_legacy_unresolved_options_preselect_only_unique_match(
+    hass: "HomeAssistant",
+    keymaster_entries: list[tuple[str, str, str, ConfigEntryDisabler | None]],
+    expected: str,
+) -> None:
+    """Default to the one enabled Keymaster entry the legacy lockname names."""
+    hass.data[DOMAIN] = {PROTECTED_REGISTRY_STORE: object()}
+    for entry_id, title, lockname, disabled_by in keymaster_entries:
+        MockConfigEntry(
+            domain=LOCK_MANAGER,
+            title=title,
+            data={"lockname": lockname},
+            entry_id=entry_id,
+            disabled_by=disabled_by,
+        ).add_to_hass(hass)
+    rc_entry = _legacy_rc_entry(hass)
+
+    schema = _get_schema(hass, {}, dict(rc_entry.data), rc_entry.entry_id)
+    choice_key = _schema_key(schema, CONF_ASSOCIATION_ENTRY_CHOICE)
+
+    assert choice_key.default() == expected
+    labels = {
+        option["value"]: option["label"]
+        for option in schema.schema[choice_key].config["options"]
+    }
+    for entry_id, title, _lockname, _disabled_by in keymaster_entries:
+        assert labels[entry_id].startswith(title)
 
 
 def test_association_options_are_hidden_without_protected_backend(
