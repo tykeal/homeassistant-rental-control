@@ -867,7 +867,11 @@ async def test_entry_repairs_identify_each_entry_and_follow_renames(
             assert issue.translation_placeholders == {"entry_name": entry.title}
             assert issue.is_persistent
             assert not issue.is_fixable
-            for filename in ("strings.json", "translations/en.json"):
+            for filename in (
+                "strings.json",
+                "translations/en.json",
+                "translations/fr.json",
+            ):
                 translated = json.loads((integration_path / filename).read_text())[
                     "issues"
                 ][translation_key]
