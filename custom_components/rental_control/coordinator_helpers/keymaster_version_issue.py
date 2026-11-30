@@ -21,6 +21,7 @@ from homeassistant.helpers.issue_registry import async_get as async_get_issue_re
 
 from ..allocator.associations import AssociationMode
 from ..allocator.associations import AssociationTuple
+from ..allocator.entry_info import entry_name
 from ..const import COORDINATOR
 from ..const import DOMAIN
 from ..const import LOCK_ENTRY_NONE
@@ -46,6 +47,8 @@ def _report_entry_repairs(
 ) -> None:
     """Create one persistent, non-fixable issue for each affected entry."""
     for entry_id in sorted(entry_ids):
+        if hass.config_entries.async_get_entry(entry_id) is None:
+            continue
         async_create_issue(
             hass,
             DOMAIN,
@@ -56,6 +59,7 @@ def _report_entry_repairs(
             issue_domain=DOMAIN,
             severity=IssueSeverity.WARNING,
             translation_key=translation_key,
+            translation_placeholders={"entry_name": entry_name(hass, entry_id)},
         )
 
 
