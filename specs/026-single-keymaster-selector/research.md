@@ -143,9 +143,32 @@ removal whose tombstone carries a known resolution kind, so adding the two
 kinds to `_RESOLUTION_KINDS` is enough.
 
 `association_released` is not `clear_confirmed`. Evidence from B therefore
-never confirms a clear on A. No `association_references` change is needed:
-the only reader of original-entry evidence is the independent-proof path,
-which is removed (R3).
+never confirms a clear on A.
+
+**Original-entry evidence**: `association_references._original_proven_references`
+reads every tombstone, whatever its resolution kind. It feeds
+`original_keymaster_entry_for_references`, which the validator still uses
+for retained independent-proof history (`registry_association_transitions`)
+and which runtime re-fencing relies on. The new tombstones stay compatible
+because, like the existing `owner_released` ones:
+
+- they copy the tombstoned fence's `original_km_entry_id`, `owner_ref` and
+  source-fence fields verbatim
+- so `_original_proven_references` derives exactly the reference-to-original
+  mapping the fence already proved
+- no new mapping is created, so retained proofs cannot become ambiguous or
+  point at the wrong lock
+
+Re-created re-key fences carry K, the entry's verified lock, and new
+references that no historical proof names. After a switch, E is never
+LEGACY_UNRESOLVED again, so the new tombstones never feed a new
+independent-proof validation. No `association_references` code change is
+needed.
+
+Regression tests load a development-build envelope that has an
+independent-proof transaction in its history, run a switch and a re-key,
+and check that history validation and `original_keymaster_entry_for_references`
+results are unchanged.
 
 **Transaction construction**: the snapshot commit allocates the transaction
 ID and generation inside staging (`registry_snapshot.py`). An
@@ -160,17 +183,33 @@ ID and generation inside staging (`registry_snapshot.py`). An
   `association.apply_association_selection` does today, so the commit is
   called with `operation_lock_held=True`.
 
-**In-flight writes to A**: removing owners makes the commit take A's slot
-transition locks with `wait=False`.
+**In-flight writes to A**: a switch does not take A's slot transition locks.
 
-- If an operation on A is in flight, the commit returns
-  `slot_operation_busy`, and the flow reports `association_unavailable` ("try
-  again shortly").
-- This keeps the existing guarantee that an operation finishing later cannot
-  resurrect tracking.
-- The wait is bounded: Keymaster service calls already run under
-  `confirmation_timeout` (`keymaster_service_helpers.py`), so the lock is
-  never waited on indefinitely and FR-011 holds.
+- `owner_transition_slots` covers only allocation-fenced owners, and a
+  stalled service dispatch can hold a slot lock with no time bound (only the
+  confirmation wait has a timeout). Waiting, or failing busy, would let a
+  dead lock A block the switch, which FR-011 forbids.
+- `lock_link_transition` therefore passes the owner-transition lock step an
+  empty set for E's references released by a switch, through a new
+  `SnapshotCommitHooks.unlocked_released_refs` field that
+  `owner_transition_slots` subtracts from its released set (plan Phase 2). It applies to all of
+  them: unfenced owners, pending-clear-only fences and allocation fences.
+- Safety comes from the existing intent revalidation instead.
+  `VerifiedOperationIntent.async_call` re-checks
+  `async_is_current()` after dispatch. `_intent_is_current` compares the
+  association tuple, the store snapshot and the owner fence, and the switch
+  changes all three. So any operation for E on A that finishes after the
+  switch raises `operation_invalidated_after_dispatch` and records nothing.
+- Implementation must confirm that every post-dispatch registry write for a
+  verified operation runs only after that re-check, inside the same
+  commit. Tests:
+  - a dispatch on A that stalls across the switch, then completes
+  - a dispatch that completes just before the switch commit
+  In both cases E must have no tracking for A afterwards, and the switch is
+  never blocked.
+- A re-key still takes K's slot locks normally. K is live, and a busy result
+  only defers the re-key to the next refresh, with codes withheld until
+  then.
 
 **Rationale**: The current rules allow owner loss only through an
 `owner_released` tombstone of an existing allocation fence
@@ -246,8 +285,13 @@ under an earlier lock's slug. Renaming that tracking to K would attribute
 another lock's codes to K. It is left as-is, exactly as today.
 
 A missing or blank copy means the runtime lock name was `None`, so any
-owners are lockless. Only the copy is refreshed. The validator rejects a
-re-key that would put two of E's owners on the same (K, slot).
+owners are lockless. Only the copy is refreshed.
+
+Shared ownership of one code and slot by several owners is valid
+(`allocator/registry.py`) and is preserved. The validator rejects only a
+re-key whose rewritten identity key collides with an existing owner identity
+of E. It also rejects one that would give a (K, slot) conflicting
+allocations with different codes.
 
 **Reload loop guard**: `_handle_config_entry_change` fires for every
 config-entry change, including RC reloads.
@@ -303,7 +347,10 @@ While the key is present:
   "store ready" signal exists, and the check costs one dictionary lookup
   while the key is absent.
 
-The same refresh-time retry covers a re-key that failed (R5).
+The same refresh-time retry covers a re-key that failed (R5). A
+refresh-time commit schedules the entry reload itself. It does not rely on
+`update_listener`, which `async_setup_entry` registers only after the first
+refresh (plan Phase 1).
 
 Likewise, `explicit_lockless` submitted for an upgraded entry with no lock
 name is treated as unchanged. Unrelated saves therefore never need the

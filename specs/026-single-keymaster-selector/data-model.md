@@ -54,9 +54,9 @@ New config key `pending_keymaster_entry_id` (`CONF_PENDING_KEYMASTER_ENTRY_ID`):
 | New, pending | (reconcile) | link | LEGACY gen 0 to VERIFIED(K); no references |
 
 Choosing a disabled K that is not the current link is rejected. Any lock
-change with the store not READY, or with a slot on the previous lock busy, is
-rejected with `association_unavailable`. A change saved while the RC entry is
-not loaded commits and applies on the next load.
+change with the store not READY is rejected with `association_unavailable`.
+A change saved while the RC entry is not loaded commits and applies on the
+next load.
 
 ## Derived lock name
 

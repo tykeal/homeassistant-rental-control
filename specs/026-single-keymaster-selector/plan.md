@@ -109,6 +109,8 @@ custom_components/rental_control/
 │   ├── lock_link_transition.py    # NEW: switch release / rename re-key snapshot commit
 │   ├── registry_lock_link_rules.py# NEW: validator rule for those two transitions
 │   ├── registry_safety_models.py  # resolution kinds association_released / association_rekeyed
+│   ├── registry_snapshot.py       # SnapshotCommitHooks.unlocked_released_refs field
+│   ├── registry_snapshot_owner_transitions.py # drop those refs from the released lock set
 │   └── registry_safety_transitions.py # call the new rule in _validate_ledger_transition
 ├── __init__.py                    # call reconcile in setup; reload on link change
 ├── strings.json, translations/en.json, translations/fr.json
@@ -156,6 +158,17 @@ green.
      a no-op until Phase 3.
   3. Copy refresh or re-key (FR-005, FR-015). See Phase 4. The hook is a no-op
      until Phase 4. Until then a stale copy just withholds codes.
+  - Rebinding after a refresh-time commit. `async_setup_entry` registers the
+    update listener only after the first refresh (`_async_start_coordinator`
+    runs `async_config_entry_first_refresh`). A reconcile that commits a new
+    tuple during a refresh therefore schedules the rebuild itself:
+    - If the entry is already `LOADED`, it calls
+      `hass.config_entries.async_schedule_reload`.
+    - If not, it is the first refresh inside setup. It sets
+      `coordinator.lock_link_reload_pending`, and `async_setup_entry`, right
+      after `add_update_listener`, schedules the reload when the flag is set.
+    - Tests cover completion during the first refresh and during a later
+      refresh, and check that codes resume after the reload.
 - `keymaster_version_issue.py`: stop raising `keymaster_selector_repair`. Keep
   its prefix in the stale-issue cleanup map with an empty set so existing
   issues are deleted (FR-015).
@@ -223,8 +236,14 @@ green.
   mode, the Keymaster ID and the copy. It uses `async_commit_registry_snapshot`
   with `operation_lock_held=True` (the caller holds `_mutation_lock`) and
   `SnapshotCommitHooks`:
-  - `mutate` releases or re-keys E's owners. It also drops E's pending
-    adoption state and forced-release holds.
+  - `mutate` releases or re-keys E's owners in the staged registry only. On
+    a switch it also drops E's forced-release holds. A re-key keeps them and
+    rewrites their lock-name key segment.
+  - E's pending-adoption fields (`_pending_adoption`,
+    `_pending_adoption_slots`) live outside the staged registry. They are
+    staged separately and cleared only in `publish_state` after the commit is
+    acknowledged, following `registry_mutation`. A failed commit therefore
+    leaves live state untouched.
   - On a switch, `exclusions` comes from a provider that wraps the live
     exclusion snapshot provider and filters out E's records. The config
     projection that writes the new tuple also drops E's `CONF_EXCLUDED_SLOTS`
@@ -247,15 +266,28 @@ green.
   - `authorize_owner_transition` checks that only E's owners changed.
   - It returns the committed result and whether E tracked any lock-bound
     owner or fence before the commit (this drives the FR-012 notice).
-  - A `slot_operation_busy` result from A's transition locks maps to
-    `association_unavailable` ("try again shortly"). It is bounded by the
-    existing Keymaster confirmation timeouts (research R4).
+  - A switch passes an empty owner-transition lock set for E's released
+    references, so a dead or stalled lock A never blocks it. Live
+    `async_commit_registry_snapshot` always locks every released fenced
+    reference, so this needs one small hook: a new
+    `SnapshotCommitHooks.unlocked_released_refs: frozenset[str]` (default
+    empty) that `owner_transition_slots` subtracts from `released` only.
+    `lock_link_transition` sets it to E's released references on a switch,
+    never on a re-key. Unit tests show the default is unchanged and that
+    references outside the set (including other entries') are still locked. A late
+    completion is rejected by the existing post-dispatch intent revalidation
+    (`operation_invalidated_after_dispatch`, research R4 In-flight writes). A
+    re-key takes K's locks normally; busy defers it to the next refresh.
 - Tests: new `tests/unit/test_registry_lock_link_rules.py` (accept and reject
   matrix, other-entry isolation, `clear_confirmed` never produced) and
   `tests/integration/test_lock_link_transition.py`. The integration test
   covers a switch with fenced, unfenced and forced-release owners and pending
-  clears, a switch with a hung operation on A, a re-key, and interruption
-  replay.
+  clears, plus a switch while a dispatch to A is stalled. That dispatch then
+  completes, and E must have no tracking for A and the switch must not be
+  blocked. It also covers a re-key that keeps forced-release owners, a failed
+  commit that leaves pending adoption untouched, development-build
+  independent-proof history surviving a switch and a re-key, and
+  interruption replay.
 
 ### Phase 3: Single lock field (create, Options) without attestation
 
@@ -372,8 +404,9 @@ Two commits, each green with its own test updates:
     untouched.
   - If the copy is missing or blank, or nothing is under its slug, refresh
     the copy with a tuple-only commit.
-  - The validator rejects a re-key that would put two of E's owners on the
-    same slot of K.
+  - Same-code shared owners of one slot remain valid. The validator rejects
+    only an identity-key collision with an existing owner of E, or a
+    conflicting allocation (a different code) on the same (K, slot).
   The new tuple has the same ID, the copy set to the Keymaster lock name and
   the generation incremented. Then project it to config. If the store is not
   ready or a slot is busy, codes stay withheld and the next refresh retries.

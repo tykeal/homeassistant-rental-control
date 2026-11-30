@@ -37,7 +37,7 @@ satisfy. Internal module boundaries are in [../plan.md](../plan.md).
 | unchanged / `decide_later` while unlinked | Other options saved; link unchanged; no notice | none |
 | `decide_later` in a Repair Fix | Flow closes; Repair stays | none |
 | A newly chosen disabled entry | Rejected | `base: keymaster_entry_disabled` |
-| Any lock change, store not READY or previous-lock slot busy | Rejected; nothing saved | `base: association_unavailable` ("try again shortly") |
+| Any lock change, store not READY | Rejected; nothing saved | `base: association_unavailable` ("try again shortly") |
 | Any lock change while the RC entry is not loaded | Saved; applies on next load | none |
 | Confirm, add-lock, or switch | Saved; entry reloads | none |
 | Switch with tracking on the previous lock | Saved + one notice | none |

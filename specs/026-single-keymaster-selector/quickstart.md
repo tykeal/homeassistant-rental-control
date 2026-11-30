@@ -50,9 +50,9 @@ uv run pytest tests/unit/test_config_flow.py tests/unit/test_config_flow_schemas
    forced-release hold. Select B. One commit happens, with no service calls
    to A. E has no lock-bound owners or fences left. Tombstones are
    `association_released`. Another entry on A is untouched. Exactly one
-   notice is shown and B receives codes. With an operation on A still in
-   flight, the save is rejected with `association_unavailable` until it times
-   out.
+   notice is shown and B receives codes. With a dispatch to A stalled, the
+   switch still commits at once. When that dispatch later completes, it is
+   rejected as `operation_invalidated_after_dispatch` and records nothing.
 7. **Remove the lock (US3.4)**: Linked to A, select lockless. Same release
    and notice. No notice is shown when nothing was tracked.
 8. **Unchanged save (US3.5)**: No transaction and no notice.
@@ -79,7 +79,9 @@ uv run pytest tests/unit/test_config_flow.py tests/unit/test_config_flow_schemas
     commits. If the re-key fails, no reload loop occurs and the next refresh
     retries.
     An attested, unfenced v4.0.3 owner confirmed before the rename has an
-    allocation fence afterwards and can still be released. A switch or re-key
+    allocation fence afterwards and can still be released. Forced-release
+    owners survive the re-key. Two owners sharing one code and slot are
+    re-keyed without rejection. A switch or re-key
     whose observed alias shares code and slot with another entry's owner on a
     different lock is accepted.
     Owners, aliases and fences carry the new name. The pending clear survives
