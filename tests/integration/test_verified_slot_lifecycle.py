@@ -58,6 +58,7 @@ from custom_components.rental_control.const import CONF_ASSOCIATION_TRANSACTION_
 from custom_components.rental_control.const import CONF_LOCK_ENTRY
 from custom_components.rental_control.const import CONF_VERIFIED_KEYMASTER_ENTRY_ID
 from custom_components.rental_control.const import DOMAIN
+from custom_components.rental_control.const import LOCK_ENTRY_NONE
 from custom_components.rental_control.const import PROTECTED_REGISTRY_STORE
 from custom_components.rental_control.coordinator_helpers import keymaster_version_issue
 from custom_components.rental_control.coordinator_helpers.coordinator_setup_shell import (
@@ -804,6 +805,131 @@ async def test_setup_unload_entry_tracks_selected_keymaster_version_issue(
     selected._async_set_state(hass, ConfigEntryState.NOT_LOADED, None)
     hass.data[loader.DATA_INTEGRATIONS].pop("keymaster", None)
     await hass.async_block_till_done()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("translation_key", "entry_data"),
+    [
+        ("keymaster_association_repair", {CONF_LOCK_ENTRY: "lock.legacy"}),
+        ("keymaster_association_invalid", {CONF_ASSOCIATION_GENERATION: 1}),
+        (
+            "keymaster_selector_repair",
+            {
+                CONF_ASSOCIATION_MODE: AssociationMode.VERIFIED,
+                CONF_ASSOCIATION_GENERATION: 1,
+                CONF_ASSOCIATION_TRANSACTION_ID: _TX,
+                CONF_VERIFIED_KEYMASTER_ENTRY_ID: "selected-keymaster",
+            },
+        ),
+        (
+            "keymaster_selected_entry_removed",
+            {
+                CONF_LOCK_ENTRY: "lock.removed",
+                CONF_ASSOCIATION_MODE: AssociationMode.VERIFIED,
+                CONF_ASSOCIATION_GENERATION: 1,
+                CONF_ASSOCIATION_TRANSACTION_ID: _TX,
+                CONF_VERIFIED_KEYMASTER_ENTRY_ID: "removed-keymaster",
+            },
+        ),
+    ],
+)
+async def test_entry_repairs_identify_each_entry_and_follow_renames(
+    hass, translation_key: str, entry_data: dict[str, Any]
+) -> None:
+    """Repairs display current RC titles without changing per-entry identity."""
+    selected = MockConfigEntry(
+        domain="keymaster", entry_id="selected-keymaster", title="Shared lock"
+    )
+    selected.add_to_hass(hass)
+    entries = [
+        MockConfigEntry(domain=DOMAIN, title=title, data=entry_data)
+        for title in ("Lake House", "City Flat")
+    ]
+    hass.data[DOMAIN] = {PROTECTED_REGISTRY_STORE: object()}
+    registry = async_get_issue_registry(hass)
+    for entry in entries:
+        entry.add_to_hass(hass)
+        entry._async_set_state(hass, ConfigEntryState.LOADED, None)
+        hass.data[DOMAIN][entry.entry_id] = {}
+        keymaster_version_issue.register_keymaster_version_tracking(
+            hass, entry.entry_id
+        )
+    try:
+        integration_path = Path(keymaster_version_issue.__file__).parents[1]
+        for entry in entries:
+            issue = registry.async_get_issue(
+                DOMAIN, f"{translation_key}_{entry.entry_id}"
+            )
+            assert issue is not None
+            assert issue.config_entry_id == entry.entry_id
+            assert issue.translation_key == translation_key
+            assert issue.translation_placeholders == {"entry_name": entry.title}
+            assert issue.is_persistent
+            assert not issue.is_fixable
+            for filename in ("strings.json", "translations/en.json"):
+                translated = json.loads((integration_path / filename).read_text())[
+                    "issues"
+                ][translation_key]
+                for field in ("title", "description"):
+                    assert entry.title in translated[field].format(
+                        **issue.translation_placeholders
+                    )
+
+        renamed, other = entries
+        issue_id = f"{translation_key}_{renamed.entry_id}"
+        original_issue = registry.async_get_issue(DOMAIN, issue_id)
+        assert original_issue is not None
+        created = original_issue.created
+        hass.config_entries.async_update_entry(renamed, title="Lakeside Cottage")
+        await hass.async_block_till_done()
+        updated = registry.async_get_issue(DOMAIN, issue_id)
+        assert updated is not None
+        assert updated.translation_placeholders == {"entry_name": renamed.title}
+        assert updated.created == created
+
+        hass.config_entries.async_update_entry(
+            renamed, data={CONF_LOCK_ENTRY: LOCK_ENTRY_NONE}
+        )
+        await hass.async_block_till_done()
+        assert registry.async_get_issue(DOMAIN, issue_id) is None
+        remaining = registry.async_get_issue(
+            DOMAIN, f"{translation_key}_{other.entry_id}"
+        )
+        assert remaining is not None
+        assert remaining.translation_placeholders == {"entry_name": other.title}
+    finally:
+        for entry in entries:
+            keymaster_version_issue.unregister_keymaster_version_tracking(
+                hass, entry.entry_id
+            )
+            entry._async_set_state(hass, ConfigEntryState.NOT_LOADED, None)
+        await hass.async_block_till_done()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("title", [None, "  "])
+async def test_entry_repair_label_handles_missing_or_unnamed_entry(
+    hass, title: str | None
+) -> None:
+    """Skip deleted entries and use the existing short-ID label if unnamed."""
+    entry_id = "unlabeled-entry-id"
+    if title is not None:
+        MockConfigEntry(domain=DOMAIN, entry_id=entry_id, title=title).add_to_hass(hass)
+    keymaster_version_issue._report_entry_repairs(
+        hass,
+        "keymaster_association_repair_",
+        "keymaster_association_repair",
+        {entry_id},
+    )
+    issue = async_get_issue_registry(hass).async_get_issue(
+        DOMAIN, f"keymaster_association_repair_{entry_id}"
+    )
+    if title is None:
+        assert issue is None
+        return
+    assert issue is not None
+    assert issue.translation_placeholders == {"entry_name": "unnamed entry unlabele"}
 
 
 @pytest.mark.asyncio

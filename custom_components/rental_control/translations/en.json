@@ -51,20 +51,20 @@
   },
   "issues": {
     "keymaster_association_invalid": {
-      "title": "Saved Keymaster association is invalid",
-      "description": "This entry's saved association details or lock selector are incomplete or invalid. Calendar display remains available, but code publication and Keymaster operations are blocked. Preserve the current configuration, registry, protection marker, and quarantine evidence without editing or restoring files, and contact the integration maintainer for investigation. Investigate whether a complete, current, consistent backup can be independently verified against authoritative history; a matching backup alone does not prove completeness or recency. This release has no historical-backup verifier or supported external restore or override when history cannot be verified. Reinstalling alone cannot establish missing history."
+      "title": "Invalid Keymaster association for {entry_name}",
+      "description": "Rental Control entry **{entry_name}** has incomplete or invalid saved association details or lock selector. Calendar display remains available, but code publication and Keymaster operations are blocked. Preserve the current configuration, registry, protection marker, and quarantine evidence without editing or restoring files, and contact the integration maintainer for investigation. Investigate whether a complete, current, consistent backup can be independently verified against authoritative history; a matching backup alone does not prove completeness or recency. This release has no historical-backup verifier or supported external restore or override when history cannot be verified. Reinstalling alone cannot establish missing history."
     },
     "keymaster_association_repair": {
-      "title": "Repair the Keymaster association",
-      "description": "This entry's legacy Keymaster selection is unresolved; Rental Control does not automatically associate entries by name or entity ID. If the shared registry is not ready, wait for it to load or follow any separate shared registry Repair guidance first. Then open this entry's Options and select the intended Keymaster configuration. Until the association is verified, Rental Control withholds setting and clearing door codes. Verifying the selection cannot override blocked registry history. If protected legacy allocations have no independent record identifying their original Keymaster entry, the options form will also require an explicit assertion that the selected entry controls the same original physical lock. Known work from another Keymaster entry cannot be transferred by this assertion."
+      "title": "Repair the Keymaster association for {entry_name}",
+      "description": "Rental Control entry **{entry_name}** has an unresolved legacy Keymaster selection; Rental Control does not automatically associate entries by name or entity ID. If the shared registry is not ready, wait for it to load or follow any separate shared registry Repair guidance first. Then open this entry's Options and select the intended Keymaster configuration. Until the association is verified, Rental Control withholds setting and clearing door codes. Verifying the selection cannot override blocked registry history. If protected legacy allocations have no independent record identifying their original Keymaster entry, the options form will also require an explicit assertion that the selected entry controls the same original physical lock. Known work from another Keymaster entry cannot be transferred by this assertion."
     },
     "keymaster_selector_repair": {
-      "title": "Restore the Keymaster lock selector",
-      "description": "This entry has a verified Keymaster association but no legacy lock selector. Calendar display remains available, but Keymaster monitoring and lock operations are disabled until the selector is restored in Options. Set it to the selector corresponding to the verified Keymaster configuration; the verified association remains the authority for the physical Keymaster target."
+      "title": "Restore the Keymaster lock selector for {entry_name}",
+      "description": "Rental Control entry **{entry_name}** has a verified Keymaster association but no legacy lock selector. Calendar display remains available, but Keymaster monitoring and lock operations are disabled until the selector is restored in Options. Set it to the selector corresponding to the verified Keymaster configuration; the verified association remains the authority for the physical Keymaster target."
     },
     "keymaster_selected_entry_removed": {
-      "title": "Selected Keymaster lock was removed",
-      "description": "This entry's verified Keymaster association selects a Keymaster configuration that no longer exists in Home Assistant. Calendar display remains available, but guest door codes are withheld until that Keymaster configuration is restored or another lock (or lockless operation) is selected in this integration's Options. A Keymaster configuration that is only unloaded or retrying setup does not raise this issue."
+      "title": "Selected Keymaster lock removed for {entry_name}",
+      "description": "Rental Control entry **{entry_name}** has a verified Keymaster association selecting a Keymaster configuration that no longer exists in Home Assistant. Calendar display remains available, but guest door codes are withheld until that Keymaster configuration is restored or another lock (or lockless operation) is selected in this integration's Options. A Keymaster configuration that is only unloaded or retrying setup does not raise this issue."
     },
     "keymaster_version_outside_support": {
       "title": "Keymaster version is outside tested support",

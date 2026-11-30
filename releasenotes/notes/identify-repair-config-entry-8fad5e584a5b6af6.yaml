@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    Entry-specific Keymaster Repairs now show the affected Rental Control
+    entry's name in their title and description, making multiple affected
+    entries distinguishable. Renaming an entry updates its Repair label.
