@@ -645,6 +645,53 @@ async def test_repair_fix_flow_reports_shared_validation_errors(hass) -> None:
         entry._async_set_state(hass, ConfigEntryState.NOT_LOADED, None)
 
 
+async def test_repair_fix_flow_finalizes_its_replayed_commit(hass, monkeypatch) -> None:
+    """A commit projected after a replay prompt still completes the Fix."""
+    entry = _entry(hass)
+    _candidate(hass)
+    flow_surface, store = _flow(hass, entry)
+    entry._async_set_state(hass, ConfigEntryState.LOADED, None)
+    original_updater = hass.config_entries.async_update_entry
+    fail_updates = True
+
+    def update_entry(target, **kwargs):
+        """Fail the first projection so the commit needs replay."""
+        nonlocal fail_updates
+        if fail_updates:
+            fail_updates = False
+            raise RuntimeError("config projection failure")
+        return original_updater(target, **kwargs)
+
+    monkeypatch.setattr(hass.config_entries, "async_update_entry", update_entry)
+    user_input = {
+        CONF_ASSOCIATION_ENTRY_CHOICE: "km-a",
+        CONF_ASSOCIATION_ATTEST_SAME_LOCK: True,
+    }
+    try:
+        issue_id = _report_association_repair(hass, entry)
+        result = await _start_repair(hass, issue_id)
+        manager = hass.data["repairs"]["flow_manager"]
+        result = await manager.async_configure(result["flow_id"], user_input)
+        assert result["type"] is FlowResultType.FORM
+        assert result["errors"] == {
+            CONF_ASSOCIATION_ENTRY_CHOICE: "association_replay_required"
+        }
+
+        # Another path (for example Options) replays the pending projection.
+        await apply_association_selection(flow_surface, user_input)
+        association = AssociationTuple.from_config(entry.data)
+        assert association is not None
+        assert association.mode is AssociationMode.VERIFIED
+
+        result = await manager.async_configure(result["flow_id"], user_input)
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert len(store.envelopes) == 1
+        assert entry.options == {CONF_LOCK_ENTRY: "lock.front_door"}
+        assert async_get_issue_registry(hass).async_get_issue(DOMAIN, issue_id) is None
+    finally:
+        entry._async_set_state(hass, ConfigEntryState.NOT_LOADED, None)
+
+
 @pytest.mark.parametrize(
     ("loaded", "data", "reason"),
     [
