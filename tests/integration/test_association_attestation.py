@@ -8,6 +8,13 @@ from types import SimpleNamespace
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntryDisabler
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers.issue_registry import IssueSeverity
+from homeassistant.helpers.issue_registry import async_create_issue
+from homeassistant.helpers.issue_registry import async_get as async_get_issue_registry
+from homeassistant.setup import async_setup_component
+import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.rental_control.allocator.association_references import (
@@ -43,6 +50,7 @@ from custom_components.rental_control.const import DOMAIN
 from custom_components.rental_control.const import LOCK_ENTRY_NONE
 from custom_components.rental_control.const import LOCK_MANAGER
 from custom_components.rental_control.const import PROTECTED_REGISTRY_STORE
+from custom_components.rental_control.coordinator_helpers import keymaster_version_issue
 
 _TX = "a" * 32
 
@@ -528,3 +536,147 @@ async def test_existing_disabled_association_does_not_block_unrelated_options(
     assert not result.errors
     assert result.user_input["unrelated_option"] == "changed"
     assert not store.envelopes
+
+
+async def _start_repair(hass, issue_id: str) -> Any:
+    """Open the Repair fix flow through Home Assistant's repairs manager."""
+    assert await async_setup_component(hass, "repairs", {})
+    hass.config.components.add(DOMAIN)
+    return await hass.data["repairs"]["flow_manager"].async_init(
+        DOMAIN, context={"issue_id": issue_id}
+    )
+
+
+def _report_association_repair(hass, entry) -> str:
+    """Raise the legacy-unresolved Repair exactly as reconciliation does."""
+    keymaster_version_issue._report_entry_repairs(
+        hass,
+        keymaster_version_issue.ASSOCIATION_ISSUE_PREFIX,
+        "keymaster_association_repair",
+        {entry.entry_id},
+    )
+    return f"{keymaster_version_issue.ASSOCIATION_ISSUE_PREFIX}{entry.entry_id}"
+
+
+async def test_repair_fix_flow_commits_selection_and_clears_issue(hass) -> None:
+    """The Fix button preselects the legacy lock and uses the options path."""
+    entry = _entry(hass)
+    _candidate(hass)
+    _flow_surface, store = _flow(hass, entry)
+    entry._async_set_state(hass, ConfigEntryState.LOADED, None)
+    try:
+        issue_id = _report_association_repair(hass, entry)
+        result = await _start_repair(hass, issue_id)
+
+        assert result["type"] is FlowResultType.FORM
+        assert result["step_id"] == "associate"
+        choice_key = next(
+            key
+            for key in result["data_schema"].schema
+            if key.schema == CONF_ASSOCIATION_ENTRY_CHOICE
+        )
+        assert choice_key.default() == "km-a"
+        options = result["data_schema"].schema[choice_key].config["options"]
+        assert [option["value"] for option in options] == [
+            ASSOCIATION_CHOICE_LOCKLESS,
+            "km-a",
+        ]
+        assert options[1]["label"] == "Front Door"
+
+        manager = hass.data["repairs"]["flow_manager"]
+        result = await manager.async_configure(
+            result["flow_id"],
+            {
+                CONF_ASSOCIATION_ENTRY_CHOICE: "km-a",
+                CONF_ASSOCIATION_ATTEST_SAME_LOCK: True,
+            },
+        )
+
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        association = AssociationTuple.from_config(entry.data)
+        assert association is not None
+        assert association.mode is AssociationMode.VERIFIED
+        assert association.verified_keymaster_entry_id == "km-a"
+        assert association.legacy_lock_selection_raw == "lock.front_door"
+        assert len(store.envelopes) == 1
+        assert store.envelopes[0]["data"]["attestations"]
+        assert entry.options == {CONF_LOCK_ENTRY: "lock.front_door"}
+        assert async_get_issue_registry(hass).async_get_issue(DOMAIN, issue_id) is None
+    finally:
+        entry._async_set_state(hass, ConfigEntryState.NOT_LOADED, None)
+
+
+async def test_repair_fix_flow_reports_shared_validation_errors(hass) -> None:
+    """Attestation and candidate gates reject Fix submissions without commits."""
+    entry = _entry(hass)
+    _candidate(hass)
+    _candidate(hass, "km-disabled", disabled=True)
+    _flow_surface, store = _flow(hass, entry)
+    entry._async_set_state(hass, ConfigEntryState.LOADED, None)
+    try:
+        issue_id = _report_association_repair(hass, entry)
+        result = await _start_repair(hass, issue_id)
+        manager = hass.data["repairs"]["flow_manager"]
+
+        result = await manager.async_configure(
+            result["flow_id"], {CONF_ASSOCIATION_ENTRY_CHOICE: "km-a"}
+        )
+        assert result["type"] is FlowResultType.FORM
+        assert result["errors"] == {
+            CONF_ASSOCIATION_ATTEST_SAME_LOCK: "attestation_required"
+        }
+
+        result = await manager.async_configure(
+            result["flow_id"],
+            {
+                CONF_ASSOCIATION_ENTRY_CHOICE: "km-disabled",
+                CONF_ASSOCIATION_ATTEST_SAME_LOCK: True,
+            },
+        )
+        assert result["type"] is FlowResultType.FORM
+        assert result["errors"] == {CONF_ASSOCIATION_ENTRY_CHOICE: "invalid_candidate"}
+
+        assert not store.envelopes
+        association = AssociationTuple.from_config(entry.data)
+        assert association is not None
+        assert association.mode is AssociationMode.LEGACY_UNRESOLVED
+        assert async_get_issue_registry(hass).async_get_issue(DOMAIN, issue_id)
+    finally:
+        entry._async_set_state(hass, ConfigEntryState.NOT_LOADED, None)
+
+
+@pytest.mark.parametrize(
+    ("loaded", "data", "reason"),
+    [
+        (True, {"entry_id": "missing-entry"}, "entry_not_found"),
+        (False, {"entry_id": "rc-entry"}, "entry_not_loaded"),
+    ],
+)
+async def test_repair_fix_flow_aborts_for_missing_or_unloaded_entry(
+    hass, loaded: bool, data: dict[str, Any], reason: str
+) -> None:
+    """A stale Repair aborts cleanly instead of touching configuration."""
+    entry = _entry(hass)
+    _candidate(hass)
+    _flow_surface, store = _flow(hass, entry)
+    if loaded:
+        entry._async_set_state(hass, ConfigEntryState.LOADED, None)
+    issue_id = f"{keymaster_version_issue.ASSOCIATION_ISSUE_PREFIX}stale"
+    async_create_issue(
+        hass,
+        DOMAIN,
+        issue_id,
+        data=data,
+        is_fixable=True,
+        severity=IssueSeverity.WARNING,
+        translation_key="keymaster_association_repair",
+    )
+    try:
+        result = await _start_repair(hass, issue_id)
+    finally:
+        entry._async_set_state(hass, ConfigEntryState.NOT_LOADED, None)
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == reason
+    assert not store.envelopes
+    assert async_get_issue_registry(hass).async_get_issue(DOMAIN, issue_id)

@@ -72,6 +72,8 @@ from ..const import DEFAULT_TRIM_NAMES
 from ..const import LOCK_ENTRY_NONE
 from ..const import LOCK_MANAGER
 from ..const import MIN_NAME_LENGTH
+from .association_choices import association_choice_options
+from .association_choices import legacy_keymaster_entry_id
 from .availability import protected_association_backend_registered
 from .models import SchemaBuildContext
 
@@ -371,6 +373,22 @@ def _association_fields(context: SchemaBuildContext) -> dict[Any, Any]:
         and association.mode is AssociationMode.EXPLICIT_LOCKLESS
     ):
         default_choice = ASSOCIATION_CHOICE_LOCKLESS
+    elif (
+        association is not None
+        and association.mode is AssociationMode.LEGACY_UNRESOLVED
+    ):
+        # Form defaults show the legacy selector as a title; match the
+        # stored lockname instead.
+        entry = (
+            context.hass.config_entries.async_get_entry(context.entry_id)
+            if context.entry_id is not None
+            else None
+        )
+        default_choice = (
+            legacy_keymaster_entry_id(context.hass, entry.data.get(CONF_LOCK_ENTRY))
+            if entry is not None
+            else None
+        ) or ASSOCIATION_CHOICE_NO_CHANGE
     else:
         selected_entry = (
             association.verified_keymaster_entry_id if association is not None else None
@@ -381,17 +399,9 @@ def _association_fields(context: SchemaBuildContext) -> dict[Any, Any]:
             else ASSOCIATION_CHOICE_NO_CHANGE
         )
 
-    choices = [
-        ASSOCIATION_CHOICE_NO_CHANGE,
-        ASSOCIATION_CHOICE_LOCKLESS,
-    ]
-    for entry in sorted(
-        context.hass.config_entries.async_entries(LOCK_MANAGER),
-        key=lambda item: (item.title.casefold(), item.entry_id),
-    ):
-        choices.append(entry.entry_id)
-    if isinstance(default_choice, str) and default_choice not in choices:
-        choices.append(default_choice)
+    choices = association_choice_options(
+        context.hass, include_no_change=True, extra_choice=default_choice
+    )
 
     return {
         probatio.Optional(

@@ -866,7 +866,9 @@ async def test_entry_repairs_identify_each_entry_and_follow_renames(
             assert issue.translation_key == translation_key
             assert issue.translation_placeholders == {"entry_name": entry.title}
             assert issue.is_persistent
-            assert not issue.is_fixable
+            fixable = translation_key == "keymaster_association_repair"
+            assert issue.is_fixable is fixable
+            assert issue.data == ({"entry_id": entry.entry_id} if fixable else None)
             for filename in (
                 "strings.json",
                 "translations/en.json",
@@ -875,10 +877,17 @@ async def test_entry_repairs_identify_each_entry_and_follow_renames(
                 translated = json.loads((integration_path / filename).read_text())[
                     "issues"
                 ][translation_key]
-                for field in ("title", "description"):
-                    assert entry.title in translated[field].format(
-                        **issue.translation_placeholders
-                    )
+                # Hassfest treats description and fix_flow as exclusive.
+                assert ("fix_flow" in translated) is fixable
+                assert ("description" in translated) is not fixable
+                texts = [translated["title"]]
+                if fixable:
+                    step = translated["fix_flow"]["step"]["associate"]
+                    texts.extend((step["title"], step["description"]))
+                else:
+                    texts.append(translated["description"])
+                for text in texts:
+                    assert entry.title in text.format(**issue.translation_placeholders)
 
         renamed, other = entries
         issue_id = f"{translation_key}_{renamed.entry_id}"
