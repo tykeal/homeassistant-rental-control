@@ -498,9 +498,13 @@ clears) remains in force.
   are therefore not an upgrade or new-install scenario and need no dedicated
   gating; the only way to move an entry between locks is an explicit operator
   change (FR-011).
-- Operators who corrupt their setup are expected to reinstall; this feature
-  keeps only fail-closed behavior for unreadable or not-ready registry state
-  and missing, disabled, or unloaded Keymaster entries.
+- The simplification applies only to the association and lock-selection
+  checks listed under Supersedes; this feature adds no new ceremony for
+  unusual or damaged setups. Spec 025's other safety rules stay unchanged,
+  including verified capability and observation guards, fail-closed behavior
+  for unreadable or not-ready registry state and for missing, disabled, or
+  unloaded Keymaster entries, and preservation of registry, marker, and
+  quarantine evidence when history cannot be verified.
 - An operator switching which Keymaster lock an entry manages is most likely
   replacing a dead or retired lock, so attempting cleanup on it would only
   fail, retry, or block. "Released tracking" in FR-011 therefore means Rental
