@@ -23,6 +23,3 @@ upgrade:
     reports this data as corrupted, door-code management stays disabled;
     follow the Repair's instructions instead of editing or restoring the
     files.
-
-    Door-code management is not supported on Windows-based Home Assistant
-    installs; calendar tracking still works there.
