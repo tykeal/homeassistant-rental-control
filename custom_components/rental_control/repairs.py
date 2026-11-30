@@ -157,12 +157,12 @@ class KeymasterAssociationRepairFlow(RepairsFlow):
     def _finish(self, entry: ConfigEntry) -> Any:
         """Mirror an unchanged Options save, then complete the repair."""
         # The update listener reconfigures the coordinator exactly as the
-        # Options path does.
+        # Options path does; keep any Options save it has not yet consumed.
         self.hass.config_entries.async_update_entry(
             entry,
             options={
                 key: value
-                for key, value in entry.data.items()
+                for key, value in {**entry.data, **entry.options}.items()
                 if key not in _TUPLE_KEYS
             },
         )

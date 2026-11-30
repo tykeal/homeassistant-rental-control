@@ -583,6 +583,8 @@ async def test_repair_fix_flow_commits_selection_and_clears_issue(hass) -> None:
         ]
         assert options[1]["label"] == "Front Door"
 
+        # An Options save the update listener has not consumed yet.
+        hass.config_entries.async_update_entry(entry, options={"refresh_frequency": 30})
         manager = hass.data["repairs"]["flow_manager"]
         result = await manager.async_configure(
             result["flow_id"],
@@ -600,7 +602,10 @@ async def test_repair_fix_flow_commits_selection_and_clears_issue(hass) -> None:
         assert association.legacy_lock_selection_raw == "lock.front_door"
         assert len(store.envelopes) == 1
         assert store.envelopes[0]["data"]["attestations"]
-        assert entry.options == {CONF_LOCK_ENTRY: "lock.front_door"}
+        assert entry.options == {
+            CONF_LOCK_ENTRY: "lock.front_door",
+            "refresh_frequency": 30,
+        }
         assert async_get_issue_registry(hass).async_get_issue(DOMAIN, issue_id) is None
     finally:
         entry._async_set_state(hass, ConfigEntryState.NOT_LOADED, None)
