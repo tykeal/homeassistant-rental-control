@@ -50,7 +50,7 @@ New config key `pending_keymaster_entry_id` (`CONF_PENDING_KEYMASTER_ENTRY_ID`):
 | Upgrade no lock, Explicit lockless | `explicit_lockless` | unchanged | none (no store needed) |
 | Upgrade no lock, Explicit lockless | K | add-lock | to VERIFIED(K); no references |
 | Linked A | B ≠ A, or lockless | switch | VERIFIED(A) to target; release; notice if tracked |
-| Linked, copy stale | (reconcile) | re-key | VERIFIED(K) to VERIFIED(K) with new copy; E's owners and fences under the old copy's slug re-keyed (copy-only commit if none or copy blank) |
+| Linked, copy stale | (reconcile) | re-key | VERIFIED(K) to VERIFIED(K) with new copy; E's authorized owners, forced-release holds and their fences under the old copy's slug re-keyed (copy-only commit if none or copy blank) |
 | New, pending | (reconcile) | link | LEGACY gen 0 to VERIFIED(K); no references |
 
 Choosing a disabled K that is not the current link is rejected. Any lock
@@ -82,14 +82,14 @@ snapshot whose differences from the prior snapshot are limited to:
 
 | Section | switch | rekey |
 |---|---|---|
-| `ledger` owners of E with a lock | removed | those under the old copy's slug: `lockname` and embedded key segment rewritten; others untouched |
+| `ledger` owners of E with a lock | removed | those under the old copy's slug that are fenced for K, pass the re-fence checks (no retained hold, original entry authorizes K), or are forced-release holds: `lockname` and embedded key segment rewritten; others untouched |
 | `ledger` lockless owners of E | kept | kept |
 | other entries' owners | identical | identical |
-| `pending_fences` of E | removed | old tombstoned; `pending_clear` re-created with recomputed refs; a new `allocation` fence for every re-keyed owner |
+| `pending_fences` of E | removed | re-keyed owners' fences tombstoned, their `pending_clear` re-created with recomputed refs, and a new `allocation` fence for each non-hold owner; other fences untouched |
 | `tombstones` | appended, `resolution_kind = association_released` | appended, `association_rekeyed` |
 | `exclusions` of E | removed (filtered provider; `CONF_EXCLUDED_SLOTS` dropped in the same projection) | kept (keyed by slot) |
 | `pending_config` / `associations` | append one transaction; update E's tuple | same |
-| `attestations`, `holds` | unchanged (append-only) | unchanged |
+| `attestations`, rebind `holds` | unchanged (append-only) | unchanged |
 
 Return value: the commit result plus `had_lock_tracking: bool`, which is
 true when E had any lock-bound owner or fence before the commit.

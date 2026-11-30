@@ -145,6 +145,22 @@ green.
   - `CONF_PENDING_KEYMASTER_ENTRY_ID` is present
   - the config tuple differs from the coordinator's setup-time tuple
     (`lock_link_at_setup`, research R4 Runtime)
+  Publication is not the only path that uses the lock name.
+  `coordinator_allocation_shell._run_reconciliation` builds cycles from
+  `self.lockname` and is not gated by that predicate. Two changes close the
+  stale-name window (deferred re-key, or a re-key committed before the
+  reload):
+  - `_run_reconciliation` returns early, next to `protected_legacy_unresolved`,
+    unless `coordinator_code_publication_allowed` holds.
+  - `registry_mutation.observation_preflight` also rejects
+    (`observation_not_current`) an observation whose lock-name slug differs
+    from the entry's current copy slug or whose copy is not current
+    (`lock_copy_current`). This catches a cycle captured before the re-key
+    commit that reaches the allocator after it. `verified_observation_identity`
+    already requires the config tuple to equal the store tuple.
+  - Tests: a cycle while a re-key is deferred submits nothing, and a cycle
+    captured with the old name and committed after the re-key is rejected and
+    records no old-name owner.
 - `coordinator_helpers/lock_link.py`: add `async_reconcile_lock_link(hass,
   entry)`, called from `async_setup_entry` before `_entry_has_lock`. The
   coordinator refresh also calls it while a pending key or a stale copy
@@ -203,8 +219,7 @@ green.
   and `association_rekeyed`.
 - `allocator/registry_lock_link_rules.py`: add
   `lock_link_transition_is_authorized(prior, target)`. Within the snapshot,
-  owner loss without `owner_released` proof (and, for a re-key, a replacement
-  reference without a new allocation fence) is allowed only for an RC entry
+  owner loss without `owner_released` proof is allowed only for an RC entry
   E whose appended association transaction contains:
   - **Switch**: a change away from E's previous lock. That is a different
     verified Keymaster ID, LEGACY_UNRESOLVED with a lock name to anything not
@@ -213,13 +228,19 @@ green.
     tombstoned `association_released`. Other entries' owners and fences must
     be byte-identical.
   - **Re-key**: VERIFIED(K) to VERIFIED(K) with only the lock-name copy
-    changed. Each of E's lock-bound owners must map one-to-one to a target
+    changed. Each re-keyed owner of E must map one-to-one to a target
     owner that differs only in lock name and in the lock-name segment of
-    observed-alias and forced-release identity keys. Each of E's fences must
-    be tombstoned `association_rekeyed`. `pending_clear` fences are re-created
+    observed-alias and forced-release identity keys. Every other owner of E
+    is unchanged. Only fences whose `owner_ref` belongs to a re-keyed owner
+    are tombstoned `association_rekeyed`; all other fences of E stay
+    byte-identical. Re-keyed owners' `pending_clear` fences are re-created
     with the same `slot` and `original_km_entry_id` and recomputed refs.
-  - Every re-keyed owner gets a new `allocation` fence created in this
-    transaction, including attested v4.0.3 owners that were never re-fenced.
+  - Every re-keyed non-hold owner gets a new `allocation` fence created in
+    this transaction, including authorized attested v4.0.3 owners that were
+    never re-fenced (Phase 4 Provenance). A re-keyed forced-release hold
+    gets no fence: holds are released through `ForcedReleaseExemption`, not
+    an allocation fence. The rule accepts it when only its lock name and key
+    segment change.
     This satisfies the existing replacement-reference check unchanged. It
     also means a re-key never strands an owner whose attested reference no
     longer matches (`keymaster_operations._refence_evidence` would otherwise
@@ -238,7 +259,8 @@ green.
   `SnapshotCommitHooks`:
   - `mutate` releases or re-keys E's owners in the staged registry only. On
     a switch it also drops E's forced-release holds. A re-key keeps them and
-    rewrites their lock-name key segment.
+    rewrites the lock-name segment of each hold under the old copy's slug
+    (Phase 4 Holds).
   - E's pending-adoption fields (`_pending_adoption`,
     `_pending_adoption_slots`) live outside the staged registry. They are
     staged separately and cleared only in `publish_state` after the commit is
@@ -332,8 +354,13 @@ Two commits, each green with its own test updates:
   - `decide_later` while unlinked is a no-op
   The replay chain passed to the commit is scoped to this entry (research
   R8a). For a lock target, the copy is set to the target's `data["lockname"]`.
-  For lockless, the copy is left as-is, because `merge_into_config` keeps
-  legacy fields and lockless gating ignores them.
+  For lockless, the committed tuple has `legacy_lock_selection_present=False`,
+  so `merge_into_config` drops the copy. Not every lockless check ignores a
+  copy: `allocator/recovery.entry_has_lock` reads only `CONF_LOCK_ENTRY`, and
+  `gate_entries` and `unobserved_lock_entries` use it. A retained copy would
+  keep E in the registry-recovery adoption gate for a lock it will never
+  observe again. Test: registry recovery after a lock-to-lockless switch is
+  not blocked by E.
 - `association_flow_models.py`: drop `attest_same_lock`.
 - `config_flow.py`: `async_step_user` stores
   `CONF_PENDING_KEYMASTER_ENTRY_ID` and the lock-name copy for a lock choice,
@@ -404,6 +431,25 @@ Two commits, each green with its own test updates:
     untouched.
   - If the copy is missing or blank, or nothing is under its slug, refresh
     the copy with a tuple-only commit.
+  - An EXPLICIT_LOCKLESS entry that still carries a copy (saved by a v4.1.0
+    development build) gets a tuple-only commit that drops it, for the
+    recovery-gate reason in Phase 3a.
+  - Provenance and holds (research R5 Provenance). An owner under the old
+    slug is re-keyed only if it already has an `allocation` fence for K, or
+    if it would pass re-fencing today: its reference is not in the retained
+    (rebind hold) references and `_original_entry_authorizes_refence`
+    authorizes K. Other non-hold owners are left untouched under the old
+    name, as for an earlier lock's slug. Test fixture: a stale copy with
+    foreign-lock provenance and a retained rebind hold; that owner gets no K
+    fence, and its `pending_clear` fence stays unchanged.
+  - Holds (research R5 Provenance). Every forced-release hold of E under the
+    old copy's slug is re-keyed, with no fence. A hold has a fresh reference
+    and no allocation fence, so the provenance checks cannot evaluate it. A
+    hold only blocks reuse, so moving it to K is conservative, while leaving
+    it would break `forced_hold_matches_slot` for the renamed lock and drop
+    adoption's hold guard (FR-005). Test: after the re-key the hold carries
+    the new name and `forced_hold_matches_slot(entry, new_name, slot)` is
+    true.
   - Same-code shared owners of one slot remain valid. The validator rejects
     only an identity-key collision with an existing owner of E, or a
     conflicting allocation (a different code) on the same (K, slot).

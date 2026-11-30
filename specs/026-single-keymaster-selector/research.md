@@ -247,20 +247,23 @@ with (`lock_link_at_setup`).
 `keymaster_version_issue.KeymasterVersionIssueTracker`), the reconcile looks
 at each VERIFIED entry whose copy slug differs from the derived slug. It runs
 a re-key transition, VERIFIED(K) to VERIFIED(K) with the new copy, that
-rewrites only E's lock-bound owners:
+rewrites only E's authorized lock-bound owners (Provenance below):
 
 - the `lockname`
 - the lock-name segment of observed-alias and forced-release identity keys
 
-It re-creates E's fences with recomputed refs and tombstones the old ones as
-`association_rekeyed`. Pending clears and ownership are preserved. Door-code
+It re-creates those owners' fences with recomputed refs and tombstones the
+old ones as `association_rekeyed`. Other fences of E are untouched. Pending clears and ownership are preserved. Door-code
 operations are withheld until the re-key commits. A title-only rename changes
 labels only.
 
 **Validator and re-fencing**: `_validate_ledger_transition` rejects an
 owner that keeps `(entry_id, identity_key)` under a new reference unless a
 new allocation fence was created in the same transaction. The reference
-embeds the lock name, so every re-keyed owner hits this branch.
+embeds the lock name, so every re-keyed owner whose identity key has no
+lock-name segment hits this branch. Alias and hold keys contain the lock
+name, so their identity changes and the validator treats them as a release
+plus a new owner.
 
 Attested but unfenced v4.0.3 owners have a second problem.
 `keymaster_operations._refence_evidence` matches the owner's current
@@ -268,16 +271,33 @@ reference against the immutable `legacy_reference_ids` of attestations.
 After a rename that match would never succeed, so those owners could never
 be released.
 
-The re-key therefore gives every re-keyed owner a new `allocation` fence in
-the same transaction. That is the state re-fencing would have produced, and
+The re-key therefore gives every re-keyed non-hold owner (aliases included,
+conservatively) a new `allocation` fence in the same transaction. Holds are
+the exception described under Provenance. That is the state re-fencing would have produced, and
 it is conservative, since release still needs clear proof. This satisfies
 the existing check unchanged. The lock-link rule only covers the unproven
 release of the old references, and it skips the alias-transfer check for E.
 
 **Trigger**: the reconcile re-keys only when the copy is present, the
 derived name is not `None` (blank Keymaster `lockname` withholds without
-committing), and the copy's slug differs from the derived slug. Even then it re-keys only E's owners and
-fences recorded under the copy's slug.
+committing), and the copy's slug differs from the derived slug. Even then
+it re-keys only E's owners and fences recorded under the copy's slug.
+
+**Provenance**: a new allocation fence is an authorization claim for K.
+`keymaster_operations.async_refence_observed_legacy_owners` refuses it for
+references held by a rebind hold (retained references) and for owners whose
+original entry does not authorize K (`_original_entry_authorizes_refence`).
+The re-key applies the same two checks before rewriting an owner. Owners
+that already have an allocation fence for K pass. Owners that fail are not
+re-keyed or fenced: they stay under the old name, like an earlier lock's
+tracking, and rebind holds are unchanged. Their release still needs clear proof, as today.
+
+Forced-release holds are the exception. A hold's identity key and reference
+are new when it is created, and its allocation fence is tombstoned then, so
+the two checks would never select it. A hold grants nothing; it blocks
+reuse of a slot and is released through `ForcedReleaseExemption`. Every
+hold of E under the old slug is therefore re-keyed, without a fence.
+Leaving it would break `forced_hold_matches_slot` for the renamed lock.
 
 v4.0.3 lock changes through Options kept the old owners
 (`coordinator_config_shell`, `release_guard`), so E may also hold tracking

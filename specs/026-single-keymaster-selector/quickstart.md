@@ -80,7 +80,8 @@ uv run pytest tests/unit/test_config_flow.py tests/unit/test_config_flow_schemas
     retries.
     An attested, unfenced v4.0.3 owner confirmed before the rename has an
     allocation fence afterwards and can still be released. Forced-release
-    owners survive the re-key. Two owners sharing one code and slot are
+    holds carry the new name and still match their slot on the renamed
+    lock. Two owners sharing one code and slot are
     re-keyed without rejection. A switch or re-key
     whose observed alias shares code and slot with another entry's owner on a
     different lock is accepted.
