@@ -287,8 +287,15 @@ def _legacy_rc_entry(hass: "HomeAssistant") -> MockConfigEntry:
             ASSOCIATION_CHOICE_NO_CHANGE,
         ),
         ([("km-back", "Back Door", "back_door", None)], ASSOCIATION_CHOICE_NO_CHANGE),
+        (
+            [
+                ("km-other", "Front Door", "other_door", None),
+                ("km-front", "Front Door", "front_door", None),
+            ],
+            ASSOCIATION_CHOICE_NO_CHANGE,
+        ),
     ],
-    ids=["unique", "ambiguous", "disabled", "no-match"],
+    ids=["unique", "ambiguous", "disabled", "no-match", "duplicate-title"],
 )
 def test_legacy_unresolved_options_preselect_only_unique_match(
     hass: "HomeAssistant",
@@ -316,7 +323,7 @@ def test_legacy_unresolved_options_preselect_only_unique_match(
         for option in schema.schema[choice_key].config["options"]
     }
     for entry_id, title, _lockname, _disabled_by in keymaster_entries:
-        assert labels[entry_id] == title
+        assert labels[entry_id].startswith(title)
 
 
 def test_association_options_are_hidden_without_protected_backend(

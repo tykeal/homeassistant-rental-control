@@ -364,6 +364,33 @@ def _options_fields(context: SchemaBuildContext) -> dict[Any, Any]:
     return fields
 
 
+def _legacy_preselect(context: SchemaBuildContext) -> str | None:
+    """Preselect the legacy lock only when its title round-trips exactly.
+
+    The legacy selector is displayed as a title and converted back on save,
+    so a duplicated title could otherwise rewrite it to another lock.
+    """
+    entry = (
+        context.hass.config_entries.async_get_entry(context.entry_id)
+        if context.entry_id is not None
+        else None
+    )
+    if entry is None:
+        return None
+    lockname = entry.data.get(CONF_LOCK_ENTRY)
+    candidate_id = legacy_keymaster_entry_id(context.hass, lockname)
+    candidate = (
+        context.hass.config_entries.async_get_entry(candidate_id)
+        if candidate_id is not None
+        else None
+    )
+    if candidate is None or (
+        lock_entry_convert(context.hass, candidate.title, True) != lockname
+    ):
+        return None
+    return candidate.entry_id
+
+
 def _association_fields(context: SchemaBuildContext) -> dict[Any, Any]:
     """Offer explicit entry identity and an initially unselected assertion."""
     data = context.defaults or {}
@@ -377,18 +404,7 @@ def _association_fields(context: SchemaBuildContext) -> dict[Any, Any]:
         association is not None
         and association.mode is AssociationMode.LEGACY_UNRESOLVED
     ):
-        # Form defaults show the legacy selector as a title; match the
-        # stored lockname instead.
-        entry = (
-            context.hass.config_entries.async_get_entry(context.entry_id)
-            if context.entry_id is not None
-            else None
-        )
-        default_choice = (
-            legacy_keymaster_entry_id(context.hass, entry.data.get(CONF_LOCK_ENTRY))
-            if entry is not None
-            else None
-        ) or ASSOCIATION_CHOICE_NO_CHANGE
+        default_choice = _legacy_preselect(context) or ASSOCIATION_CHOICE_NO_CHANGE
     else:
         selected_entry = (
             association.verified_keymaster_entry_id if association is not None else None
