@@ -52,7 +52,7 @@ New config key `pending_keymaster_entry_id` (`CONF_PENDING_KEYMASTER_ENTRY_ID`):
 | Unlinked upgrade | K with slug(K) = slug(legacy) | confirm | LEGACY to VERIFIED(K); E's owners under the legacy slug re-keyed to K; E's other lock-bound owners released; automatic attestation over the re-keyed references |
 | Unlinked upgrade | other K, or lockless | switch | LEGACY to target; E's lock-bound tracking released |
 | Upgrade no lock, Explicit lockless | `explicit_lockless` | unchanged | none (no store needed) |
-| Upgrade no lock, Explicit lockless | K | add-lock | to VERIFIED(K); no references; leftover lock-bound owners released |
+| Upgrade no lock, Explicit lockless | K | add-lock | to VERIFIED(K); no references; leftover lock-bound owners and fences released |
 | Linked A | B ≠ A, or lockless | switch | VERIFIED(A) to target; release; notice if tracked |
 | Linked, renamed | (Keymaster rename) | none | no commit; the RC entry reloads and derives the new name |
 | Linked, name-keyed records | (reconcile) | heal | VERIFIED(K) to VERIFIED(K); all of E's lock-bound tracking released; no notice |
@@ -111,16 +111,16 @@ rc_entry_id, old_tuple, target, kind)` with `kind` in {`switch`, `confirm`,
 commit from the staged transaction ID and generation. It produces one v2
 snapshot whose differences from the prior snapshot are limited to:
 
-| Section | switch, heal | confirm | add_lock, link |
-|---|---|---|---|
-| `ledger` lock-bound owners of E | removed | under the legacy slug: `lockname` and the identity-key lock segment set to K, all else equal; under any other slug: removed | removed (only v4.0.3 leftovers can exist) |
-| `ledger` lockless owners of E | kept | kept | kept |
-| other entries' owners | identical | identical | identical |
-| `pending_fences` of E | removed | none exist (fails closed otherwise) | none exist (fails closed otherwise) |
-| `tombstones` | appended, `resolution_kind = association_released` | none | none |
-| `exclusions` of E | switch: removed (filtered provider; `CONF_EXCLUDED_SLOTS` dropped in the same projection); heal: kept | kept | kept |
-| `pending_config` / `associations` | append one transaction; update E's tuple | same, plus an automatic attestation over E's references in the target snapshot | same |
-| `attestations`, rebind `holds` | unchanged (append-only) | one attestation appended | unchanged |
+| Section | switch, heal | confirm | add_lock | link |
+|---|---|---|---|---|
+| `ledger` lock-bound owners of E | removed | under the legacy slug: `lockname` and the identity-key lock segment set to K, all else equal; under any other slug: removed | removed (v4.0.3 or development-build leftovers) | none exist |
+| `ledger` lockless owners of E | kept | kept | kept | kept |
+| other entries' owners | identical | identical | identical | identical |
+| `pending_fences` of E | removed | none exist (fails closed otherwise) | removed (development-build leftovers) | none exist (fails closed otherwise) |
+| `tombstones` | appended, `resolution_kind = association_released` | none | appended for removed fences | none |
+| `exclusions` of E | switch: removed (filtered provider; `CONF_EXCLUDED_SLOTS` dropped in the same projection); heal: kept | kept | kept | kept |
+| `pending_config` / `associations` | append one transaction; update E's tuple | same, plus an automatic attestation over E's references in the target snapshot | same as switch | same as switch |
+| `attestations`, rebind `holds` | unchanged (append-only) | one attestation appended | unchanged | unchanged |
 
 A heal is VERIFIED(K) to VERIFIED(K) and runs only when E has a lock-bound
 owner not keyed by K, which only development-build data has. Like a switch

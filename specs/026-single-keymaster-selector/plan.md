@@ -309,7 +309,11 @@ rewrite that relies on it.
   the rule above where `_owner_release_is_proven` fails, and for re-keyed
   owners where the replacement-reference check would require a new
   allocation fence. When the rule authorizes E's transition, it skips the
-  `same_slot_alias_transfer_is_safe` check for E's re-keyed observed aliases.
+  `same_slot_alias_transfer_is_safe` check for E's released and re-keyed
+  observed aliases. Otherwise a switch or heal would be rejected whenever
+  another entry keeps an unchanged observed owner with the same code and
+  slot number on a different Keymaster lock, because that check finds a
+  "replacement" with no matching Keymaster association.
   `_validate_fence_transition` is unchanged; the new resolution kind
   suffices.
 - `registry_association_transitions.py`: `_legacy_reference_evidence_is_valid`
@@ -330,8 +334,12 @@ rewrite that relies on it.
     observed-alias and forced-release identity keys
     (`issuance.observed_alias_key`, `reissue_holds.forced_release_hold_key`)
     from the legacy slug to K.
-  - Confirm, add-lock and link fail closed with `association_unavailable`
-    when E has a fence (research R4).
+  - Confirm and link fail closed with `association_unavailable` when E has
+    a fence (research R4). An add-lock releases E's leftover lock-bound
+    owners and tombstones E's fences `association_released`, like a switch,
+    and passes them as `unlocked_released_refs`, so the old lock is never
+    contacted. A development-build EXPLICIT_LOCKLESS entry can still hold
+    owners and fences from an earlier VERIFIED-to-lockless change.
   - E's pending-adoption fields (`_pending_adoption`,
     `_pending_adoption_slots`, `_adopted_locks`) live outside the staged
     registry. They are staged separately and cleared only in
@@ -363,7 +371,7 @@ rewrite that relies on it.
   - `authorize_owner_transition` checks that only E's owners changed.
   - It returns the committed result and whether E tracked any lock-bound
     owner or fence before the commit (this drives the FR-012 notice).
-  - A switch or heal passes an empty owner-transition lock set for E's
+  - A switch, heal or add-lock passes an empty owner-transition lock set for E's
     released references, so a dead or stalled lock A never blocks it. Live
     `async_commit_registry_snapshot` always locks every released fenced
     reference, so this needs one small hook: a new
@@ -375,7 +383,10 @@ rewrite that relies on it.
     (`operation_invalidated_after_dispatch`, research R4 In-flight writes).
 - Tests: new `tests/unit/test_registry_lock_link_rules.py` (accept and reject
   matrix per kind, other-entry isolation, a re-key that changes any other
-  field rejected, `clear_confirmed` never produced) and
+  field rejected, `clear_confirmed` never produced, a switch or heal that
+  releases E's observed alias while another entry keeps an unchanged
+  observed owner with the same code and slot number on a different lock,
+  an add-lock from a lockless entry that still has owners and fences) and
   `tests/integration/test_lock_link_transition.py`. The integration test
   covers:
   - a switch with fenced, unfenced and forced-release owners and pending

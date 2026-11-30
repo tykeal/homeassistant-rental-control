@@ -199,16 +199,19 @@ The other changes keep exclusions and show no notice:
 - **Confirm** (R3): E's owners under the legacy slug are re-keyed to K
   (R5); E's other lock-bound owners are released.
 - **Adding a lock** (EXPLICIT_LOCKLESS, or LEGACY_UNRESOLVED without a legacy
-  lock name, to VERIFIED(K)): any leftover lock-bound owners are released.
+  lock name, to VERIFIED(K)): any leftover lock-bound owners and fences are
+  released, as in a switch, without contacting the old lock. A
+  development-build EXPLICIT_LOCKLESS entry can keep them from an earlier
+  VERIFIED-to-lockless change.
 - **New-entry deferred link** (R7): E has no owners, so the ledger is
   unchanged.
 - **Self-heal** (VERIFIED(K) to VERIFIED(K), R5): all of E's lock-bound
   owners and fences are released, as in a switch.
 
-Confirm, add-lock and link fail closed with `association_unavailable` if E
-has any fence. Fences come only from verified operation intents, so an
-entry that is not VERIFIED has none, except in damaged data. Their released
-owners are therefore unfenced and get no tombstone.
+Confirm and link fail closed with `association_unavailable` if E has any
+fence. Fences come only from verified operation intents, so a
+LEGACY_UNRESOLVED or new entry has none, except in damaged data. Their
+released owners are therefore unfenced and get no tombstone.
 
 **Validator**: new `allocator/registry_lock_link_rules.py`, consulted only by
 `_validate_ledger_transition`. That is where `_owner_release_is_proven` fails
@@ -296,9 +299,10 @@ ID and generation inside staging (`registry_snapshot.py`). An
   In both cases E must have no tracking for A afterwards, and the switch is
   never blocked.
 - The self-heal passes its released references the same way; codes are
-  withheld while it is pending, so no intent of E is in flight. Confirm,
-  add-lock and link release only unfenced owners, which
-  `owner_transition_slots` never locks.
+  withheld while it is pending, so no intent of E is in flight. An add-lock
+  passes its released fenced references the same way. Confirm and link
+  release only unfenced owners, which `owner_transition_slots` never
+  locks.
 
 **Rationale**: The current rules allow owner loss only through an
 `owner_released` tombstone of an existing allocation fence
