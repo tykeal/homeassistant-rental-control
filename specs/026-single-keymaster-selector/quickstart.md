@@ -37,9 +37,14 @@ uv run pytest tests/unit/test_config_flow.py tests/unit/test_config_flow_schemas
 3. **Upgrade one-click (US2, SC-002)**: A v4.0.3 config with
    `keymaster_entry_id: front_door` and ledger owners, some unfenced. A
    fixable Repair appears. Open Fix: one field with Front Door pre-selected.
-   Submit. The result is VERIFIED, the owners are kept, an audit attestation
-   is recorded and no code is cleared or reissued. Repeat via Options with an
-   unrelated option changed.
+   Submit. The result is VERIFIED, the owners (including observed aliases and
+   a forced-release hold) are kept with their lock key moved from
+   `front_door` to Front Door's Keymaster entry ID, an owner left under an
+   earlier lock's name is released, an audit attestation over the moved
+   references is recorded and no code is cleared or reissued. An owner
+   observed on the lock is re-fenced on the next cycle. Repeat via Options
+   with an unrelated option changed. Before the Submit, the unlinked entry's
+   codes stay reserved and are never issued to another entry (FR-008a).
 4. **Upgrade ambiguous or no match (US2.5)**: The default is `decide_later`.
    Saving unrelated Options keeps the entry unlinked and the Repair open.
 5. **Upgrade choosing another lock (US2.7)**: Choose Back Door. This is
@@ -66,27 +71,25 @@ uv run pytest tests/unit/test_config_flow.py tests/unit/test_config_flow_schemas
     drops E's `CONF_EXCLUDED_SLOTS`, because the replayed change is a switch.
     Nothing is double-attributed and no tracking for A remains. Codes stay
     withheld until then.
-11. **Dev-build self-heal (US4, SC-004)**: Fixtures for linked entries with a
-    missing, blank, matching and mismatched copy, an unlinked entry, a
-    lockless entry, and an existing `keymaster_selector_repair_*` issue. After
-    one setup: the copies are derived, owners and fences on mismatched copies
-    are re-keyed, the selector issue is deleted and the other states are
-    preserved. A linked Keymaster entry with a blank `lockname` makes no
-    commit and keeps codes withheld. A pending new entry saved through
-    Options loses its pending key.
-12. **Rename (US5.1)**: Change Keymaster `lockname` on a linked entry with
-    owners and a pending clear. Exactly one reload is scheduled and the re-key
-    commits. If the re-key fails, no reload loop occurs and the next refresh
-    retries.
-    An attested, unfenced v4.0.3 owner confirmed before the rename has an
-    allocation fence afterwards and can still be released. Forced-release
-    holds carry the new name and still match their slot on the renamed
-    lock. Two owners sharing one code and slot are
-    re-keyed without rejection. A switch or re-key
-    whose observed alias shares code and slot with another entry's owner on a
-    different lock is accepted.
-    Owners, aliases and fences carry the new name. The pending clear survives
-    and codes resume.
+11. **Dev-build self-heal (US4, SC-004, FR-015a)**: Fixtures for linked
+    entries with a missing, blank, matching and mismatched copy, a linked
+    entry whose owners, aliases and fences are keyed by lock name, an
+    unlinked entry, a lockless entry with a leftover copy, and an existing
+    `keymaster_selector_repair_*` issue. After one setup: the runtime names
+    are derived with no commit, the name-keyed entry's lock-bound tracking is
+    released by one heal commit with no notice and no service call, and the
+    codes still on its lock are adopted again under the Keymaster entry ID.
+    The selector issue is deleted and the other states are preserved. A
+    linked Keymaster entry with a blank `lockname` makes no commit and keeps
+    codes withheld. With the store not ready, the heal retries on refresh and
+    codes stay withheld. A pending new entry saved through Options loses its
+    pending key.
+12. **Rename (US5.1, SC-007)**: Change Keymaster `lockname` on a linked entry
+    with owners, an observed alias, a forced-release hold and a pending
+    clear. Exactly one reload is scheduled and no registry commit happens:
+    every owner, fence and reference is unchanged. Codes are withheld until
+    the reload, then resume under the new entity names. The RC reload's own
+    config-entry signal schedules no further reload.
 13. **Duplicate titles and slugs (US5.2, edge case)**: Labels get a suffix. A
     lock-name service call refuses with `ambiguous_lock` when the name maps to
     two linked Keymaster entries.

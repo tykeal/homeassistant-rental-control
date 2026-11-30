@@ -22,6 +22,9 @@ safety that protects real users. Amends
 [spec 025](../025-resolve-keymaster-entities/spec.md) (issue #954, PRs #962
 and #980).
 
+**Amended**: 2026-11-30 after the plan review (PR #982); see
+[Maintainer decisions](#maintainer-decisions-2026-11-30).
+
 ## Background
 
 Spec 025 made the Keymaster **configuration entry** the authoritative identity
@@ -178,8 +181,9 @@ selector" Repair, without me re-entering anything.
 affects few users.
 
 **Independent Test**: Load fixtures for a linked entry with a missing,
-blank, matching, or mismatched legacy lock name, an unresolved entry, and an
-explicitly lockless entry; restart; inspect Repairs and code management.
+blank, matching, or mismatched legacy lock name, a linked entry with
+name-keyed door-code records, an unresolved entry, and an explicitly lockless
+entry; restart; inspect Repairs and code management.
 
 **Acceptance Scenarios**:
 
@@ -194,6 +198,11 @@ explicitly lockless entry; restart; inspect Repairs and code management.
 3. **Given** a development-build entry already linked, unresolved, or
    explicitly lockless, **When** it loads, **Then** that state is preserved;
    unresolved entries keep their Repair until the operator confirms a lock.
+4. **Given** a linked development-build entry whose door-code records were
+   kept under its lock name instead of its Keymaster entry, **When** it loads,
+   **Then** door-code changes are withheld until Rental Control releases those
+   records (FR-015a) with no operator action; codes on the lock are not
+   touched and are then adopted again under the existing adoption rules.
 
 ---
 
@@ -215,7 +224,8 @@ linked Keymaster entry; inspect labels, code management, and Repairs.
 1. **Given** a linked lock is renamed in Keymaster, **When** Rental Control
    reloads or refreshes, **Then** it continues to manage the same Keymaster
    entry, the selector shows the new name, and existing reservations and codes
-   remain tracked.
+   remain tracked. Rental Control's door-code records do not change, because
+   they follow the Keymaster entry, not its name.
 2. **Given** two Keymaster locks share a display title, **When** the selector
    is shown, **Then** each choice has a distinct label so the operator can tell
    them apart.
@@ -240,10 +250,10 @@ linked Keymaster entry; inspect labels, code management, and Repairs.
   selector still distinguishes them by identity, but a derived name shared by
   two Keymaster entries MUST NOT be used to merge them. Keypad-event
   attribution, the `force_reissue` and `set_slot_exclusion` lock-name
-  selectors, and name-keyed code ownership accounting MUST refuse (with an
-  actionable message or diagnostic) rather than guess when the name cannot
-  identify one entry; the operator resolves this by renaming one lock in
-  Keymaster.
+  selectors MUST refuse (with an actionable message or diagnostic) rather
+  than guess when the name cannot identify one entry; the operator resolves
+  this by renaming one lock in Keymaster. Door-code records are kept per
+  Keymaster entry (FR-004), so a shared name never merges them.
 - The shared code registry is unreadable or not ready when the operator saves
   a lock change: the save is rejected with a clear "try again shortly" error
   and nothing changes. Unrelated Options remain savable while the lock field
@@ -254,7 +264,10 @@ linked Keymaster entry; inspect labels, code management, and Repairs.
   link takes effect on next load with no further prompt.
 - A Keymaster lock is renamed while a code change is in flight: identity does
   not change, so the operation continues to target the same entry under the
-  existing confirmation rules.
+  existing confirmation rules, and its records stay valid.
+- An upgraded entry stays unlinked indefinitely ("Decide later"): its codes
+  stay reserved under its legacy lock name, so they are never issued to
+  another booking, and nothing is cleared or released (FR-008a).
 
 ## Requirements *(mandatory)*
 
@@ -274,20 +287,23 @@ linked Keymaster entry; inspect labels, code management, and Repairs.
 - **FR-003**: The stored value of a lock choice MUST be the Keymaster
   configuration entry identity (spec 025 FR-001 is retained). "No lock /
   calendar only" MUST be stored as an explicit lockless choice.
-- **FR-004**: The lock name used by runtime features that still key on a name
-  (event matching, name-based service selectors, code ownership accounting,
-  child-lock discovery, diagnostics) MUST be derived from the linked Keymaster
-  entry, not chosen or edited separately. If Rental Control keeps a copy of the
-  name for compatibility, that copy MUST be refreshed from the linked entry and
-  MUST NOT override the link. If the linked Keymaster entry no longer exists,
-  the last derived name is kept for labels and diagnostics only and MUST NOT
-  be used to re-link.
+- **FR-004**: The lock name used by runtime features that address Keymaster
+  by name (entity lookups, event matching, name-based service selectors,
+  child-lock discovery, labels, diagnostics) MUST be derived from the linked
+  Keymaster entry when the entry loads, not chosen or edited separately.
+  Per-lock door-code records (code ownership, observed-code and reissue-hold
+  records, pending clears and other pending operations, slot fences and slot
+  locks) MUST be keyed by the linked Keymaster entry identity, never by a lock
+  name. Any stored copy of the name MUST NOT override the link and MUST NOT be
+  used to key records of a linked entry. If the linked Keymaster entry no
+  longer exists, the last known name is kept for labels and diagnostics only
+  and MUST NOT be used to re-link.
 - **FR-005**: A Keymaster rename (title or lock name) MUST NOT change which
-  Keymaster entry is managed and MUST NOT orphan, duplicate, or drop existing
-  reservations, code ownership, or pending clears for that entry. Name-keyed
-  tracking MUST follow the entry identity. When tracking is re-keyed to a
-  derived name (FR-004, FR-015), only tracking owned by this Rental Control
-  entry may be re-keyed; another entry's ownership is never re-keyed.
+  Keymaster entry is managed and MUST NOT change, orphan, duplicate, or drop
+  any reservation, code ownership, or pending clear for that entry. After a
+  lock-name rename, door-code changes MUST be withheld only until the runtime
+  name is derived again from the linked entry, which needs no operator
+  action.
 
 #### Linking without attestation
 
@@ -320,9 +336,12 @@ linked Keymaster entry; inspect labels, code management, and Repairs.
   no attestation, no conflict check against other Keymaster entries). When the
   confirmed lock is the one the legacy name uniquely identified (the
   pre-selected lock), existing reservations, door codes, and pending work
-  recorded for the entry MUST be kept and attributed to that lock; existing
-  adoption, observation and clear-confirmation rules then apply. Linking
-  itself MUST NOT clear, rotate, or reissue any code. If the legacy name
+  recorded for the entry under its legacy lock name MUST be kept and moved to
+  the chosen Keymaster entry identity (FR-004) in the same change that records
+  the link; existing adoption, observation and clear-confirmation rules then
+  apply. Records the entry still holds under any other lock name (left by a
+  lock change made in v4.0.3) are released as in FR-011, without a notice.
+  Linking itself MUST NOT clear, rotate, or reissue any code. If the legacy name
   matched several Keymaster entries, confirming any one whose lock name
   matches the legacy name is treated the same way (the operator is choosing
   among the candidates). Any other choice for an
@@ -331,6 +350,10 @@ linked Keymaster entry; inspect labels, code management, and Repairs.
   FR-011 and FR-012, never by attributing legacy work to the chosen lock. This
   includes any lock choice when no enabled Keymaster entry's lock name matches
   the legacy name.
+- **FR-008a**: Until an upgraded entry is linked or made calendar-only, its
+  door-code records MUST stay under its legacy lock name: they keep their codes
+  reserved against reuse, are not used for door-code operations, and are not
+  released or cleared.
 - **FR-009**: Creating a new entry with a Keymaster lock MUST result in a
   linked entry by its first successful load, with no Repair and no additional
   prompt. If the shared code registry is not yet ready at creation time, the
@@ -342,8 +365,9 @@ linked Keymaster entry; inspect labels, code management, and Repairs.
   or explicitly lockless) MUST be accepted without attestation or conflict
   errors. Codes previously allocated while the entry was calendar-only are not
   treated as being present on the new lock; normal issuance and adoption rules
-  apply from that point. Returning to a lock whose tracking was released by an
-  earlier switch is handled the same way: prior codes are not assumed present
+  apply from that point. Records the entry still holds for an earlier lock are
+  released as in FR-011, without a notice. Returning to a lock whose tracking was
+  released by an earlier switch is handled the same way: prior codes are not assumed present
   and existing adoption and conflict rules apply.
 
 #### Changing or removing the lock
@@ -366,7 +390,8 @@ linked Keymaster entry; inspect labels, code management, and Repairs.
   tracked at least one code or pending clear on the previous lock; otherwise
   no notice is shown. Saving with the lock unchanged MUST NOT show it.
 - **FR-013**: A lock change MUST be applied consistently with the shared code
-  registry: either the new link and the released tracking are both recorded,
+  registry: either the new link and the released or moved tracking are all
+  recorded,
   or nothing changes and the operator sees an actionable error. If
   interrupted between separate writes, the next load MUST reach a consistent
   state with no double attribution and no tracking left for the previous
@@ -378,21 +403,28 @@ linked Keymaster entry; inspect labels, code management, and Repairs.
 
 #### Existing data, Repairs, and runtime safety
 
-- **FR-014**: Configuration data saved by v4.0.3 and by v4.1.0 development
-  builds MUST continue to load. Any configuration-entry version migration MUST
-  preserve link state (linked, unlinked upgrade, explicitly lockless) and MUST
-  NOT create a link from a name match. Whether a version migration is used to
-  drop or re-derive the legacy name copy is left to planning; either way the
-  outcome in FR-004 and FR-015 MUST hold.
+- **FR-014**: Configuration data and shared code registry data saved by
+  v4.0.3 and by v4.1.0 development builds MUST continue to load. Any
+  configuration-entry version migration MUST preserve link state (linked,
+  unlinked upgrade, explicitly lockless) and MUST NOT create a link from a
+  name match. Registry records saved by v4.0.3 stay under their lock name
+  until the entry is linked (FR-008, FR-008a). Because the v4.1.0 registry
+  format has not been released, it MAY change in place.
 - **FR-015**: A linked entry whose stored legacy name is missing, blank, or
   different from its linked Keymaster entry MUST self-heal by derivation on
-  load, with no operator action. The "Restore the Keymaster lock selector"
+  load, with no operator action and no change to its door-code records. The "Restore the Keymaster lock selector"
   Repair MUST be retired, and any such issue already present MUST be removed
   automatically.
+- **FR-015a**: A linked entry that holds door-code records keyed by anything
+  other than its linked Keymaster entry (only possible with v4.1.0
+  development-build data) MUST withhold door-code changes and MUST, without
+  operator action, release those records as in FR-011 (no write, clear, or
+  wait on any lock). Codes still on the lock are then handled by the existing
+  adoption rules. No previous-lock notice is shown for this.
 - **FR-016**: The Repair for an unlinked upgraded entry MUST remain fixable and
   use the single lock field (FR-001, FR-007). The Repair for a removed linked
-  Keymaster entry MUST direct the operator to the same single field and MUST
-  NOT auto-select a replacement.
+  Keymaster entry MUST also be fixable through the same Fix flow and single
+  field and MUST NOT auto-select a replacement.
 - **FR-017**: Rental Control MUST NOT perform door-code operations for an entry
   whose linked Keymaster entry does not exist, is disabled, or is not loaded,
   or whose lock is unlinked; calendar tracking MUST continue. Existing codes
@@ -418,8 +450,11 @@ linked Keymaster entry; inspect labels, code management, and Repairs.
   entry identity, explicit "no lock", or (upgraded entries only) not yet
   linked.
 - **Derived lock name**: The Keymaster lock name obtained from the linked
-  entry, used wherever behavior still keys on a name; never independently
-  editable.
+  entry, used wherever Keymaster is addressed by name; never independently
+  editable and never used to key door-code records.
+- **Lock tracking key**: The linked Keymaster entry identity, used to key all
+  per-lock door-code records (FR-004). An unlinked upgraded entry's records
+  keep their legacy lock name until linking (FR-008a).
 - **Previous-lock notice**: A one-time, user-visible message issued when a lock
   change leaves codes on the previous lock.
 
@@ -431,11 +466,11 @@ linked Keymaster entry; inspect labels, code management, and Repairs.
   configurations show exactly one lock field and zero attestation checkboxes.
 - **SC-002**: An upgraded v4.0.3 entry whose lock name uniquely matches a
   Keymaster lock is fully linked with one Submit/Save and no other input, and
-  keeps 100% of its existing reservations and codes.
+  keeps 100% of its existing reservations and codes on that lock.
 - **SC-003**: A newly created entry with a lock raises zero Repairs and needs
   zero additional prompts before its first code can be issued.
 - **SC-004**: All development-build fixtures (linked with missing, blank, or
-  mismatched name; unlinked; lockless) load and reach their expected state
+  mismatched name; linked with name-keyed records; unlinked; lockless) load and reach their expected state
   after one restart with zero operator actions, and zero "Restore the
   Keymaster lock selector" issues remain.
 - **SC-005**: Switching locks with active codes (including when the previous
@@ -445,6 +480,9 @@ linked Keymaster entry; inspect labels, code management, and Repairs.
   that could block, wait, or retry.
 - **SC-006**: No user-facing string in any shipped language refers to the
   removed selector, the attestation, or the retired Repair.
+- **SC-007**: Renaming a linked Keymaster lock changes zero door-code records,
+  and door-code changes resume with zero operator actions once the name is
+  derived again.
 
 ## Supersedes (spec 025 and PRs #962/#980)
 
@@ -488,6 +526,31 @@ clears) remains in force.
   legacy entries: replaced by immediate linking (FR-009).
 - The v4.1.0 release-note paragraph asking operators to confirm the same
   physical lock: replaced (FR-020).
+- Door-code records keyed by lock name for linked entries (inherited from
+  v4.0.3 and kept by the v4.1.0 development builds): replaced by keying on the
+  Keymaster entry identity (FR-004, FR-005). The first 026 draft's
+  requirement to re-key records when a lock is renamed is withdrawn.
+- v4.0.3 kept an entry's records for a previous lock after a lock change.
+  Linking an upgraded entry or adding a lock now releases them (FR-008,
+  FR-010).
+
+## Maintainer decisions (2026-11-30)
+
+Recorded after the plan review (PR #982). These close the plan's open
+questions.
+
+1. **Stable tracking key**: per-lock door-code records are keyed by the
+   Keymaster entry identity, not the lock name, so a rename never re-keys
+   anything (FR-004, FR-005, FR-015). The unreleased registry format may
+   change in place; v4.0.3 records move to the identity when the operator
+   links the entry (FR-008, FR-008a). Development-build data self-heals, and
+   testers with corrupted setups reinstall (FR-015a).
+2. **Pre-selection by name**: upgraded entries pre-select the Keymaster entry
+   whose normalized lock name matches the legacy lock name. This is only a
+   default; the operator still submits (FR-007).
+3. **Removed-entry Repair is fixable**: the "Selected Keymaster lock removed"
+   Repair uses the same Fix flow and single field as the upgrade Repair
+   (FR-016).
 
 ## Assumptions
 
@@ -516,6 +579,9 @@ clears) remains in force.
   lock may later be issued again (for example, by another entry that still
   manages that lock). This is accepted: the old lock is expected to be out of
   service, and the notice (FR-012) tells the operator its codes remain.
+- Records an upgraded entry still holds for a lock it no longer used in
+  v4.0.3 cannot be attributed to any linked lock; releasing them when the
+  entry is linked or gains a lock follows the switch rationale above.
 - Previously recorded attestation records in the shared registry from
   development builds remain loadable; no new ones need to be created. Planning
   may keep an automatic audit record of the selection if the registry format

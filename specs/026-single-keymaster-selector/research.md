@@ -5,51 +5,99 @@ SPDX-License-Identifier: Apache-2.0
 
 # Research: Single Keymaster Lock Selector
 
-All findings were checked against `main` at 21f03b7. Symbols are cited by
-module.
+All findings were checked against `main` at 21f03b7 and re-checked at
+01f5c19 for the 2026-11-30 amendment (maintainer decisions, recorded in
+R0). Symbols are cited by module.
 
-## R1: Derive the lock name at load time; no config version bump
+## R0: Maintainer decisions (2026-11-30)
+
+These close the open questions of the merged plan (PR #982).
+
+1. **Stable tracking key** (was Q1): per-lock door-code records are keyed by
+   the Keymaster config-entry ID, not the lock-name slug. The rename re-key
+   path is removed (R1, R5). v1 data, and development-build v2 data keyed by
+   lock name, are migrated as described in R5. The unreleased v2 format
+   changes in place; there is no v3.
+2. **Slug pre-selection**: confirmed as designed in R6. It is a default
+   only; the operator still submits.
+3. **Removed-entry Repair is fixable**: confirmed as designed in R8.
+
+## R1: Key tracking by Keymaster entry ID; derive the name at load
 
 **Decision**: Keep `RentalControlFlowHandler.VERSION = 11` and leave
-`migrations.py` as it is. The lock-name copy in `CONF_LOCK_ENTRY` stays in
-config data. It becomes an internal tracking key. Three things refresh it:
+`migrations.py` as it is.
 
-- every committed link transaction, which sets
-  `AssociationTuple.legacy_lock_selection_raw` to the target Keymaster entry's
-  `data["lockname"]`
-- the load-time reconcile (`coordinator_helpers/lock_link.py`)
-- the rename re-key (R5)
-
-`keymaster_runtime.derived_lock_name` reads the linked entry. While the copy
-is stale, `coordinator_code_publication_allowed` withholds door-code
-operations.
+- **Lock tracking key**: for an entry in VERIFIED mode with Keymaster entry K,
+  every allocator field that holds a lock name today stores K instead. That
+  covers `AllocationOwner.lockname`, the lock segment of observed-alias and
+  forced-release identity keys (`issuance.observed_alias_key`,
+  `reissue_holds.forced_release_hold_key`), `registry.physical_slot`, the
+  references (`association_references.ledger_owner_reference`),
+  `CycleObservation.lockname`, `ObservedLock.lockname`,
+  `ForcedReissueDirective.lockname` and `AdoptionRequest.lockname`. Field
+  names and the persisted v2 shape are unchanged, so no parser, payload or
+  schema change is needed. Home Assistant config-entry IDs contain no `:`,
+  so the five-part identity keys still split correctly.
+- A new helper, `keymaster_runtime.lock_tracking_key(config)`, returns K for
+  VERIFIED, `None` for EXPLICIT_LOCKLESS, and the copy's slug for
+  LEGACY_UNRESOLVED (whose cycles never run, R5). The coordinator stores it at
+  setup as `coordinator.lock_key`. Every allocator-facing call that passes
+  `coordinator.lockname` today passes `coordinator.lock_key` instead.
+- **Runtime lock name**: a new helper, `keymaster_runtime.derived_lock_name`,
+  reads the linked Keymaster entry's `data["lockname"]`. Setup uses it for
+  `coordinator.lockname`, which stays the name used for entity IDs
+  (`coordinator_setup_shell`), child-lock discovery, event matching and
+  `compute_desired_plan`. It is never used to key records.
+- **The copy**: `CONF_LOCK_ENTRY` remains in config data as part of
+  `AssociationTuple` (`legacy_lock_selection_raw`). For VERIFIED and
+  EXPLICIT_LOCKLESS entries it is informational. A link transaction writes the
+  target's lock name at commit, and nothing refreshes it afterwards. A stale,
+  blank or missing copy therefore needs no commit (FR-015). For
+  LEGACY_UNRESOLVED entries it still names the legacy lock that pre-selection
+  (R6) and parked records (R5) use.
+- Readers of the copy that decide whether an entry has a lock become
+  mode-aware through the new helper: `keymaster_runtime_enabled`,
+  `allocator/recovery.entry_has_lock`, `configured_lockname` (renamed
+  `configured_lock_key`, used by `is_observed` and `needs_readoption`) and
+  `__init__._entry_has_lock`.
+- **Rename**: a Keymaster lock-name rename changes no record. The existing
+  `SIGNAL_CONFIG_ENTRY_CHANGED` subscription
+  (`keymaster_version_issue.KeymasterVersionIssueTracker._handle_config_entry_change`)
+  schedules an RC reload when a linked, loaded entry's `coordinator.lockname`
+  differs from the newly derived name. Until the reload,
+  `coordinator_code_publication_allowed` withholds codes whenever
+  `coordinator.lockname` differs from `derived_lock_name`, because entity
+  lookups would use the old name (FR-005).
 
 **Rationale**
 
-- The copy is part of `AssociationTuple`. The store and config comparisons
-  check the whole tuple (`protected_associations.association_for_entry(...) ==
-  association` in `keymaster_runtime`, `_selected_loaded_keymaster_entry`
-  in `keymaster_version_issue`, and `replay_association_chain`). Rewriting
-  `CONF_LOCK_ENTRY` outside a registry transaction would break that equality
-  and fail closed. So the copy can change only through a transaction.
+- K never changes for a link, so references, fences, holds and aliases stay
+  valid across any rename. That removes the rename re-key path from the
+  first draft, along with its provenance checks, forced-release hold re-keying,
+  re-created fences and the `association_rekeyed` kind. Only a reload
+  remains, to derive the new name.
+- Cross-entry grouping already uses K for verified links
+  (`registry.associated_physical_slot`), so the key matches the existing
+  identity rule.
+- The copy is part of `AssociationTuple`, and the store and config
+  comparisons check the whole tuple (`protected_associations.association_for_entry(...)
+  == association` in `keymaster_runtime`, `_selected_loaded_keymaster_entry`
+  in `keymaster_version_issue`, and `replay_association_chain`). Leaving the
+  copy as written at commit keeps that equality without any new commit.
 - A config-entry migration runs before the protected store and the Keymaster
-  entries are available, so it cannot derive or re-key anything. FR-014 forbids
-  linking from a name match during migration anyway.
-- Ownership rows, observed-alias keys, forced-release keys and fence refs all
-  embed the lock name (`allocator/registry.py physical_slot`,
-  `issuance.observed_alias_key`, `reissue_holds.forced_release_hold_key`,
-  `association_references.ledger_owner_reference`). Keeping one tracking key
-  that always equals the derived name lets every existing reader of
-  `CONF_LOCK_ENTRY` stay unchanged. Those readers are `coordinator_setup_shell`,
-  `coordinator_config_shell`, `allocator/recovery.py`, `__init__._entry_has_lock`
-  and `keymaster_runtime`.
+  entries are available, so it cannot derive or migrate anything. FR-014
+  forbids linking from a name match during migration anyway.
 
 **Alternatives rejected**
 
-- Bumping to VERSION 12 to drop the copy. That needs every reader rewritten
-  and still needs a store-side re-key.
-- Re-deriving the name independently at each reader. That risks two names
-  for one entry inside a cycle.
+- Keeping the name as tracking key and re-keying on rename (first draft):
+  the largest piece of new code in the feature, with its own provenance and
+  validator rules (former Q1).
+- A v3 registry format with a separate lock-key field: the v2 format has not
+  shipped, its lock field already holds an opaque string, and a new field
+  would need a parser, payload and migration change for no benefit.
+- Bumping to config VERSION 12 to drop the copy: every reader would need a
+  rewrite, and the tuple comparisons would change.
 
 ## R2: One form field, form-only key
 
@@ -71,26 +119,35 @@ is already stripped from saved options.
 the `attestation_required`, `attestation_unused`, `association_conflict` and
 `invalid_candidate` errors. When an upgraded entry confirms the pre-selected
 lock, or any candidate whose lock-name slug equals the legacy slug, the flow
-builds the existing LEGACY_UNRESOLVED to VERIFIED `AssociationChange`. Its
-`affected_references` come from `association_references_for_entry`. It
-attaches one automatic `AssociationAttestation` covering exactly those
-references.
+builds the existing LEGACY_UNRESOLVED to VERIFIED `AssociationChange` through
+the lock-link transition (R4). In the same snapshot, E's records under the
+legacy slug are re-keyed to K (R5). The change's `affected_references` and
+one automatic `AssociationAttestation` cover exactly the references
+`association_references_for_snapshot` returns for E from the target
+snapshot, that is after the re-key.
 
 **Rationale**
 
 - `registry_association_transitions._legacy_reference_evidence_is_valid`
   requires full attestation or independent proof for LEGACY to VERIFIED with
-  references.
+  references. It computes the expected references from the prior snapshot
+  today. Because the references embed the lock key, it changes to compute
+  them from the target snapshot. The result is identical whenever E's
+  ledger does not change in the transaction, so existing
+  development-build history still validates.
 - `keymaster_operations.async_refence_observed_legacy_owners` needs attested
   references to give unfenced v4.0.3 owners their allocation fences. Without
   that, legacy codes could never be released later.
 - The spec allows a non-visible audit record (Assumptions). Generating it
   keeps the validator and the re-fence path unchanged.
-- Like the 025 attestation, it covers every reference
-  `association_references_for_snapshot` returns, because the validator
-  requires full coverage. That set can include stale v4.0.3 owners under an
-  earlier lock's slug. They are still never attributed to K without
-  physical evidence: re-fencing only acts on owners observed on K's slot
+- `keymaster_operations._refence_evidence` matches each owner's current
+  reference against `legacy_reference_ids`. Computing the attestation from
+  the re-keyed snapshot makes that match succeed. The re-keyed references
+  have no fence history, so `_original_entry_authorizes_refence` sees
+  `ABSENT` evidence and accepts the attested reference.
+- Stale v4.0.3 owners under an earlier lock's slug are released by the
+  same transition (R4), so they are not in the target snapshot and are never
+  attributed to K. Re-fencing still acts only on owners observed on K's slot
   (`async_refence_observed_legacy_owners`).
 
 **Removed**: the independent-original proof path (`_independent_original_entry`,
@@ -100,15 +157,21 @@ load.
 
 ## R4: Switch = release this entry's tracking in one protected commit
 
-**Decision**: A switch is any of these:
+**Decision**: Every lock-link change uses one transition,
+`allocator/lock_link_transition.async_commit_lock_link_transition`, built on
+`registry_snapshot.async_commit_registry_snapshot` and
+`SnapshotCommitHooks`. It serves the confirm (R3), every switch, adding a
+lock, the new-entry deferred link (R7) and the development-build self-heal
+(R5). Its invariant: after the commit, every lock-bound owner of E carries
+the target lock key, or E has none.
+
+A switch is any of these:
 
 - VERIFIED(A) to VERIFIED(B) with A ≠ B
 - VERIFIED(A) to EXPLICIT_LOCKLESS
 - LEGACY_UNRESOLVED with a legacy lock name to any choice not covered by R3
 
-It commits through `allocator/lock_link_transition.async_commit_lock_link_transition`,
-built on `registry_snapshot.async_commit_registry_snapshot` and
-`SnapshotCommitHooks`. In the same snapshot:
+For a switch, in the same snapshot:
 
 - remove every lock-bound owner of E (including observed aliases and
   forced-release holds) and E's pending-adoption state
@@ -131,16 +194,46 @@ built on `registry_snapshot.async_commit_registry_snapshot` and
 
 Lockless owners (`lockname is None`) are kept. Lock A is never contacted.
 
+The other changes keep exclusions and show no notice:
+
+- **Confirm** (R3): E's owners under the legacy slug are re-keyed to K
+  (R5); E's other lock-bound owners are released.
+- **Adding a lock** (EXPLICIT_LOCKLESS, or LEGACY_UNRESOLVED without a legacy
+  lock name, to VERIFIED(K)): any leftover lock-bound owners and fences are
+  released, as in a switch, without contacting the old lock. A
+  development-build EXPLICIT_LOCKLESS entry can keep them from an earlier
+  VERIFIED-to-lockless change.
+- **New-entry deferred link** (R7): E has no owners, so the ledger is
+  unchanged.
+- **Self-heal** (VERIFIED(K) to VERIFIED(K), R5): all of E's lock-bound
+  owners and fences are released, as in a switch.
+
+Confirm and link fail closed with `association_unavailable` if E has any
+fence. Fences come only from verified operation intents, so a
+LEGACY_UNRESOLVED or new entry has none, except in damaged data. Their
+released owners are therefore unfenced and get no tombstone.
+
 **Validator**: new `allocator/registry_lock_link_rules.py`, consulted only by
 `_validate_ledger_transition`. That is where `_owner_release_is_proven` fails
-today for unfenced owners. The rule allows the loss only for the RC entry
-whose newly appended change moves away from its prior lock, and only when E
-is left with no lock-bound owner or fence. Other entries' owners and fences
-must be unchanged.
+today for unfenced owners. The rule applies only to the RC entry E whose
+association change is newly appended in this transaction. Other entries'
+owners and fences must be unchanged. For E it accepts:
+
+- the loss of lock-bound owners and fences, when afterwards every
+  lock-bound owner of E carries the change's target key (none for a lockless
+  target) and every removed fence is tombstoned `association_released`
+- for LEGACY_UNRESOLVED to VERIFIED(K) only, owners rewritten from the legacy
+  slug to K with every other field equal (identity keys differ only in the
+  lock segment). These skip the replacement-fence check and
+  `same_slot_alias_transfer_is_safe`. The transaction must create no fence
+  for E, and E must have had none.
+
+A VERIFIED(K) to VERIFIED(K) change is a heal: it must leave E with no
+lock-bound owner or fence, and E must have had an owner not keyed by K.
 
 `_validate_fence_transition` needs no hook. It already accepts a fence
-removal whose tombstone carries a known resolution kind, so adding the two
-kinds to `_RESOLUTION_KINDS` is enough.
+removal whose tombstone carries a known resolution kind, so adding
+`association_released` to `_RESOLUTION_KINDS` is enough.
 
 `association_released` is not `clear_confirmed`. Evidence from B therefore
 never confirms a clear on A.
@@ -159,14 +252,12 @@ because, like the existing `owner_released` ones:
 - no new mapping is created, so retained proofs cannot become ambiguous or
   point at the wrong lock
 
-Re-created re-key fences carry K, the entry's verified lock, and new
-references that no historical proof names. After a switch, E is never
-LEGACY_UNRESOLVED again, so the new tombstones never feed a new
-independent-proof validation. No `association_references` code change is
-needed.
+After a switch, E is never LEGACY_UNRESOLVED again, so the new tombstones
+never feed a new independent-proof validation. No `association_references`
+code change is needed.
 
 Regression tests load a development-build envelope that has an
-independent-proof transaction in its history, run a switch and a re-key,
+independent-proof transaction in its history, run a switch and a confirm,
 and check that history validation and `original_keymaster_entry_for_references`
 results are unchanged.
 
@@ -207,9 +298,11 @@ ID and generation inside staging (`registry_snapshot.py`). An
   - a dispatch that completes just before the switch commit
   In both cases E must have no tracking for A afterwards, and the switch is
   never blocked.
-- A re-key still takes K's slot locks normally. K is live, and a busy result
-  only defers the re-key to the next refresh, with codes withheld until
-  then.
+- The self-heal passes its released references the same way; codes are
+  withheld while it is pending, so no intent of E is in flight. An add-lock
+  passes its released fenced references the same way. Confirm and link
+  release only unfenced owners, which `owner_transition_slots` never
+  locks.
 
 **Rationale**: The current rules allow owner loss only through an
 `owner_released` tombstone of an existing allocation fence
@@ -240,98 +333,59 @@ with (`lock_link_at_setup`).
 - A save made while the entry is not loaded just commits. The next setup
   uses the new tuple, as the spec's edge case requires.
 
-## R5: Keymaster lock-name rename: scoped re-key
+## R5: Migrating name-keyed records
 
-**Decision**: On setup, and on a Keymaster config-entry change (the existing
-`SIGNAL_CONFIG_ENTRY_CHANGED` subscription in
-`keymaster_version_issue.KeymasterVersionIssueTracker`), the reconcile looks
-at each VERIFIED entry whose copy slug differs from the derived slug. It runs
-a re-key transition, VERIFIED(K) to VERIFIED(K) with the new copy, that
-rewrites only E's authorized lock-bound owners (Provenance below):
+The stable key (R1) needs no rename handling. What remains is moving records
+written under a lock name to K.
 
-- the `lockname`
-- the lock-name segment of observed-alias and forced-release identity keys
+**v1 data (v4.0.3)**: `allocator/activation._activate_legacy_v1` carries v1
+ledger owners into v2 unchanged, keyed by slug. v1 has no fences,
+attestations or tombstones. Every upgraded entry is LEGACY_UNRESOLVED, so its
+owners stay **parked** under the legacy slug (FR-008a):
 
-It re-creates those owners' fences with recomputed refs and tombstones the
-old ones as `association_rekeyed`. Other fences of E are untouched. Pending clears and ownership are preserved. Door-code
-operations are withheld until the re-key commits. A title-only rename changes
-labels only.
+- they keep their codes reserved, because the allocator checks codes against
+  every owner
+- they are never matched by a cycle, because
+  `coordinator_allocation_shell._run_reconciliation` returns early for
+  `protected_legacy_unresolved` entries
+- nothing releases them while the entry stays unlinked
 
-**Validator and re-fencing**: `_validate_ledger_transition` rejects an
-owner that keeps `(entry_id, identity_key)` under a new reference unless a
-new allocation fence was created in the same transaction. The reference
-embeds the lock name, so every re-keyed owner whose identity key has no
-lock-name segment hits this branch. Alias and hold keys contain the lock
-name, so their identity changes and the validator treats them as a release
-plus a new owner.
+The lock-link transition then resolves them once: the confirm re-keys E's
+owners under the legacy slug to K, and every other choice releases them
+(R4). The re-key rewrites `lockname` and the lock segment of alias and hold
+identity keys, keeps every other field, and creates no fence. The
+re-fence path then works unchanged (R3).
 
-Attested but unfenced v4.0.3 owners have a second problem.
-`keymaster_operations._refence_evidence` matches the owner's current
-reference against the immutable `legacy_reference_ids` of attestations.
-After a rename that match would never succeed, so those owners could never
-be released.
+Owners under an earlier lock's slug (v4.0.3 kept them after a lock change
+through Options, see `coordinator_config_shell` and `release_guard`) are
+released at confirm or when a lock is added, not attributed to K.
 
-The re-key therefore gives every re-keyed non-hold owner (aliases included,
-conservatively) a new `allocation` fence in the same transaction. Holds are
-the exception described under Provenance. That is the state re-fencing would have produced, and
-it is conservative, since release still needs clear proof. This satisfies
-the existing check unchanged. The lock-link rule only covers the unproven
-release of the old references, and it skips the alias-transfer check for E.
+**Development-build v2 data**: the development builds keyed VERIFIED entries'
+records by slug. Those entries break the R4 invariant. The changed v2 format
+is used in place, and these entries self-heal:
 
-**Trigger**: the reconcile re-keys only when the copy is present, the
-derived name is not `None` (blank Keymaster `lockname` withholds without
-committing), and the copy's slug differs from the derived slug. Even then
-it re-keys only E's owners and fences recorded under the copy's slug.
+- The reconcile detects the state from the allocator's ledger (a
+  lock-bound owner of E not keyed by K). Until the heal commits, the
+  coordinator's `lock_link_heal_pending` flag makes
+  `coordinator_code_publication_allowed` withhold codes.
+- The load-time reconcile (`coordinator_helpers/lock_link.py`) runs the
+  lock-link transition from VERIFIED(K) to VERIFIED(K) (generation + 1). It
+  releases all of E's lock-bound owners and tombstones E's fences as
+  `association_released`, without contacting the lock and without a notice
+  (FR-015a). Exclusions are kept. Normal adoption then reads the slots again
+  under K, re-adopting any code still present.
+- A failed self-heal (store not ready) is retried on the coordinator refresh
+  path (R7), with codes withheld until then.
 
-**Provenance**: a new allocation fence is an authorization claim for K.
-`keymaster_operations.async_refence_observed_legacy_owners` refuses it for
-references held by a rebind hold (retained references) and for owners whose
-original entry does not authorize K (`_original_entry_authorizes_refence`).
-The re-key applies the same two checks before rewriting an owner. Owners
-that already have an allocation fence for K pass. Owners that fail are not
-re-keyed or fenced: they stay under the old name, like an earlier lock's
-tracking, and rebind holds are unchanged. Their release still needs clear proof, as today.
+Re-keying instead of releasing would need the rename re-key's provenance
+checks, which this amendment deletes. Testers with a setup that does not
+self-heal reinstall, as the maintainer accepted. Development-build entries
+that are LEGACY_UNRESOLVED or EXPLICIT_LOCKLESS need nothing: their records
+follow the v1 path or are lockless.
 
-Forced-release holds are the exception. A hold's identity key and reference
-are new when it is created, and its allocation fence is tombstoned then, so
-the two checks would never select it. A hold grants nothing; it blocks
-reuse of a slot and is released through `ForcedReleaseExemption`. Every
-hold of E under the old slug is therefore re-keyed, without a fence.
-Leaving it would break `forced_hold_matches_slot` for the renamed lock.
-
-v4.0.3 lock changes through Options kept the old owners
-(`coordinator_config_shell`, `release_guard`), so E may also hold tracking
-under an earlier lock's slug. Renaming that tracking to K would attribute
-another lock's codes to K. It is left as-is, exactly as today.
-
-A missing or blank copy means the runtime lock name was `None`, so any
-owners are lockless. Only the copy is refreshed.
-
-Shared ownership of one code and slot by several owners is valid
-(`allocator/registry.py`) and is preserved. The validator rejects only a
-re-key whose rewritten identity key collides with an existing owner identity
-of E. It also rejects one that would give a (K, slot) conflicting
-allocations with different codes.
-
-**Reload loop guard**: `_handle_config_entry_change` fires for every
-config-entry change, including RC reloads.
-
-- The rename hook acts only when the changed entry's domain is
-  `LOCK_MANAGER` and its `data["lockname"]` slug differs from a linked loaded
-  RC entry's copy.
-- The tracker remembers the last name it scheduled a reload for, per RC
-  entry. A failed re-key (store not ready, busy slot) does not reschedule a
-  reload for the same name.
-- The retry happens on the coordinator refresh path instead (R7).
-
-**Open question Q1 (maintainer)**: This is the largest piece of new code in
-the feature. A simpler design would keep the tracking key fixed at link time,
-use the live derived name only for event matching, service selectors and
-child discovery, and never re-key on a rename. That would need FR-004 to
-drop "code ownership accounting" and FR-005/FR-015 to stop requiring the
-re-key. Cross-entry safety for VERIFIED links already groups by Keymaster ID
-(`allocator/registry.associated_physical_slot`), so a fixed per-entry key is
-safe. The plan follows the spec as merged, unless the maintainer amends it.
+**Rationale**: the registry stays one format, with no reader of two keys
+for the same entry. Parking v1 records until the operator decides means the
+upgrade itself writes nothing, as FR-014 requires.
 
 ## R6: Pre-selection and candidate matching
 
@@ -367,7 +421,8 @@ While the key is present:
   "store ready" signal exists, and the check costs one dictionary lookup
   while the key is absent.
 
-The same refresh-time retry covers a re-key that failed (R5). A
+The same refresh-time retry covers a development-build self-heal that
+failed (R5). A
 refresh-time commit schedules the entry reload itself. It does not rely on
 `update_listener`, which `async_setup_entry` registers only after the first
 refresh (plan Phase 1).
@@ -427,8 +482,9 @@ whole chain. This is a minimal fix that keeps the existing replay semantics.
 coordinators matched by lock name link to different Keymaster entry IDs.
 Keypad events on verified routes are already attributed by identity
 (`keymaster_topology.association_requires_verified_routing`, used in
-`listeners.py`). Ownership grouping
-across entries already uses the Keymaster ID.
+`listeners.py`). Door-code records are keyed by Keymaster entry ID (R1).
+The resolvers map the matched coordinator to its `lock_key` before calling
+the allocator.
 
 ## R11: Tests to delete or rewrite
 
@@ -438,8 +494,9 @@ across entries already uses the Keymaster ID.
 | `tests/integration/test_association_transactions.py` | Remove the attest, conflict, independent-proof and hold-creation cases; keep the parse and replay cases |
 | `tests/unit/test_config_flow.py`, `test_config_flow_schemas.py`, `test_config_flow_validation.py` | Rewrite the lock and association field cases |
 | `tests/integration/test_verified_slot_lifecycle.py`, `test_refresh_cycle.py` | Update the selector-repair, Fix-flow and choice-constant assertions |
-| `tests/integration/test_lockless_end_to_end.py` | Update the selector-repair assertion (Phase 1) and the choice-constant and attest fixtures (Phase 3a) |
+| `tests/integration/test_lockless_end_to_end.py` | Update the selector-repair assertion (Phase 3) and the choice-constant and attest fixtures (Phase 4a) |
 | `tests/unit/test_init.py` | Set the coordinator's setup-time tuple in the `update_listener` tests (Phase 1) |
 | `tests/integration/test_registry_activation.py`, `test_verified_association_migration.py`, `test_verified_exclusion_safety.py` | Drop the attest form inputs |
 | `tests/unit/test_association_models.py` | Keep the model parse tests; drop flow-only proof cases |
+| Verified fixtures and assertions that expect name-keyed owners, aliases, holds or observations (`test_verified_slot_lifecycle.py`, `test_verified_consumer_dispatch.py`, `test_verified_exclusion_safety.py` and similar) | Expect the Keymaster entry ID as the lock key (plan Phase 3) |
 | Registry tests that mention attestations (`test_registry_*`, `test_protected_associations.py`, `test_registry_envelope.py`) | Unchanged; the record formats remain |
