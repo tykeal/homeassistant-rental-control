@@ -3,7 +3,9 @@
 # SPDX-License-Identifier: Apache-2.0
 upgrade:
   - |
-    Rental Control now requires Keymaster v0.6.0 or later.
+    Rental Control is now tested with Keymaster v0.6.1 or later. Older
+    Keymaster versions trigger a Home Assistant Repair noting they are
+    outside tested support.
 
     Existing Keymaster-backed Rental Control entries must be re-linked to
     their Keymaster lock after upgrading. A Home Assistant Repair prompts
