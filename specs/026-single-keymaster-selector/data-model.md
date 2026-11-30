@@ -5,8 +5,11 @@ SPDX-License-Identifier: Apache-2.0
 
 # Data Model: Single Keymaster Lock Selector
 
-No new persisted record types are added. One config key and two tombstone
-resolution kinds are added. Existing records keep their formats.
+No new persisted record types are added. One config key and one tombstone
+resolution kind are added. Existing records keep their formats. For linked
+entries, the value stored in the registry's lock fields changes from the lock
+name to the Keymaster entry ID (the lock tracking key, research R1); the v2
+format is otherwise unchanged.
 
 ## Lock link (config entry data plus the protected `associations` section)
 
@@ -16,7 +19,7 @@ The existing `allocator/associations.AssociationTuple` is reused:
 |---|---|---|
 | `mode` | `association_mode` | `verified`, `explicit_lockless`, or absent (LEGACY_UNRESOLVED) |
 | `verified_keymaster_entry_id` | `verified_keymaster_entry_id` | The lock link (FR-003) |
-| `legacy_lock_selection_raw` | `keymaster_entry_id` (`CONF_LOCK_ENTRY`) | **Tracking copy** of the linked entry's `data["lockname"]`. Internal only, never in a form. Rewritten by every link transaction. |
+| `legacy_lock_selection_raw` | `keymaster_entry_id` (`CONF_LOCK_ENTRY`) | **Name copy**. For LEGACY_UNRESOLVED, the v4.0.3 lock name that pre-selection and parked records use. For VERIFIED, informational: written by the link transaction from the target's `data["lockname"]`, never refreshed, never used as a key. Never in a form. |
 | `association_generation`, `association_transaction_id` | same | Unchanged chain fields |
 
 New config key `pending_keymaster_entry_id` (`CONF_PENDING_KEYMASTER_ENTRY_ID`):
@@ -34,8 +37,9 @@ New config key `pending_keymaster_entry_id` (`CONF_PENDING_KEYMASTER_ENTRY_ID`):
 | Unlinked upgrade | LEGACY_UNRESOLVED with a lock name | Pre-selected match (FR-007) or `decide_later` | Withheld; fixable Repair |
 | Upgrade, no lock | LEGACY_UNRESOLVED, name absent or `(none)` | `explicit_lockless` | n/a (calendar only) |
 | Explicit lockless | EXPLICIT_LOCKLESS | `explicit_lockless` | n/a |
-| Linked | VERIFIED(K), K enabled and loaded, copy current | K | Allowed |
-| Linked, copy stale | VERIFIED(K), slug(copy) ≠ slug(K lockname) | K | Withheld until re-key |
+| Linked | VERIFIED(K), K enabled and loaded, runtime name current, every lock-bound owner keyed by K | K | Allowed |
+| Linked, renamed | VERIFIED(K), `coordinator.lockname` ≠ slug of K's current `data["lockname"]` | K | Withheld until the RC entry reloads (automatic) |
+| Linked, name-keyed records | VERIFIED(K), E has a lock-bound owner not keyed by K (development-build data only) | K | Withheld until the self-heal commits |
 | Linked, unavailable | VERIFIED(K), K disabled or not loaded | K with status label if disabled | Withheld; resumes automatically |
 | Linked, removed | VERIFIED(K), K deleted | K labelled "(removed)" | Withheld; fixable Repair |
 
@@ -45,12 +49,13 @@ New config key `pending_keymaster_entry_id` (`CONF_PENDING_KEYMASTER_ENTRY_ID`):
 |---|---|---|---|
 | any | same as current | unchanged | none |
 | Unlinked upgrade | `decide_later` | unchanged | none |
-| Unlinked upgrade | K with slug(K) = slug(legacy) | confirm | LEGACY to VERIFIED(K); references attributed; automatic attestation |
+| Unlinked upgrade | K with slug(K) = slug(legacy) | confirm | LEGACY to VERIFIED(K); E's owners under the legacy slug re-keyed to K; E's other lock-bound owners released; automatic attestation over the re-keyed references |
 | Unlinked upgrade | other K, or lockless | switch | LEGACY to target; E's lock-bound tracking released |
 | Upgrade no lock, Explicit lockless | `explicit_lockless` | unchanged | none (no store needed) |
-| Upgrade no lock, Explicit lockless | K | add-lock | to VERIFIED(K); no references |
+| Upgrade no lock, Explicit lockless | K | add-lock | to VERIFIED(K); no references; leftover lock-bound owners released |
 | Linked A | B ≠ A, or lockless | switch | VERIFIED(A) to target; release; notice if tracked |
-| Linked, copy stale | (reconcile) | re-key | VERIFIED(K) to VERIFIED(K) with new copy; E's authorized owners, forced-release holds and their fences under the old copy's slug re-keyed (copy-only commit if none or copy blank) |
+| Linked, renamed | (Keymaster rename) | none | no commit; the RC entry reloads and derives the new name |
+| Linked, name-keyed records | (reconcile) | heal | VERIFIED(K) to VERIFIED(K); all of E's lock-bound tracking released; no notice |
 | New, pending | (reconcile) | link | LEGACY gen 0 to VERIFIED(K); no references |
 
 Choosing a disabled K that is not the current link is rejected. Any lock
@@ -58,45 +63,77 @@ change with the store not READY is rejected with `association_unavailable`.
 A change saved while the RC entry is not loaded commits and applies on the
 next load.
 
-## Derived lock name
+## Lock tracking key and derived lock name
 
-`keymaster_runtime.derived_lock_name(hass, config) -> str | None`:
+`keymaster_runtime.lock_tracking_key(config) -> str | None`, stored at setup
+as `coordinator.lock_key` and passed wherever the allocator takes a lock:
 
-- VERIFIED and the Keymaster entry exists: `entry.data["lockname"]`
-- VERIFIED and the entry was removed: the tracking copy (labels and
-  diagnostics only; FR-004)
-- LEGACY_UNRESOLVED: the tracking copy (not used for door codes while
-  unlinked)
+- VERIFIED: K, the linked Keymaster entry ID (whether or not K still exists)
+- LEGACY_UNRESOLVED: `helpers.configured_lock_slug(copy)`, the key of parked
+  v4.0.3 records (no cycle runs while unlinked)
 - lockless: `None`
 
-The runtime slug is `helpers.configured_lock_slug(copy)`, and it is valid for
-door codes only when it equals `slugify(derived_lock_name)`.
+It is stored in `AllocationOwner.lockname`, the lock segment of
+`issuance.observed_alias_key` and `reissue_holds.forced_release_hold_key`,
+`registry.physical_slot`, the references, `CycleObservation.lockname`,
+`ObservedLock.lockname`, `ForcedReissueDirective.lockname` and
+`AdoptionRequest.lockname`. Field names are unchanged. Keymaster entry IDs
+contain no `:`, so identity keys keep five parts.
+
+`keymaster_runtime.derived_lock_name(hass, config) -> str | None`, stored at
+setup as `coordinator.lockname` and used only to address Keymaster by name
+(entity IDs, child-lock discovery, event matching, labels):
+
+- VERIFIED and the Keymaster entry exists: `entry.data["lockname"]`; `None`
+  when that is missing or blank (codes withheld)
+- VERIFIED and the entry was removed: the name copy (labels and diagnostics
+  only; FR-004)
+- LEGACY_UNRESOLVED: the name copy (not used for door codes while unlinked)
+- lockless: `None`
+
+User-facing text maps a lock key back to a name through
+`allocator/entry_info.describe_slot` and `describe_owner`, which show the
+Keymaster entry title for an ID key.
+
+### Record states by link mode
+
+| Link mode | Lock-bound owners of E are keyed by | Who changes them |
+|---|---|---|
+| LEGACY_UNRESOLVED | the legacy slug (parked, FR-008a); possibly an earlier v4.0.3 lock's slug | the lock-link transition when the operator decides |
+| VERIFIED(K) | K only (invariant) | cycles under K; the transition on a switch; the self-heal for development-build data |
+| EXPLICIT_LOCKLESS | none (only lockless owners) | the transition when a lock is added |
 
 ## Lock-link transition (protected snapshot)
 
 `allocator/lock_link_transition.async_commit_lock_link_transition(allocator,
-rc_entry_id, old_tuple, target, kind)` with `kind` in {`switch`, `rekey`}. The
-`AssociationTransaction` is built inside the commit from the staged
-transaction ID and generation. It produces one v2
+rc_entry_id, old_tuple, target, kind)` with `kind` in {`switch`, `confirm`,
+`add_lock`, `link`, `heal`}. The `AssociationTransaction` is built inside the
+commit from the staged transaction ID and generation. It produces one v2
 snapshot whose differences from the prior snapshot are limited to:
 
-| Section | switch | rekey |
-|---|---|---|
-| `ledger` owners of E with a lock | removed | those under the old copy's slug that are fenced for K, pass the re-fence checks (no retained hold, original entry authorizes K), or are forced-release holds: `lockname` and embedded key segment rewritten; others untouched |
-| `ledger` lockless owners of E | kept | kept |
-| other entries' owners | identical | identical |
-| `pending_fences` of E | removed | re-keyed owners' fences tombstoned, their `pending_clear` re-created with recomputed refs, and a new `allocation` fence for each non-hold owner; other fences untouched |
-| `tombstones` | appended, `resolution_kind = association_released` | appended, `association_rekeyed` |
-| `exclusions` of E | removed (filtered provider; `CONF_EXCLUDED_SLOTS` dropped in the same projection) | kept (keyed by slot) |
-| `pending_config` / `associations` | append one transaction; update E's tuple | same |
-| `attestations`, rebind `holds` | unchanged (append-only) | unchanged |
+| Section | switch, heal | confirm | add_lock, link |
+|---|---|---|---|
+| `ledger` lock-bound owners of E | removed | under the legacy slug: `lockname` and the identity-key lock segment set to K, all else equal; under any other slug: removed | removed (only v4.0.3 leftovers can exist) |
+| `ledger` lockless owners of E | kept | kept | kept |
+| other entries' owners | identical | identical | identical |
+| `pending_fences` of E | removed | none exist (fails closed otherwise) | none exist (fails closed otherwise) |
+| `tombstones` | appended, `resolution_kind = association_released` | none | none |
+| `exclusions` of E | switch: removed (filtered provider; `CONF_EXCLUDED_SLOTS` dropped in the same projection); heal: kept | kept | kept |
+| `pending_config` / `associations` | append one transaction; update E's tuple | same, plus an automatic attestation over E's references in the target snapshot | same |
+| `attestations`, rebind `holds` | unchanged (append-only) | one attestation appended | unchanged |
+
+A heal is VERIFIED(K) to VERIFIED(K) and runs only when E has a lock-bound
+owner not keyed by K, which only development-build data has. Like a switch
+it releases all of E's lock-bound tracking, but it shows no notice and keeps
+exclusions (FR-015a).
 
 Return value: the commit result plus `had_lock_tracking: bool`, which is
-true when E had any lock-bound owner or fence before the commit.
+true when E had any lock-bound owner or fence before the commit. Only a
+switch uses it.
 
-`registry_safety_models._RESOLUTION_KINDS` gains `association_released` and
-`association_rekeyed`. Older development builds reject these kinds.
-Downgrading is already unsupported for the v2 envelope (release note).
+`registry_safety_models._RESOLUTION_KINDS` gains `association_released`.
+Older development builds reject this kind. Downgrading is already
+unsupported for the v2 envelope (release note).
 
 ## Previous-lock notice
 
@@ -122,7 +159,9 @@ Per entry, add or keep these fields:
 - `lock_link.keymaster_entry_id`
 - `lock_link.keymaster_title`
 - `lock_link.derived_lock_name`
-- `lock_link.tracking_copy_current`
+- `lock_link.lock_key`
+- `lock_link.runtime_name_current`
+- `lock_link.heal_pending`
 - `lock_link.pending_link`
 
 They contain no PINs.

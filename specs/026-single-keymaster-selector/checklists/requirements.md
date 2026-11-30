@@ -44,3 +44,8 @@ SPDX-License-Identifier: Apache-2.0
 - Maintainer decisions recorded in the spec (single selector, no attestation,
   switch without cleanup, simplified upgrade linking) resolved all open
   questions.
+- Amended 2026-11-30 after the plan review (PR #982): door-code records are
+  keyed by the Keymaster entry identity (FR-004, FR-005, FR-008, FR-008a,
+  FR-014, FR-015, FR-015a, SC-007), slug pre-selection and the fixable
+  removed-entry Repair are confirmed (FR-007, FR-016). The spec's
+  "Maintainer decisions" section records them; no open questions remain.
