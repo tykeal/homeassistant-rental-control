@@ -55,6 +55,36 @@
     }
   },
   "issues": {
+    "adoption_barrier": {
+      "title": "New door codes paused until {lock_name} is read",
+      "fix_flow": {
+        "step": {
+          "associate": {
+            "title": "Resume new door codes for {entry_name}",
+            "description": "Rental Control entry **{entry_name}** must read the door codes already on Keymaster lock **{lock_name}**. All Rental Control entries share one door code space, so new door codes are paused for **every** entry until then. Enable **{entry_name}** and make sure **{lock_name}** is online to resolve this on its own. Or choose another Keymaster lock (its codes are read instead) or calendar only below.",
+            "data": {
+              "association_keymaster_entry_choice": "Keymaster lock"
+            },
+            "data_description": {
+              "association_keymaster_entry_choice": "The Keymaster lock this entry manages door codes on. This is the same setting as \"Keymaster lock\" in this entry's Options."
+            }
+          }
+        },
+        "error": {
+          "association_unavailable": "Rental Control is still starting; try again shortly. Nothing was saved.",
+          "association_invalid_history": "Saved lock details for this entry are damaged; nothing was changed. This release cannot safely reconstruct them automatically.",
+          "association_repair_required": "Saved lock history cannot be verified. Nothing was saved; reload after Rental Control finishes starting.",
+          "association_replay_required": "An earlier lock change is still being applied. Submit again to finish it.",
+          "invalid_association": "Choose a lock from the list",
+          "keymaster_entry_disabled": "That Keymaster lock is disabled. Enable it in Keymaster first, or choose another lock."
+        },
+        "abort": {
+          "entry_not_found": "This Rental Control entry no longer exists.",
+          "no_longer_needed": "New door codes are no longer waiting on this lock.",
+          "lock_unchanged": "The Keymaster lock was not changed; new door codes stay paused until it is read."
+        }
+      }
+    },
     "keymaster_association_invalid": {
       "title": "Invalid Keymaster association for {entry_name}",
       "description": "Rental Control entry **{entry_name}** has incomplete or invalid saved Keymaster lock details. Calendar display remains available, but code publication and Keymaster operations are blocked. Preserve the current configuration, registry, protection marker, and quarantine evidence without editing or restoring files, and contact the integration maintainer for investigation. Investigate whether a complete, current, consistent backup can be independently verified against authoritative history; a matching backup alone does not prove completeness or recency. This release has no historical-backup verifier or supported external restore or override when history cannot be verified. Reinstalling alone cannot establish missing history."

@@ -28,6 +28,7 @@ from ..allocator.associations import AssociationTuple
 from ..allocator.lock_link_transition import LockLinkKind
 from ..allocator.lock_link_transition import LockLinkTarget
 from ..allocator.lock_link_transition import async_commit_lock_link_transition
+from ..allocator.lock_link_transition import is_lock_switch
 from ..allocator.models import ProtectionAuthorizationState
 from ..allocator.models import ProtectionLoadResult
 from ..allocator.models import ProtectionLoadState
@@ -36,6 +37,7 @@ from ..const import ALLOCATOR
 from ..const import CONF_PENDING_KEYMASTER_ENTRY_ID
 from ..const import DOMAIN
 from ..const import PROTECTED_REGISTRY_STORE
+from ..helpers import configured_lock_slug
 from .config_update import AssociationApplyState
 from .config_update import project_lock_link
 from .config_update import replay_pending_association_transactions
@@ -308,10 +310,87 @@ def _schedule_rebind(hass: HomeAssistant, entry: ConfigEntry, coordinator: Any) 
     coordinator.lock_link_reload_pending = True
 
 
+async def async_rebind_slot_cache(
+    coordinator: Any, store: Any, config: Mapping[str, Any]
+) -> None:
+    """Keep the slot cache for a same-lock confirm; drop it otherwise.
+
+    A same-lock cache that cannot be saved under its new key is left as it
+    is: the reload migrates the legacy-keyed cache from the committed
+    confirm, so its pending clears and grace counts are never lost.
+    """
+    confirmed = _confirmed_lock_key(coordinator, config)
+    if confirmed is not None:
+        try:
+            await coordinator.async_rekey_slot_store(store, confirmed)
+        except Exception:
+            _LOGGER.warning(
+                "Failed to save the Rental Control slot cache for its "
+                "confirmed lock; the reload keeps it"
+            )
+        return
+    try:
+        await store.async_remove()
+    except Exception:
+        _LOGGER.warning("Failed to remove the Rental Control slot cache")
+
+
+def _confirmed_lock_key(coordinator: Any, config: Mapping[str, Any]) -> str | None:
+    """Return the Keymaster entry ID a same-lock confirm links, if it is one."""
+    at_setup = getattr(coordinator, "lock_link_at_setup", None)
+    association = AssociationTuple.from_config(config)
+    if (
+        not isinstance(at_setup, AssociationTuple)
+        or at_setup.mode is not AssociationMode.LEGACY_UNRESOLVED
+        or association is None
+        or association.mode is not AssociationMode.VERIFIED
+        or is_lock_switch(at_setup, association)
+    ):
+        return None
+    return association.verified_keymaster_entry_id
+
+
+def slot_cache_confirmed(
+    hass: HomeAssistant, rc_entry_id: str, cache_key: str | None, lock_key: str
+) -> bool:
+    """Return whether committed evidence proves a cache is for the same lock.
+
+    A same-lock confirm committed while the entry was unloaded never ran
+    the loaded rebind, so its cache still carries the legacy lock slug.
+    The cache is kept only when the entry's latest committed change is
+    that confirm: from the legacy lock named by the cache to the verified
+    lock it now runs on, without a switch.
+    """
+    ready = ready_protected_store(hass)
+    chain = pending_transactions(ready[1]) if ready is not None else None
+    if ready is None or chain is None or cache_key is None:
+        return False
+    current = ready[0].association_for_entry(rc_entry_id)
+    if (
+        current is None
+        or current.mode is not AssociationMode.VERIFIED
+        or current.verified_keymaster_entry_id != lock_key
+    ):
+        return False
+    for transaction in reversed(chain):
+        for change in transaction.changes:
+            if change.rc_entry_id == rc_entry_id:
+                return (
+                    change.new == current
+                    and change.old.mode is AssociationMode.LEGACY_UNRESOLVED
+                    and not is_lock_switch(change.old, change.new)
+                    and configured_lock_slug(change.old.legacy_lock_selection_raw)
+                    == cache_key
+                )
+    return False
+
+
 __all__ = [
     "LockLinkReconcileResult",
+    "async_rebind_slot_cache",
     "async_reconcile_lock_link",
     "lock_link_reconcile_needed",
     "pending_transactions",
     "ready_protected_store",
+    "slot_cache_confirmed",
 ]

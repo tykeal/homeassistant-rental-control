@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from . import recovery
+from .adoption_barriers import barrier_allows_adoption
 from .models import CycleObservation
 from .models import CycleRequest
 from .models import ObservedLock
@@ -48,6 +49,9 @@ def record_adoption(
     entry_id = observation.entry_id
     lockname = observation.lockname
     sound = request.adoption_complete and not unaccounted
+    if not barrier_allows_adoption(allocator, entry_id, lockname):
+        # Only a read of the barrier's own lock shows the codes it guards.
+        sound = False
     if lockname is not None and not sound:
         allocator._adopted_locks.pop(entry_id, None)
         if allocator._registry_lost:
@@ -58,6 +62,7 @@ def record_adoption(
                 lockname, observation.managed_slots
             )
         allocator._pending_adoption.discard(entry_id)
+        allocator._readoption_barriers.pop(entry_id, None)
         if not allocator._pending_adoption:
             allocator._gate_deadline = 0.0
             allocator._gate_warning_sent = False

@@ -29,6 +29,7 @@ class AllocatorState(Protocol):
     _adopted_locks: Any
     _read_pending_locks: Any
     _pending_adoption_slots: dict[str, frozenset[int]]
+    _readoption_barriers: dict[str, str]
     _gate_deadline: float
     _gate_warning_sent: bool
     _reported_identity_mismatches: Any

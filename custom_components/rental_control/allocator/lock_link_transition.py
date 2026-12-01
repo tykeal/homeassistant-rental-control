@@ -26,6 +26,8 @@ from typing import Any
 from ..const import DOMAIN
 from ..const import PROTECTED_REGISTRY_STORE
 from ..helpers import configured_lock_slug
+from .adoption_barriers import hold_for_adoption
+from .adoption_barriers import set_entry_barrier
 from .association_commit import add_association_transaction_to_envelope
 from .association_evidence import AssociationAttestation
 from .association_references import association_references_for_snapshot
@@ -33,6 +35,7 @@ from .association_transactions import AssociationTransaction
 from .associations import AssociationChange
 from .associations import AssociationMode
 from .associations import AssociationTuple
+from .barrier_repairs import sync_barrier_repairs
 from .models import AllocationOwner
 from .models import ProtectionAuthorizationState
 from .models import ProtectionLoadResult
@@ -304,6 +307,8 @@ class _Transition:
             raise ValueError("association_unavailable")
         for section in ("associations", "attestations", "holds", "pending_config"):
             data[section] = target["data"][section]
+        if self.kind is not LockLinkKind.CONFIRM:
+            set_entry_barrier(data, self.rc_entry_id, self.barrier)
         self.transaction = transaction
 
     def authorize(self, before: AllocationRegistry, after: AllocationRegistry) -> bool:
@@ -312,27 +317,49 @@ class _Transition:
             after, self.rc_entry_id
         )
 
+    @property
+    def barrier(self) -> str | None:
+        """Return the lock whose codes the registry does not record, if any.
+
+        A heal releases the records of the lock the entry stays on; a switch,
+        added lock or link points the entry at a lock it has not read. A
+        confirm keeps its records and a lockless target has no lock.
+        """
+        if (
+            self.kind is LockLinkKind.CONFIRM
+            or self.target.mode is not AssociationMode.VERIFIED
+        ):
+            return None
+        return self.target.keymaster_entry_id
+
     def publish_state(self) -> None:
-        """Clear this entry's adoption state once the commit is acknowledged.
+        """Reset this entry's adoption state once the commit is acknowledged.
 
         The entry reloads after the change and registers again, so it adopts
-        the new lock from scratch instead of trusting the old lock's progress.
+        the lock from scratch instead of trusting earlier progress. Under a
+        barrier it stays pending, through its reload, until a cycle reads
+        the barrier's lock; a confirm keeps any barrier it already had.
         """
         allocator = self.allocator
-        pending = getattr(allocator, "_pending_adoption", None)
-        if isinstance(pending, set):
-            pending.discard(self.rc_entry_id)
         for name in (
             "_pending_adoption_slots",
             "_adopted_locks",
             "_read_pending_locks",
         ):
-            state = getattr(allocator, name, None)
-            if isinstance(state, dict):
-                state.pop(self.rc_entry_id, None)
-        if isinstance(pending, set) and not pending:
+            getattr(allocator, name).pop(self.rc_entry_id, None)
+        barriers = allocator._readoption_barriers
+        pending = allocator._pending_adoption
+        if self.barrier is not None:
+            hold_for_adoption(allocator, self.rc_entry_id, self.barrier)
+        elif self.kind is not LockLinkKind.CONFIRM:
+            barriers.pop(self.rc_entry_id, None)
+            pending.discard(self.rc_entry_id)
+        elif self.rc_entry_id not in barriers:
+            pending.discard(self.rc_entry_id)
+        if not pending:
             allocator._gate_deadline = 0.0
             allocator._gate_warning_sent = False
+        sync_barrier_repairs(allocator)
 
 
 def _exclusion_provider(

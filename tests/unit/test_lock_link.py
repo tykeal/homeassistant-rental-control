@@ -35,6 +35,7 @@ from custom_components.rental_control.const import COORDINATOR
 from custom_components.rental_control.const import DOMAIN
 from custom_components.rental_control.const import PROTECTED_REGISTRY_STORE
 from custom_components.rental_control.const import UNSUB_LISTENERS
+from custom_components.rental_control.coordinator import RentalControlCoordinator
 from custom_components.rental_control.coordinator_helpers import (
     coordinator_allocation_shell,
 )
@@ -53,6 +54,9 @@ from custom_components.rental_control.coordinator_helpers.lock_link import (
 )
 from custom_components.rental_control.coordinator_helpers.lock_link import (
     pending_transactions,
+)
+from custom_components.rental_control.coordinator_helpers.lock_link import (
+    slot_cache_confirmed,
 )
 from custom_components.rental_control.keymaster_runtime import (
     coordinator_code_publication_allowed,
@@ -453,6 +457,91 @@ async def test_update_listener_rebinds_once_and_survives_a_cache_failure(
     await update_listener(hass, entry)
 
     reload.assert_called_once_with(entry.entry_id)
+
+
+@pytest.mark.parametrize(
+    ("keymaster_entry_id", "lock_name", "kept"),
+    (("km-a", "Front Door", True), ("km-b", "Back Door", False)),
+)
+async def test_lock_link_rebind_keeps_the_slot_cache_only_for_the_same_lock(
+    hass: HomeAssistant,
+    monkeypatch: pytest.MonkeyPatch,
+    keymaster_entry_id: str,
+    lock_name: str,
+    kept: bool,
+) -> None:
+    """Confirming a legacy lock keeps a pending clear; a switch drops it."""
+    legacy = AssociationTuple(
+        True, "Front Door", None, 0, None, AssociationMode.LEGACY_UNRESOLVED
+    )
+    base = {
+        "name": "Rental",
+        "url": "https://example.com/calendar.ics",
+        "timezone": "UTC",
+        "checkin": "16:00",
+        "checkout": "11:00",
+        "start_slot": 10,
+        "max_events": 2,
+        "days": 90,
+        "verify_ssl": True,
+        CONF_CREATION_DATETIME: "2026-01-01T00:00:00+00:00",
+    }
+    entry = MockConfigEntry(
+        domain=DOMAIN, entry_id="rc-1", data=_config(legacy, **base)
+    )
+    entry.add_to_hass(hass)
+    coordinator = RentalControlCoordinator(hass, entry)
+    assert coordinator.lock_key == "front_door"
+    await coordinator.async_load_slot_store()
+    coordinator._slot_mappings["mappings"]["cancelled"] = {
+        "slot": 10,
+        "status": "occupied",
+        "missing_count": 3,
+        "missing_stay_pending_clear": True,
+    }
+    await coordinator._async_save_slot_store_impl()
+
+    confirmed = AssociationTuple(
+        True, lock_name, keymaster_entry_id, 1, _TX_NEW, AssociationMode.VERIFIED
+    )
+    hass.config_entries.async_update_entry(entry, data=_config(confirmed, **base))
+    hass.data[DOMAIN] = {
+        entry.entry_id: {COORDINATOR: coordinator, UNSUB_LISTENERS: []}
+    }
+    monkeypatch.setattr(hass.config_entries, "async_schedule_reload", MagicMock())
+    await update_listener(hass, entry)
+
+    reloaded = RentalControlCoordinator(hass, entry)
+    assert reloaded.lock_key == keymaster_entry_id
+    await reloaded.async_load_slot_store()
+    mapping = reloaded._slot_mappings["mappings"].get("cancelled")
+    if kept:
+        assert mapping is not None
+        assert mapping["missing_count"] == 3
+        assert mapping["missing_stay_pending_clear"] is True
+    else:
+        assert mapping is None
+
+
+def test_slot_cache_confirm_evidence_fails_closed(hass: HomeAssistant) -> None:
+    """Only a committed same-lock confirm explains a legacy-keyed cache."""
+    legacy = AssociationTuple(
+        True, "Front Door", None, 0, None, AssociationMode.LEGACY_UNRESOLVED
+    )
+    current = _verified("km-a", transaction_id=_TX_NEW)
+    confirm = _transaction(AssociationChange("rc-1", legacy, current))
+    other = _transaction(AssociationChange("rc-2", legacy, current))
+
+    def confirmed(store: Any, cache_key: str | None = "front_door") -> bool:
+        """Ask whether the store proves the cache is for the confirmed lock."""
+        hass.data[DOMAIN] = {PROTECTED_REGISTRY_STORE: store}
+        return slot_cache_confirmed(hass, "rc-1", cache_key, "km-a")
+
+    assert confirmed(_store({"rc-1": current}, confirm))
+    assert not confirmed(_store({"rc-1": current}, confirm), None)
+    assert not confirmed(None)
+    assert not confirmed(_store({}, confirm))
+    assert not confirmed(_store({"rc-1": current}, other))
 
 
 def test_damaged_pending_chain_is_not_replayed() -> None:

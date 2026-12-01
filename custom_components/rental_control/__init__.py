@@ -31,6 +31,9 @@ from .allocator import code_origin
 from .allocator import get_allocator
 from .allocator import recovery
 from .allocator.associations import AssociationTuple
+from .allocator.barrier_repairs import dismiss_barrier_repairs
+from .allocator.barrier_repairs import sync_barrier_repairs
+from .allocator.barrier_repairs import unload_barrier_repairs
 from .const import CONF_CREATION_DATETIME
 from .const import CONF_GENERATE
 from .const import COORDINATOR
@@ -49,6 +52,7 @@ from .coordinator_helpers.keymaster_version_issue import (
 from .coordinator_helpers.keymaster_version_issue import (
     unregister_keymaster_version_tracking,
 )
+from .coordinator_helpers.lock_link import async_rebind_slot_cache
 from .coordinator_helpers.lock_link import async_reconcile_lock_link
 from .coordinator_helpers.slot_exclusions import dismiss_excluded_slots
 from .coordinator_helpers.unreadable_slots import dismiss_unreadable_slots
@@ -103,6 +107,9 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
         coordinator.lock_link_heal_pending = reconcile.heal_pending
         await _async_start_coordinator(hass, config_entry, coordinator)
         register_keymaster_version_tracking(hass, config_entry.entry_id)
+        # An unload dropped the entry's grace timer; re-arm it if the first
+        # refresh left the barrier in place.
+        sync_barrier_repairs(allocator)
 
         remove_update_listener = config_entry.add_update_listener(update_listener)
         if getattr(coordinator, "lock_link_reload_pending", False) is True:
@@ -248,6 +255,8 @@ async def async_unload_entry(hass: HomeAssistant, config_entry: ConfigEntry):
             and config_entry.entry_id in allocator.diagnostics["pending_adoption"]
         ):
             await allocator.async_unregister_entry(config_entry.entry_id)
+        if allocator is not None:
+            unload_barrier_repairs(allocator, config_entry.entry_id)
 
         dismiss_unreadable_slots(hass, config_entry.entry_id)
         dismiss_excluded_slots(hass, config_entry.entry_id)
@@ -275,6 +284,7 @@ async def async_remove_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> 
     allocation_failure.forget_entry(hass, config_entry.entry_id)
     generator_divergence.forget_entry(config_entry.entry_id)
     code_origin.forget_entry(config_entry.entry_id)
+    dismiss_barrier_repairs(hass, config_entry.entry_id)
     allocator = get_allocator(hass)
     if allocator is None:
         return
@@ -404,7 +414,10 @@ async def _async_rebind_lock_link(
 
     The coordinator, event overrides and listeners were built for the
     previous lock, so they are replaced by a reload. The slot cache only
-    describes the previous lock and is dropped first.
+    describes the previous lock and is dropped first. Confirming the lock
+    a legacy entry already used is not a switch: its slots, pending
+    clears and grace counts still hold, so the cache is kept and saved
+    under the lock's Keymaster entry ID, which the reload loads it by.
     """
     if getattr(coordinator, "lock_link_rebind_scheduled", False) is True:
         return
@@ -412,10 +425,7 @@ async def _async_rebind_lock_link(
     store = getattr(coordinator, "_store", None)
     coordinator._store = None
     if store is not None:
-        try:
-            await store.async_remove()
-        except Exception:
-            _LOGGER.warning("Failed to remove the Rental Control slot cache")
+        await async_rebind_slot_cache(coordinator, store, config_entry.data)
     hass.config_entries.async_schedule_reload(config_entry.entry_id)
 
 

@@ -176,6 +176,7 @@ def test_staged_clone_and_persisted_timestamp_comparison() -> None:
         _adopted_locks={},
         _read_pending_locks={},
         _pending_adoption_slots={},
+        _readoption_barriers={},
         _gate_deadline=1.0,
         _gate_warning_sent=False,
         _reported_identity_mismatches=set(),
