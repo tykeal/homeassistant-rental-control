@@ -12,6 +12,7 @@ from homeassistant.helpers import entity_registry as er
 
 from ..const import COORDINATOR
 from ..const import DOMAIN
+from ..keymaster_runtime import coordinator_lock_key
 from . import slot_exclusions
 from .reissue_targets import entry_id_for_entity_attributes
 
@@ -30,6 +31,7 @@ class ExclusionTarget:
     lockname: str | None
     slot: int
     coordinator: Any
+    display_name: str | None = None
 
 
 def resolve_exclusion_target(
@@ -68,12 +70,7 @@ def _resolve_entity(
     coordinator = _coordinators(hass).get(entry_id)
     if coordinator is None:
         return None, REFUSAL_UNKNOWN_ENTITY
-    return (
-        ExclusionTarget(
-            entry_id, getattr(coordinator, "lockname", None), slot, coordinator
-        ),
-        "",
-    )
+    return _target(entry_id, slot, coordinator), ""
 
 
 def _resolve_lock(
@@ -105,7 +102,18 @@ def _resolve_lock(
     if len(matches) > 1:
         return None, REFUSAL_AMBIGUOUS_LOCK
     entry_id, coordinator = matches[0]
-    return ExclusionTarget(entry_id, lockname, slot, coordinator), ""
+    return _target(entry_id, slot, coordinator), ""
+
+
+def _target(entry_id: str, slot: int, coordinator: Any) -> ExclusionTarget:
+    """Address the allocator by lock key while naming the lock to the user."""
+    return ExclusionTarget(
+        entry_id,
+        coordinator_lock_key(coordinator),
+        slot,
+        coordinator,
+        getattr(coordinator, "lockname", None),
+    )
 
 
 def _manages(coordinator: Any, slot: int) -> bool:

@@ -145,7 +145,7 @@ async def _handle_set_slot_exclusion_call(
             target.entry_id,
             "excluded" if request.excluded else "restored",
             request.slot,
-            target.lockname or "unknown lock",
+            _display_name(target) or "unknown lock",
             request.reason or "none given",
         )
     return _response(request, None, target, sorted(resulting), changed=changed)
@@ -253,7 +253,7 @@ def _response(
     response: dict[str, Any] = {
         "status": "refused" if refusal else "ok",
         "entry_id": target.entry_id if target else None,
-        "lockname": target.lockname if target else request.lockname,
+        "lockname": _display_name(target) if target else request.lockname,
         "slot": request.slot,
         "excluded": request.excluded,
         "changed": False if refusal else changed,
@@ -263,6 +263,11 @@ def _response(
     if refusal:
         response["reason"] = refusal
     return response
+
+
+def _display_name(target: exclusion_targets.ExclusionTarget) -> str | None:
+    """Return the lock name shown to callers instead of the lock key."""
+    return target.display_name if target.display_name is not None else target.lockname
 
 
 __all__ = [

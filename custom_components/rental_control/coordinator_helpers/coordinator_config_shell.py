@@ -39,7 +39,6 @@ from ..const import CONF_DAYS
 from ..const import CONF_EVENT_PREFIX
 from ..const import CONF_HONOR_EVENT_TIMES
 from ..const import CONF_IGNORE_NON_RESERVED
-from ..const import CONF_LOCK_ENTRY
 from ..const import CONF_MAX_EVENTS
 from ..const import CONF_MAX_NAME_LENGTH
 from ..const import CONF_REFRESH_FREQUENCY
@@ -60,7 +59,9 @@ from ..keymaster_operations import prepare_verified_intent
 from ..keymaster_operations import protected_registry_active
 from ..keymaster_operations import verified_lifecycle_active
 from ..keymaster_runtime import coordinator_keymaster_runtime_enabled
+from ..keymaster_runtime import derived_lock_name
 from ..keymaster_runtime import explicitly_lockless
+from ..keymaster_runtime import lock_tracking_key
 from ..keymaster_slot_operations import async_slot_operation
 from ..util import apply_buffer
 from ..util import check_gather_results
@@ -81,6 +82,7 @@ class CoordinatorConfigMixin:
     # tzinfo-typed timezone and DataUpdateCoordinator the interval.
     timezone: tzinfo
     update_interval: timedelta | None
+    lock_key: str | None
 
     async def _update_config_impl(self, config: Mapping[str, Any]) -> None:
         """Update config entries."""
@@ -95,13 +97,11 @@ class CoordinatorConfigMixin:
         # just use cv.time to get the parsed time object
         self.checkin = cv.time(config[CONF_CHECKIN])
         self.checkout = cv.time(config[CONF_CHECKOUT])
-        lockname_raw = config.get(CONF_LOCK_ENTRY)
         previous_lockname = self.lockname
         previous_max_events = self.max_events
         previous_start_slot = self.start_slot
-        self.lockname = (
-            None if explicitly_lockless(config) else configured_lock_slug(lockname_raw)
-        )
+        self.lockname = configured_lock_slug(derived_lock_name(self.hass, config))
+        self.lock_key = lock_tracking_key(config)
         self.max_events = int(str(config.get(CONF_MAX_EVENTS)))
         self.start_slot = int(str(config.get(CONF_START_SLOT)))
         # Keep event_overrides in sync with config changes

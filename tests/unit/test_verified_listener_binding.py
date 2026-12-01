@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
+from typing import Any
 from typing import cast
 from unittest.mock import AsyncMock
 from unittest.mock import MagicMock
@@ -226,3 +227,84 @@ async def test_verified_listener_unsubscribes_when_registry_address_changes(
     assert entry_data[UNSUB_LISTENERS] == []
     assert "keymaster_state_listener_unsub" not in entry_data
     lifecycle.request_refresh.assert_called_once_with()
+
+
+def test_shared_lock_name_routes_keypad_events_by_linked_entry_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two Keymaster locks with one name slug only feed the linked entry."""
+    from homeassistant.util import slugify
+
+    from custom_components.rental_control import listeners
+    from custom_components.rental_control.allocator.associations import AssociationMode
+    from custom_components.rental_control.allocator.associations import AssociationTuple
+    from custom_components.rental_control.const import CONF_LOCK_ENTRY
+    from custom_components.rental_control.keymaster_runtime import derived_lock_name
+    from custom_components.rental_control.keymaster_topology import VerifiedSlotSource
+
+    keymaster_entries = {
+        entry_id: SimpleNamespace(
+            entry_id=entry_id, domain="keymaster", data={"lockname": "Front Door"}
+        )
+        for entry_id in ("km-linked", "km-other")
+    }
+    hass = SimpleNamespace(
+        config_entries=SimpleNamespace(async_get_entry=keymaster_entries.get)
+    )
+    data = AssociationTuple(
+        legacy_lock_selection_present=True,
+        legacy_lock_selection_raw="Stale Copy",
+        verified_keymaster_entry_id="km-linked",
+        association_generation=1,
+        association_transaction_id="a" * 32,
+        mode=AssociationMode.VERIFIED,
+    ).merge_into_config({CONF_LOCK_ENTRY: "Stale Copy"})
+    config_entry = SimpleNamespace(entry_id="rc-entry", data=data)
+    lockname = derived_lock_name(hass, data)
+    assert lockname == "Front Door"
+    coordinator = SimpleNamespace(
+        lockname=slugify(lockname), monitored_locknames=frozenset({"front_door"})
+    )
+    source = VerifiedSlotSource(
+        entry=cast(Any, keymaster_entries["km-linked"]),
+        lock_entity_id="lock.linked_front_door",
+        lockname=lockname,
+        name_capability=cast(Any, None),
+        lifecycle_generation=1,
+    )
+    forwarded: list[object] = []
+    monkeypatch.setattr(
+        listeners, "coordinator_keymaster_runtime_enabled", lambda _c: True
+    )
+    monkeypatch.setattr(listeners, "protected_registry_active", lambda _h: True)
+    monkeypatch.setattr(listeners, "_event_should_be_rejected", lambda *_a: False)
+    monkeypatch.setattr(listeners, "verified_event_sources", lambda *_a: (source,))
+    monkeypatch.setattr(listeners, "event_slot_name_matches", lambda *_a: True)
+    monkeypatch.setattr(
+        listeners,
+        "_forward_keymaster_unlock",
+        lambda context: forwarded.append(context.event_data["entity_id"]),
+    )
+
+    for entity_id in ("lock.other_front_door", "lock.linked_front_door"):
+        listeners._handle_keymaster_event(
+            hass=cast(Any, hass),
+            config_entry=cast(Any, config_entry),
+            event=cast(
+                Any,
+                SimpleNamespace(
+                    data={
+                        "entity_id": entity_id,
+                        "lockname": "Front Door",
+                        "state": "unlocked",
+                        "code_slot_num": 21,
+                        "code_slot_name": "Guest",
+                    }
+                ),
+            ),
+            coordinator=coordinator,
+            start_slot=20,
+            max_events=4,
+        )
+
+    assert forwarded == ["lock.linked_front_door"]

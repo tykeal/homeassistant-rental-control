@@ -14,9 +14,12 @@ from .const import CONF_ASSOCIATION_GENERATION
 from .const import CONF_ASSOCIATION_MODE
 from .const import CONF_ASSOCIATION_TRANSACTION_ID
 from .const import CONF_LOCK_ENTRY
+from .const import CONF_PENDING_KEYMASTER_ENTRY_ID
 from .const import CONF_VERIFIED_KEYMASTER_ENTRY_ID
 from .const import DOMAIN
+from .const import LOCK_MANAGER
 from .const import PROTECTED_REGISTRY_STORE
+from .helpers import configured_lock_entry
 from .helpers import configured_lock_slug
 
 _ASSOCIATION_FIELDS = frozenset(
@@ -50,6 +53,64 @@ def keymaster_runtime_enabled(
         # coordinator's already-normalized runtime selector.
         return lockname is not None or legacy_runtime_lockname is not None
     return association.mode is AssociationMode.VERIFIED and lockname is not None
+
+
+def derived_lock_name(hass: Any, config: Mapping[str, Any]) -> str | None:
+    """Return the runtime lock name, read from the linked Keymaster entry.
+
+    A verified link takes the name from its Keymaster entry, so a stale,
+    blank or missing copy in this entry's data is never used while that
+    entry exists. A blank or missing Keymaster name yields ``None``. Only
+    a removed Keymaster entry, an unresolved legacy selection or damaged
+    data fall back to the stored copy; lockless entries have no name.
+    """
+    if explicitly_lockless(config):
+        return None
+    copy = configured_lock_entry(config.get(CONF_LOCK_ENTRY))
+    association = AssociationTuple.from_config(config)
+    if association is None or association.mode is not AssociationMode.VERIFIED:
+        return copy
+    keymaster_entry = _keymaster_entry(hass, association.verified_keymaster_entry_id)
+    if keymaster_entry is None:
+        return copy
+    data = getattr(keymaster_entry, "data", None)
+    return (
+        configured_lock_entry(data.get("lockname"))
+        if isinstance(data, Mapping)
+        else None
+    )
+
+
+def lock_tracking_key(config: Mapping[str, Any]) -> str | None:
+    """Return the key the allocator tracks this entry's lock records under."""
+    if explicitly_lockless(config):
+        return None
+    return configured_lock_slug(config.get(CONF_LOCK_ENTRY))
+
+
+def coordinator_lock_key(coordinator: Any) -> str | None:
+    """Return a coordinator's allocator lock key, tolerating small doubles."""
+    key = getattr(coordinator, "lock_key", None)
+    if isinstance(key, str):
+        return key
+    if "lock_key" in getattr(coordinator, "__dict__", {}) and key is None:
+        return None
+    lockname = getattr(coordinator, "lockname", None)
+    return lockname if isinstance(lockname, str) else None
+
+
+def _keymaster_entry(hass: Any, keymaster_entry_id: str | None) -> Any | None:
+    """Return the existing Keymaster config entry for an ID, if any."""
+    if keymaster_entry_id is None:
+        return None
+    entries = getattr(hass, "config_entries", None)
+    getter = getattr(entries, "async_get_entry", None)
+    if not callable(getter):
+        return None
+    entry = getter(keymaster_entry_id)
+    if entry is None or getattr(entry, "domain", None) != LOCK_MANAGER:
+        return None
+    return entry
 
 
 def explicitly_lockless(config: Mapping[str, Any]) -> bool:
@@ -120,8 +181,12 @@ def coordinator_code_publication_allowed(coordinator: Any) -> bool:
     config = getattr(entry, "data", None)
     if not isinstance(config, Mapping):
         return True
+    if CONF_PENDING_KEYMASTER_ENTRY_ID in config:
+        return False
     association = AssociationTuple.from_config(config)
-    if association is None:
+    if association is None or _lock_link_change_pending(
+        coordinator, config, association
+    ):
         return False
     if coordinator_keymaster_runtime_enabled(coordinator):
         if _selected_keymaster_entry_removed(coordinator.hass, association):
@@ -146,6 +211,55 @@ def coordinator_code_publication_allowed(coordinator: Any) -> bool:
                 return False
         return True
     return lockless_allocation_allowed(coordinator.hass, entry)
+
+
+def _lock_link_change_pending(
+    coordinator: Any, config: Mapping[str, Any], association: AssociationTuple
+) -> bool:
+    """Return whether the coordinator's lock binding is not current.
+
+    Codes are withheld while a heal is pending, while the lock link
+    changed after setup (the reload rebuilds the coordinator), and while a
+    verified entry's runtime name is blank or differs from the name its
+    Keymaster entry now carries (a rename that has not reloaded yet).
+    """
+    if getattr(coordinator, "lock_link_heal_pending", False) is True:
+        return True
+    if lock_link_changed(getattr(coordinator, "lock_link_at_setup", None), association):
+        return True
+    if association.mode is not AssociationMode.VERIFIED:
+        return False
+    derived = derived_lock_name(getattr(coordinator, "hass", None), config)
+    if derived is None:
+        return True
+    lockname = getattr(coordinator, "lockname", None)
+    if lockname is not None and not isinstance(lockname, str):
+        return False
+    return lockname != configured_lock_slug(derived)
+
+
+def lock_link_changed(at_setup: Any, association: AssociationTuple | None) -> bool:
+    """Return whether a committed tuple links a different lock than at setup.
+
+    Only the lock the tuple points at matters; a recommit of the same link
+    (a new generation or transaction) keeps the coordinator's binding.
+    Damaged data is not a link change; it already withholds codes.
+    """
+    if not isinstance(at_setup, AssociationTuple) or association is None:
+        return False
+    return _lock_link_identity(at_setup) != _lock_link_identity(association)
+
+
+def _lock_link_identity(association: AssociationTuple) -> tuple[Any, ...]:
+    """Return the parts of a tuple that decide which lock it links."""
+    if association.mode is AssociationMode.VERIFIED:
+        return ("keymaster", association.verified_keymaster_entry_id)
+    slug = (
+        None
+        if association.mode is AssociationMode.EXPLICIT_LOCKLESS
+        else configured_lock_slug(association.legacy_lock_selection_raw)
+    )
+    return ("lockless",) if slug is None else ("legacy", slug)
 
 
 def _selected_keymaster_entry_removed(hass: Any, association: AssociationTuple) -> bool:

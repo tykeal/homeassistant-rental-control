@@ -16,6 +16,7 @@ from ..const import CHECKIN_SENSOR
 from ..const import CHECKIN_STATE_CHECKED_IN
 from ..const import COORDINATOR
 from ..const import DOMAIN
+from ..keymaster_runtime import coordinator_lock_key
 from ..reconciliation import make_reservation_fingerprint
 from . import keymaster_observation
 from .reissue import ReissueTarget
@@ -54,15 +55,17 @@ def resolve_entity_target(
         if hasattr(coordinator, "_observed_slot_codes")
         else None
     )
+    lock_key = coordinator_lock_key(coordinator)
     return (
         ReissueTarget(
             entry_id,
             identity_key,
-            coordinator.lockname,
+            lock_key,
             slot,
-            target_key(identity_key, coordinator.lockname, slot),
+            target_key(identity_key, lock_key, slot),
             _is_checked_in(hass, entry_id, identity_key),
             observed_code,
+            coordinator.lockname,
         ),
         "",
     )
@@ -95,17 +98,19 @@ def resolve_slot_target(
     entry_id, coordinator = matches[0]
     identity_key = _identity_for_slot(hass, entry_id, coordinator, slot)
     observed_code = _observed_code_for_slot(coordinator, slot)
+    lock_key = coordinator_lock_key(coordinator)
     return (
         ReissueTarget(
             entry_id,
             identity_key,
-            lockname,
+            lock_key,
             slot,
-            target_key(identity_key, lockname, slot),
+            target_key(identity_key, lock_key, slot),
             _is_checked_in(hass, entry_id, identity_key)
             if identity_key is not None
             else False,
             observed_code,
+            lockname,
         ),
         "",
     )

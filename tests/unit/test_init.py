@@ -22,6 +22,7 @@ from pytest_homeassistant.common import async_fire_time_changed
 
 from custom_components.rental_control import async_arm_startup_readability_refresh
 from custom_components.rental_control import update_listener
+from custom_components.rental_control.allocator.associations import AssociationTuple
 from custom_components.rental_control.const import CONF_ASSOCIATION_GENERATION
 from custom_components.rental_control.const import CONF_ASSOCIATION_MODE
 from custom_components.rental_control.const import CONF_ASSOCIATION_TRANSACTION_ID
@@ -366,6 +367,9 @@ async def test_update_listener_present_data_updates_config_and_listeners(
     coordinator = MagicMock()
     coordinator.created = "2026-06-18T15:00:00+00:00"
     coordinator.lockname = "front_door"
+    coordinator.lock_link_at_setup = AssociationTuple.from_config(
+        mock_config_entry.data
+    )
     coordinator.keymaster_runtime_enabled = True
     coordinator.update_config = AsyncMock()
     unsub_listener = MagicMock()
@@ -428,6 +432,7 @@ async def test_update_listener_preserves_committed_tuple_without_backend(
     coordinator = MagicMock()
     coordinator.created = "2026-06-18T15:00:00+00:00"
     coordinator.lockname = "front_door"
+    coordinator.lock_link_at_setup = AssociationTuple.from_config(committed)
     coordinator.update_config = AsyncMock()
     hass.data[DOMAIN] = {
         mock_config_entry.entry_id: {

@@ -16,7 +16,9 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 import logging
+from typing import Any
 
 from homeassistant.components.persistent_notification import async_create
 from homeassistant.components.persistent_notification import async_dismiss
@@ -28,6 +30,7 @@ from .allocator import async_get_or_create_allocator
 from .allocator import code_origin
 from .allocator import get_allocator
 from .allocator import recovery
+from .allocator.associations import AssociationTuple
 from .const import CONF_CREATION_DATETIME
 from .const import CONF_GENERATE
 from .const import CONF_LOCK_ENTRY
@@ -47,6 +50,7 @@ from .coordinator_helpers.keymaster_version_issue import (
 from .coordinator_helpers.keymaster_version_issue import (
     unregister_keymaster_version_tracking,
 )
+from .coordinator_helpers.lock_link import async_reconcile_lock_link
 from .coordinator_helpers.slot_exclusions import dismiss_excluded_slots
 from .coordinator_helpers.unreadable_slots import dismiss_unreadable_slots
 from .helpers import configured_lock_entry
@@ -58,6 +62,7 @@ from .keymaster_lifecycle import start_keymaster_lifecycle
 from .keymaster_lifecycle import stop_keymaster_lifecycle
 from .keymaster_runtime import coordinator_keymaster_runtime_enabled
 from .keymaster_runtime import explicitly_lockless
+from .keymaster_runtime import lock_link_changed
 from .listeners import (
     async_register_keymaster_listener as async_register_keymaster_listener,
 )
@@ -91,15 +96,21 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
     registered_allocator_entry = False
     remove_update_listener = None
     try:
+        reconcile = await async_reconcile_lock_link(hass, config_entry)
         if _entry_has_lock(config_entry):
             await allocator.async_register_entry(config_entry.entry_id)
             registered_allocator_entry = True
 
         coordinator = await _async_prepare_coordinator(hass, config_entry)
+        coordinator.lock_link_heal_pending = reconcile.heal_pending
         await _async_start_coordinator(hass, config_entry, coordinator)
         register_keymaster_version_tracking(hass, config_entry.entry_id)
 
         remove_update_listener = config_entry.add_update_listener(update_listener)
+        if getattr(coordinator, "lock_link_reload_pending", False) is True:
+            # A reconcile during the first refresh changed the lock link
+            # before this listener existed; rebuild for the new lock.
+            hass.config_entries.async_schedule_reload(config_entry.entry_id)
 
         # remove files if needed
         if should_generate_package:
@@ -311,12 +322,17 @@ async def _async_cleanup_entry_setup_failure(
 
 async def update_listener(hass: HomeAssistant, config_entry: ConfigEntry) -> None:
     """Update listener."""
+    entry_data = get_entry_data(hass, config_entry.entry_id)
     # No need to update if the options match the data
     if not config_entry.options:
+        coordinator = entry_data.get(COORDINATOR) if entry_data else None
+        if coordinator is not None and _lock_link_changed(
+            coordinator, config_entry.data
+        ):
+            await _async_rebind_lock_link(hass, config_entry, coordinator)
         return
 
     # Guard against listener firing after entry has been unloaded
-    entry_data = get_entry_data(hass, config_entry.entry_id)
     if entry_data is None:
         return
 
@@ -337,6 +353,9 @@ async def update_listener(hass: HomeAssistant, config_entry: ConfigEntry) -> Non
         title=new_data[CONF_NAME],
         options={},
     )
+    if _lock_link_changed(coordinator, new_data):
+        await _async_rebind_lock_link(hass, config_entry, coordinator)
+        return
     allocator = get_allocator(hass)
     if allocator is not None and recovery.needs_readoption(
         allocator, config_entry.entry_id, new_data
@@ -367,6 +386,36 @@ async def update_listener(hass: HomeAssistant, config_entry: ConfigEntry) -> Non
         async_register_keymaster_listener(hass, config_entry)
     else:
         _LOGGER.debug("Skipping re-adding listeners")
+
+
+def _lock_link_changed(coordinator: Any, config: Mapping[str, Any]) -> bool:
+    """Return whether the lock link differs from the one set up with."""
+    return lock_link_changed(
+        getattr(coordinator, "lock_link_at_setup", None),
+        AssociationTuple.from_config(config),
+    )
+
+
+async def _async_rebind_lock_link(
+    hass: HomeAssistant, config_entry: ConfigEntry, coordinator: Any
+) -> None:
+    """Rebuild the entry for a changed lock link instead of updating in place.
+
+    The coordinator, event overrides and listeners were built for the
+    previous lock, so they are replaced by a reload. The slot cache only
+    describes the previous lock and is dropped first.
+    """
+    if getattr(coordinator, "lock_link_rebind_scheduled", False) is True:
+        return
+    coordinator.lock_link_rebind_scheduled = True
+    store = getattr(coordinator, "_store", None)
+    coordinator._store = None
+    if store is not None:
+        try:
+            await store.async_remove()
+        except Exception:
+            _LOGGER.warning("Failed to remove the Rental Control slot cache")
+    hass.config_entries.async_schedule_reload(config_entry.entry_id)
 
 
 def _entry_has_lock(config_entry: ConfigEntry) -> bool:

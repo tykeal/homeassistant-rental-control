@@ -151,12 +151,17 @@ def replay_pending_association_transactions(
     transactions: tuple[AssociationTransaction, ...],
     *,
     entry_updater: ConfigEntryUpdater | None = None,
+    entry_ids: frozenset[str] | None = None,
 ) -> AssociationApplyState:
     """Replay exact recorded prior tuples without pretending to re-acknowledge.
 
     All affected entries are validated before any update. A tuple that is
     absent from the durable chain remains unresolved; unrelated config data
     and options are merged from the current in-memory entry.
+
+    ``entry_ids`` limits the projection to those entries while generation
+    order is still checked over the whole chain, so a deleted entry named
+    elsewhere in the append-only chain cannot block another entry's replay.
     """
     changes_by_entry: dict[str, list[Any]] = {}
     seen_transactions: set[str] = set()
@@ -170,6 +175,8 @@ def replay_pending_association_transactions(
         seen_transactions.add(transaction.transaction_id)
         previous_generation = transaction.generation
         for change in transaction.changes:
+            if entry_ids is not None and change.rc_entry_id not in entry_ids:
+                continue
             changes_by_entry.setdefault(change.rc_entry_id, []).append(change)
 
     replay: list[tuple[ConfigEntry, AssociationTuple]] = []

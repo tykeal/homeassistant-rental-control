@@ -10,26 +10,23 @@ from homeassistant.config_entries import ConfigEntry
 
 from ..allocator.association_references import has_known_original_safety_record
 from ..allocator.association_references import original_keymaster_entry_for_references
-from ..allocator.association_transactions import AssociationTransaction
 from ..allocator.associations import AssociationMode
 from ..allocator.associations import AssociationTuple
-from ..allocator.models import ProtectionAuthorizationState
 from ..allocator.models import ProtectionLoadResult
-from ..allocator.models import ProtectionLoadState
 from ..allocator.singleton import get_allocator
 from ..const import ASSOCIATION_CHOICE_LOCKLESS
 from ..const import ASSOCIATION_CHOICE_NO_CHANGE
 from ..const import CONF_ASSOCIATION_ATTEST_SAME_LOCK
 from ..const import CONF_ASSOCIATION_ENTRY_CHOICE
 from ..const import CONF_LOCK_ENTRY
-from ..const import DOMAIN
 from ..const import LOCK_ENTRY_NONE
 from ..const import LOCK_MANAGER
-from ..const import PROTECTED_REGISTRY_STORE
 from ..const import STORE_CODE_REGISTRY_KEY
 from ..coordinator_helpers.config_update import AssociationApplyState
 from ..coordinator_helpers.config_update import async_commit_association_transaction
 from ..coordinator_helpers.config_update import replay_pending_association_transactions
+from ..coordinator_helpers.lock_link import pending_transactions
+from ..coordinator_helpers.lock_link import ready_protected_store
 from ..helpers import configured_lock_entry
 from .association_flow_models import AssociationFlowResult
 from .association_flow_models import AssociationIntent
@@ -170,20 +167,16 @@ def _replay_pending_projection(
     flow: Any, loaded: ProtectionLoadResult
 ) -> AssociationApplyState | None:
     """Replay only the exact durable transaction chain, if one is present."""
-    if not isinstance(loaded.data, dict):
+    transactions = pending_transactions(loaded)
+    if transactions is None:
         return AssociationApplyState.CONFIG_REPLAY_REQUIRED
-    pending = loaded.data.get("pending_config")
-    if not isinstance(pending, list):
-        return AssociationApplyState.CONFIG_REPLAY_REQUIRED
-    transactions: list[AssociationTransaction] = []
-    for record in pending:
-        transaction = AssociationTransaction.from_record(record)
-        if transaction is None:
-            return AssociationApplyState.CONFIG_REPLAY_REQUIRED
-        transactions.append(transaction)
     if not transactions:
         return None
-    return replay_pending_association_transactions(flow.hass, tuple(transactions))
+    return replay_pending_association_transactions(
+        flow.hass,
+        transactions,
+        entry_ids=frozenset({flow.config_entry.entry_id}),
+    )
 
 
 def _build_intent(
@@ -312,25 +305,7 @@ def _ready_protected_store(
     flow: Any,
 ) -> tuple[Any, ProtectionLoadResult] | None:
     """Return only the current READY v2 store snapshot."""
-    domain_data = flow.hass.data.get(DOMAIN)
-    store = (
-        domain_data.get(PROTECTED_REGISTRY_STORE)
-        if isinstance(domain_data, dict)
-        else None
-    )
-    loaded = getattr(store, "loaded_result", None)
-    if (
-        store is None
-        or getattr(store, "authorization_state", None)
-        is not ProtectionAuthorizationState.READY
-        or loaded is None
-        or loaded.state is not ProtectionLoadState.VALID_V2
-        or not isinstance(loaded.transaction_id, str)
-        or not isinstance(loaded.generation, int)
-        or not isinstance(loaded.data, dict)
-    ):
-        return None
-    return store, loaded
+    return ready_protected_store(flow.hass)
 
 
 def _submitted_legacy_selection(

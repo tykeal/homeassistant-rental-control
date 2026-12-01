@@ -807,7 +807,10 @@ async def _setup_verified_consumer(
             entry_id=second_rc_entry_id,
             data=second_association.merge_into_config({}),
         )
-    km_data = {"lock_entity_id": "lock.selected_physical_lock"}
+    km_data = {
+        "lock_entity_id": "lock.selected_physical_lock",
+        "lockname": association.legacy_lock_selection_raw,
+    }
     if parented:
         parent_entry = MockConfigEntry(
             domain="keymaster",
@@ -939,7 +942,7 @@ async def _setup_verified_consumer(
         start_slot=_SLOT,
         max_events=1,
         event_overrides=overrides,
-        lockname=None,
+        lockname="lock_consumer",
         event_prefix=None,
         trim_names=False,
         max_name_length=32,

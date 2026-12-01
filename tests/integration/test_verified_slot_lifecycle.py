@@ -300,7 +300,10 @@ async def test_selected_entry_routes_overlapping_slots_by_upstream_identity(
                 domain="keymaster",
                 title=f"Lock {index}",
                 entry_id=km_id,
-                data={"lock_entity_id": f"lock.physical_{index}"},
+                data={
+                    "lock_entity_id": f"lock.physical_{index}",
+                    "lockname": associations[rc_ids[index]].legacy_lock_selection_raw,
+                },
             )
             for index, km_id in enumerate(km_ids)
         ),

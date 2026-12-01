@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Mapping
 from datetime import time
 from datetime import timedelta
 import importlib
@@ -30,6 +31,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt
 from homeassistant.util import slugify
 
+from ..allocator.associations import AssociationTuple
 from ..bookings_only import feed_is_bookings_only
 from ..const import CONF_CHECKIN
 from ..const import CONF_CHECKOUT
@@ -42,7 +44,6 @@ from ..const import CONF_DAYS
 from ..const import CONF_EVENT_PREFIX
 from ..const import CONF_HONOR_EVENT_TIMES
 from ..const import CONF_IGNORE_NON_RESERVED
-from ..const import CONF_LOCK_ENTRY
 from ..const import CONF_MAX_EVENTS
 from ..const import CONF_MAX_NAME_LENGTH
 from ..const import CONF_REFRESH_FREQUENCY
@@ -67,7 +68,8 @@ from ..keymaster_identity import resolve_capability
 from ..keymaster_lifecycle import get_keymaster_lifecycle
 from ..keymaster_runtime import coordinator_code_publication_allowed
 from ..keymaster_runtime import coordinator_keymaster_runtime_enabled
-from ..keymaster_runtime import explicitly_lockless
+from ..keymaster_runtime import derived_lock_name
+from ..keymaster_runtime import lock_tracking_key
 from ..keymaster_runtime import protected_legacy_unresolved
 from ..keymaster_topology import association_is_verified
 from ..keymaster_topology import association_requires_verified_routing
@@ -133,7 +135,9 @@ class CoordinatorSetupMixin:
                 request_refresh=False,
             )
 
-    def _init_config_state(self, config_entry: ConfigEntry) -> None:
+    def _init_config_state(
+        self, config_entry: ConfigEntry, hass: HomeAssistant | None = None
+    ) -> None:
         """Initialize instance attributes from the config entry."""
         config = config_entry.data
         self._name: str = str(config.get(CONF_NAME))
@@ -150,10 +154,7 @@ class CoordinatorSetupMixin:
         self.checkin: time = cv.time(config.get(CONF_CHECKIN))
         self.checkout: time = cv.time(config.get(CONF_CHECKOUT))
         self.start_slot: int = int(str(config.get(CONF_START_SLOT)))
-        lockname_raw = config.get(CONF_LOCK_ENTRY)
-        self.lockname: str | None = (
-            None if explicitly_lockless(config) else configured_lock_slug(lockname_raw)
-        )
+        self._init_lock_binding(config, hass)
         self.max_events: int = int(str(config.get(CONF_MAX_EVENTS)))
         self.max_misses: int = DEFAULT_MAX_MISSES
         self.num_misses: int = 0
@@ -206,6 +207,22 @@ class CoordinatorSetupMixin:
         self._latest_res_by_key: dict[str, _Reservation] = {}
         self._observed_slot_codes: dict[str, tuple[int, str]] = {}
         self._checkin_restore_pending = False
+
+    def _init_lock_binding(self, config: Mapping[str, Any], hass: Any) -> None:
+        """Record the lock name, lock key and lock link this setup binds to.
+
+        Only setup records the binding; update_config never resets the
+        link or the pending flags, so a reload alone clears them.
+        """
+        self.lockname: str | None = configured_lock_slug(
+            derived_lock_name(hass, config)
+        )
+        self.lock_key: str | None = lock_tracking_key(config)
+        self.lock_link_at_setup: AssociationTuple | None = AssociationTuple.from_config(
+            config
+        )
+        self.lock_link_reload_pending: bool = False
+        self.lock_link_heal_pending: bool = False
 
     def _register_keymaster_device(self, hass: HomeAssistant) -> None:
         """Register the Rental Control device."""

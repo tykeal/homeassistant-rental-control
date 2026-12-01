@@ -14,7 +14,10 @@ from custom_components.rental_control.const import PROTECTED_REGISTRY_STORE
 from custom_components.rental_control.keymaster_runtime import (
     coordinator_code_publication_allowed,
 )
+from custom_components.rental_control.keymaster_runtime import derived_lock_name
 from custom_components.rental_control.keymaster_runtime import keymaster_runtime_enabled
+from custom_components.rental_control.keymaster_runtime import lock_link_changed
+from custom_components.rental_control.keymaster_runtime import lock_tracking_key
 from custom_components.rental_control.keymaster_runtime import (
     lockless_allocation_allowed,
 )
@@ -148,3 +151,121 @@ def test_missing_config_blocks_protected_runtime_and_code_publication() -> None:
     coordinator.hass.data[DOMAIN].clear()
     assert not protected_legacy_unresolved(coordinator)
     assert coordinator_code_publication_allowed(coordinator)
+
+
+def _hass_with(*entries: SimpleNamespace) -> SimpleNamespace:
+    """Build a hass stand-in that resolves the given config entries."""
+    by_id = {entry.entry_id: entry for entry in entries}
+    return SimpleNamespace(config_entries=SimpleNamespace(async_get_entry=by_id.get))
+
+
+def _keymaster(data: dict[str, object]) -> SimpleNamespace:
+    """Build the linked Keymaster config entry stand-in."""
+    return SimpleNamespace(entry_id="keymaster-entry", domain="keymaster", data=data)
+
+
+@pytest.mark.parametrize(
+    ("keymaster_data", "expected"),
+    (
+        ({"lockname": "Front Door"}, "Front Door"),
+        ({"lockname": "  "}, None),
+        ({}, None),
+    ),
+)
+def test_derived_lock_name_reads_the_linked_keymaster_entry(
+    keymaster_data: dict[str, object], expected: str | None
+) -> None:
+    """A verified link uses its Keymaster name, never a stale copy."""
+    config = _association(AssociationMode.VERIFIED, "Stale Copy")
+    hass = _hass_with(_keymaster(keymaster_data))
+
+    assert derived_lock_name(hass, config) == expected
+
+
+def test_derived_lock_name_falls_back_to_copy_when_entry_removed() -> None:
+    """A removed Keymaster entry leaves only the stored copy."""
+    config = _association(AssociationMode.VERIFIED, "Front Door")
+
+    assert derived_lock_name(_hass_with(), config) == "Front Door"
+
+
+def test_derived_lock_name_uses_copy_for_legacy_and_none_for_lockless() -> None:
+    """Unresolved selections keep the copy; lockless entries have no name."""
+    hass = _hass_with(_keymaster({"lockname": "Other"}))
+
+    assert (
+        derived_lock_name(
+            hass, _association(AssociationMode.LEGACY_UNRESOLVED, "Front Door")
+        )
+        == "Front Door"
+    )
+    assert (
+        derived_lock_name(
+            hass, _association(AssociationMode.EXPLICIT_LOCKLESS, "Front Door")
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    "mode",
+    (
+        AssociationMode.VERIFIED,
+        AssociationMode.LEGACY_UNRESOLVED,
+        AssociationMode.DISABLED,
+        AssociationMode.MISSING,
+        AssociationMode.AMBIGUOUS,
+    ),
+)
+def test_lock_tracking_key_is_the_copy_slug_for_modes_with_a_lock(
+    mode: AssociationMode,
+) -> None:
+    """Records stay keyed by the copy's slug until they move to the ID."""
+    config = AssociationTuple(
+        legacy_lock_selection_present=True,
+        legacy_lock_selection_raw="Front Door",
+        verified_keymaster_entry_id=(
+            None if mode is AssociationMode.LEGACY_UNRESOLVED else "keymaster-entry"
+        ),
+        association_generation=1,
+        association_transaction_id="a" * 32,
+        mode=mode,
+    ).merge_into_config({CONF_LOCK_ENTRY: "Front Door"})
+
+    assert lock_tracking_key(config) == "front_door"
+
+
+def test_lock_tracking_key_is_none_when_lockless() -> None:
+    """An explicitly lockless entry tracks no lock records."""
+    config = _association(AssociationMode.EXPLICIT_LOCKLESS, "Front Door")
+
+    assert lock_tracking_key(config) is None
+
+
+def test_lock_link_changed_ignores_a_recommit_of_the_same_lock() -> None:
+    """Only a different lock is a link change, not a new generation."""
+    at_setup = AssociationTuple.from_config(
+        _association(AssociationMode.VERIFIED, "Front Door")
+    )
+    assert at_setup is not None
+    recommitted = AssociationTuple(
+        legacy_lock_selection_present=True,
+        legacy_lock_selection_raw="Renamed Door",
+        verified_keymaster_entry_id="keymaster-entry",
+        association_generation=2,
+        association_transaction_id="b" * 32,
+        mode=AssociationMode.VERIFIED,
+    )
+    switched = AssociationTuple(
+        legacy_lock_selection_present=True,
+        legacy_lock_selection_raw="Front Door",
+        verified_keymaster_entry_id="other-keymaster",
+        association_generation=2,
+        association_transaction_id="b" * 32,
+        mode=AssociationMode.VERIFIED,
+    )
+
+    assert not lock_link_changed(at_setup, recommitted)
+    assert lock_link_changed(at_setup, switched)
+    assert not lock_link_changed(None, switched)
+    assert not lock_link_changed(at_setup, None)

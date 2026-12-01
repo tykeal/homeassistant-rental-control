@@ -102,22 +102,24 @@ def _collect_observations(hass: HomeAssistant) -> list[CycleObservation]:
     """Return current observations from loaded Rental Control coordinators."""
     from ..coordinator_helpers.cycle_requests import build_cycle_observation
     from ..coordinator_helpers.cycle_requests import verified_observation_identity
+    from ..keymaster_runtime import coordinator_lock_key
 
     observations: list[CycleObservation] = []
     for entry_id, entry_data in hass.data.get(DOMAIN, {}).items():
         if not isinstance(entry_id, str) or not isinstance(entry_data, dict):
             continue
         coordinator = entry_data.get(COORDINATOR)
-        if coordinator is None or getattr(coordinator, "lockname", None) is None:
+        lock_key = coordinator_lock_key(coordinator)
+        if coordinator is None or lock_key is None:
             continue
         slots = coordinator._observe_managed_slots()
         identity = verified_observation_identity(hass, entry_id)
         observation = (
-            build_cycle_observation(entry_id, coordinator.lockname, slots)
+            build_cycle_observation(entry_id, lock_key, slots)
             if identity is None
             else build_cycle_observation(
                 entry_id,
-                coordinator.lockname,
+                lock_key,
                 slots,
                 keymaster_entry_id=identity[0],
                 keymaster_generation=identity[1],
