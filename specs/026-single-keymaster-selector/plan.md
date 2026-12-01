@@ -82,7 +82,7 @@ one Keymaster lock. Several Keymaster entries may share a title or a slug.
 | IV: hooks | PASS: no bypass | PASS: commands in quickstart |
 | V: DCO/co-authorship | PASS | PASS: no code commit in this stage |
 | VI: consistent UX | PASS: one field, plain labels, actionable errors | PASS: one-time notice on switch, fixable Repairs that point at the same field |
-| VII: performance | PASS: no new listeners beyond reuse of the existing config-entry signal | PASS |
+| VII: performance | PASS: no new listeners beyond reuse of the existing config-entry signal | PASS: Phase 3 extends `test_verified_identity_performance.py` for the lock-code path |
 
 No constitution exception is needed.
 
@@ -155,10 +155,11 @@ attestation in research decision R3.
 
 ## Implementation Phases (one PR, atomic commits)
 
-Each phase is one commit (Phase 4 is two). Every commit leaves the suite
-green. The amendment of 2026-11-30 (research R0) removed the former Phase 4
-(rename re-key) and added the lock tracking key as Phase 3, before the form
-rewrite that relies on it.
+Each phase is one commit (Phase 4 is two, and a separate `Fix(i18n)` backfill
+commit precedes Phase 6). Every commit leaves the suite green. The amendment
+of 2026-11-30 (research R0) removed the former Phase 4 (rename re-key) and
+added the lock tracking key as Phase 3, before the form rewrite that relies on
+it.
 
 ### Phase 1: Derived lock name and load-time reconcile
 
@@ -183,7 +184,8 @@ rewrite that relies on it.
   - `CONF_PENDING_KEYMASTER_ENTRY_ID` is present
   - the config tuple differs from the coordinator's setup-time tuple
     (`lock_link_at_setup`, research R4 Runtime)
-  - `coordinator.lock_link_heal_pending` is set (added in Phase 3)
+  - `coordinator.lock_link_heal_pending` is set (field added in Phase 1,
+    first set in Phase 3)
   Publication is not the only path that uses the lock name.
   `coordinator_allocation_shell._run_reconciliation` builds cycles from the
   coordinator and is not gated by that predicate, so it returns early, next
@@ -193,7 +195,9 @@ rewrite that relies on it.
 - `coordinator_setup_shell.py` and `coordinator_config_shell.py`
   (`update_config`): set `coordinator.lockname` from the slug of
   `derived_lock_name` instead of the copy. `update_config` runs on unrelated
-  Options saves, so it must not fall back to a stale copy.
+  Options saves, so it must not fall back to a stale copy. Only the setup
+  shell initializes `lock_link_at_setup` and the two pending flags;
+  `update_config` never resets them.
 - Split the allocator's lock key from the runtime name without changing
   records yet: add `keymaster_runtime.lock_tracking_key(config)`, which in
   this phase returns the copy's slug for every mode with a lock (today's
@@ -282,7 +286,7 @@ rewrite that relies on it.
     entries without one, in `test_verified_slot_lifecycle.py` and
     `test_verified_consumer_dispatch.py`.
   - Linked fixtures with a missing, blank or mismatched copy load with the
-    derived name and no commit (SC-004).
+    derived name and no commit (FR-015; SC-004 is met in Phase 3).
 
 ### Phase 2: Lock-link transition in the allocator and validator
 
@@ -417,6 +421,8 @@ that depends on it consistent in one commit.
   `needs_readoption`, because `ObservedLock.lockname` now holds K.
   `__init__._entry_has_lock` gets the same mode-aware test. This also keeps a
   lockless entry with a leftover copy out of the recovery adoption gate.
+  Update `tests/unit/test_lock_entry_sentinel.py`, which imports
+  `configured_lockname`.
 - `allocator/registry_mutation.observation_preflight`: also reject
   (`observation_not_current`) a VERIFIED observation whose `lockname` is not
   its `keymaster_entry_id`.
@@ -437,9 +443,12 @@ that depends on it consistent in one commit.
   any owners they leave under another key.
 - `lock_link.py` step 3 (heal, FR-015a): for a VERIFIED(K) entry with a
   lock-bound owner in the allocator's ledger whose `lockname` is not K,
-  commit `kind="heal"` and project it. If the store is not ready, set
-  `coordinator.lock_link_heal_pending`, which withholds codes, and retry on
-  the next refresh.
+  commit `kind="heal"` and project it. If the store is not ready, the
+  reconcile returns `heal_pending=True` for a VERIFIED entry (the coordinator
+  does not exist yet at setup). `async_setup_entry` copies it to
+  `coordinator.lock_link_heal_pending` right after
+  `_async_prepare_coordinator`, which withholds codes, and the refresh
+  retries until the heal commits or proves unnecessary.
 - Tests: update fixtures and assertions that expect name-keyed owners,
   aliases, holds or observations for verified entries (for example
   `tests/integration/test_verified_slot_lifecycle.py`,
@@ -467,9 +476,10 @@ Two commits, each green with its own test updates:
 - **4b** removes the conversion helpers that no longer have callers.
 
 - `const.py`: remove `CONF_ASSOCIATION_ATTEST_SAME_LOCK` and
-  `ASSOCIATION_CHOICE_NO_CHANGE`. Add `ASSOCIATION_CHOICE_DECIDE_LATER =
-  "decide_later"`. `CONF_ASSOCIATION_ENTRY_CHOICE` stays as the
-  form-only field key.
+  `ASSOCIATION_CHOICE_NO_CHANGE`, with the `repairs.py` uses of the former
+  (import, `_FORM_FIELDS`, payload, schema) in the same commit. Add
+  `ASSOCIATION_CHOICE_DECIDE_LATER = "decide_later"`.
+  `CONF_ASSOCIATION_ENTRY_CHOICE` stays as the form-only field key.
 - `schemas.py`: remove the `CONF_LOCK_ENTRY` selector from `_day_lock_fields`
   and the attest boolean from `_association_fields`. Show the single field on
   both create and Options. Defaults:
@@ -502,13 +512,15 @@ Two commits, each green with its own test updates:
   mode-aware, so a retained copy would be harmless anyway. Test: registry
   recovery after a lock-to-lockless switch is not blocked by E.
 - `association_flow_models.py`: drop `attest_same_lock`.
-- `config_flow.py`: `async_step_user` stores
-  `CONF_PENDING_KEYMASTER_ENTRY_ID` and the lock-name copy for a lock choice,
-  and nothing for calendar-only (research R7). The reconcile hook (Phase 1,
-  step 2) commits LEGACY_UNRESOLVED to VERIFIED with `kind="link"` once the
-  store is ready, then removes the pending key (FR-009). Options always
-  routes the lock field through `apply_lock_choice`. Unrelated fields save
-  when the lock is unchanged or `decide_later`.
+- `config_flow.py`: `async_step_user` stores `CONF_PENDING_KEYMASTER_ENTRY_ID`
+  and the lock-name copy for a lock choice, and nothing for calendar-only
+  (research R7). The reconcile hook (Phase 1, step 2) commits
+  LEGACY_UNRESOLVED to VERIFIED with `kind="link"` once the store is ready,
+  then removes the pending key (FR-009). It commits even if K was removed or
+  disabled after creation; the entry then withholds codes like any entry whose
+  lock is removed or disabled (FR-017). Options always routes the lock field
+  through `apply_lock_choice`. Unrelated fields save when the lock is
+  unchanged or `decide_later`.
 - `config_update.py`: `preserve_committed_association_tuple` always takes
   `CONF_LOCK_ENTRY` and the pending key from entry data, never from options.
 - 4a: delete the whole `CONF_LOCK_ENTRY` normalization block from
@@ -584,8 +596,9 @@ Two commits, each green with its own test updates:
   refuse with `ambiguous_lock` when the coordinators matching a lock name
   link to different Keymaster entry IDs (spec edge case).
 - Tests: new `tests/unit/test_repairs.py` for both issue kinds; update the
-  Fix-flow cases in `tests/integration/test_verified_slot_lifecycle.py` and
-  the issue assertions in `tests/integration/test_refresh_cycle.py`;
+  Fix-flow cases and the removed-entry issue fixability assertions in
+  `tests/integration/test_verified_slot_lifecycle.py`
+  (`tests/integration/test_refresh_cycle.py` needs no change);
   `tests/unit/test_diagnostics.py`, `tests/unit/test_exclusion_targets.py`
   and `tests/unit/test_reissue_targets.py`.
 
@@ -608,7 +621,10 @@ Two commits, each green with its own test updates:
 - Tests: add `tests/unit/test_translations.py` asserting that `strings.json`,
   `en.json` and `fr.json` have the same key set and that no shipped string
   mentions the attestation, the second selector or the retired Repair
-  (SC-006). No such parity test exists today.
+  (SC-006). No such parity test exists today. `main` already lacks
+  `config.step.user.data.code_buffer_after` and `code_buffer_before` in
+  `en.json` and `fr.json`, and four `date_only` keys in `fr.json`; add them
+  in a separate `Fix(i18n)` commit before the parity test lands.
 
 Keys can be removed in this last phase because Home Assistant ignores unused
 translation keys. Labels for new keys can also land here, since forms fall

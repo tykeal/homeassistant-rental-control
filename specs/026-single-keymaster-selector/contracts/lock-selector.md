@@ -74,7 +74,9 @@ fail-closed rules kept).
 - Message (hard-coded English, like the existing allocator notices): "Rental Control entry **{entry_name}** now manages
   {new_lock}. Door codes it placed on {previous_lock} were not removed;
   remove them in Keymaster if that lock is still in use."
-- `{new_lock}` is "no lock" for calendar-only.
+- `{new_lock}` is "no lock" for calendar-only. `{previous_lock}` is the
+  previous Keymaster entry's title, or the last known lock name if that
+  entry was removed.
 - Raised only when the entry tracked a code or pending clear on the previous
   lock at save time (FR-012). Never raised for a confirm, an added lock or the
   development-build heal (FR-008, FR-010, FR-015a).
