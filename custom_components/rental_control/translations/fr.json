@@ -13,7 +13,9 @@
       "unknown": "Erreur inattendue, vérifiez les journaux pour plus de détails",
       "bad_max_name_length": "La longueur maximale du nom doit être de 4 ou plus",
       "prefix_too_long_for_trim": "Le préfixe d'événement est trop long pour la longueur maximale du nom",
-      "active_allocations": "La longueur du code ne peut pas être modifiée tant que cette entrée a des allocations de code actives ou que le registre de codes partagé récupère"
+      "active_allocations": "La longueur du code ne peut pas être modifiée tant que cette entrée a des allocations de code actives ou que le registre de codes partagé récupère",
+      "invalid_association": "Choisissez une serrure dans la liste",
+      "keymaster_entry_disabled": "Cette serrure Keymaster est désactivée. Activez-la d'abord dans Keymaster, ou choisissez une autre serrure."
     },
     "step": {
       "user": {
@@ -28,7 +30,7 @@
           "days": "Nombre maximum de jours à l'avance à récupérer",
           "event_prefix": "Préfixe pour tous les événements (utile si vous liez plus d'une location)",
           "ignore_non_reserved": "Ignorer les événements qui ne sont pas des réservations standard",
-          "keymaster_entry_id": "Configuration du Keymaster à gérer",
+          "association_keymaster_entry_choice": "Serrure Keymaster",
           "max_events": "Nombre de capteurs d'événements à créer",
           "name": "Nom du calendrier",
           "refresh_frequency": "Rafraîchir le calendrier en minutes. 0 - 1440",
@@ -46,7 +48,8 @@
         "data_description": {
           "bookings_only_feed": "À activer uniquement si ce calendrier ne publie jamais de dates bloquées ou indisponibles. Booking.com n'identifie plus les clients dans son flux, ce qui rend cette option nécessaire pour les calendriers Booking.com n'exportant que les dates réservées. L'activer sur un calendrier publiant des dates bloquées créera des codes de porte pour ces blocages.",
           "cleaning_window": "Heures de maintien du statut de départ avant le retour à aucune réservation (0,5–48)",
-          "date_only": "Affiche chaque réservation comme un seul bloc sur la journée entière. Les heures d'arrivée et de départ des invités sont masquées dans le calendrier."
+          "date_only": "Affiche chaque réservation comme un seul bloc sur la journée entière. Les heures d'arrivée et de départ des invités sont masquées dans le calendrier.",
+          "association_keymaster_entry_choice": "La serrure Keymaster sur laquelle cette entrée gère les codes de porte, ou aucune serrure pour le calendrier seul."
         }
       }
     }
@@ -54,10 +57,10 @@
   "issues": {
     "keymaster_association_invalid": {
       "title": "L'association Keymaster enregistrée est invalide pour {entry_name}",
-      "description": "Les détails d'association ou le sélecteur de serrure enregistrés de l'entrée Rental Control **{entry_name}** sont incomplets ou non valides. Le calendrier reste disponible, mais la publication des codes et les opérations Keymaster sont bloquées. Conservez la configuration actuelle, le registre, le marqueur de protection et les preuves mises en quarantaine sans modifier ni restaurer de fichiers, et contactez le responsable de l'intégration pour enquêter. Vérifiez si une sauvegarde complète, récente et cohérente peut être contrôlée indépendamment par rapport à un historique faisant autorité ; une sauvegarde concordante ne suffit pas à prouver son exhaustivité ou son actualité. Cette version ne dispose d'aucun vérificateur de sauvegarde historique ni de restauration externe ou de dérogation prise en charge lorsque l'historique ne peut pas être vérifié. Une réinstallation seule ne peut pas établir l'historique manquant."
+      "description": "L'entrée Rental Control **{entry_name}** contient des détails de serrure Keymaster enregistrés incomplets ou non valides. L'affichage du calendrier reste disponible, mais la publication des codes et les opérations Keymaster sont bloquées. Conservez la configuration actuelle, le registre, le marqueur de protection et les preuves de quarantaine sans modifier ni restaurer de fichiers, et contactez le mainteneur de l'intégration pour investigation. Vérifiez si une sauvegarde complète, actuelle et cohérente peut être vérifiée indépendamment par rapport à l'historique faisant autorité ; une sauvegarde correspondante ne prouve pas à elle seule son exhaustivité ou sa récence. Cette version ne dispose d'aucun vérificateur de sauvegarde historique ni de restauration ou de contournement externe pris en charge lorsque l'historique ne peut pas être vérifié. Une réinstallation seule ne peut pas rétablir l'historique manquant."
     },
     "keymaster_association_repair": {
-      "title": "Réparer l'association Keymaster pour {entry_name}",
+      "title": "Confirmer la serrure Keymaster pour {entry_name}",
       "fix_flow": {
         "step": {
           "associate": {
@@ -85,10 +88,6 @@
           "lock_unchanged": "La serrure Keymaster n'a pas été modifiée ; cette réparation reste ouverte."
         }
       }
-    },
-    "keymaster_selector_repair": {
-      "title": "Restaurer le sélecteur de serrure Keymaster pour {entry_name}",
-      "description": "L'entrée Rental Control **{entry_name}** possède une association Keymaster vérifiée, mais aucun sélecteur de serrure historique. L’affichage du calendrier reste disponible, mais la surveillance Keymaster et les opérations sur la serrure sont désactivées jusqu’à la restauration du sélecteur dans les options. Choisissez le sélecteur correspondant à la configuration Keymaster vérifiée ; l’association vérifiée reste la référence pour la cible physique Keymaster."
     },
     "keymaster_selected_entry_removed": {
       "title": "La serrure Keymaster sélectionnée a été supprimée pour {entry_name}",
@@ -152,15 +151,12 @@
       "bad_max_name_length": "La longueur maximale du nom doit être de 4 ou plus",
       "prefix_too_long_for_trim": "Le préfixe d'événement est trop long pour la longueur maximale du nom",
       "active_allocations": "La longueur du code ne peut pas être modifiée tant que cette entrée a des allocations de code actives ou que le registre de codes partagé récupère",
-      "association_unavailable": "L'historique protégé des associations n'est pas prêt ; aucune sélection n'a été enregistrée",
-      "association_invalid_history": "Les détails d'association ou le sélecteur de serrure enregistrés sont incomplets ou non valides ; aucune association ni sélection de serrure n'a été modifiée. Consultez la réparation de l'association Keymaster enregistrée pour préserver les preuves. Cette version ne peut pas reconstruire automatiquement l'association en toute sécurité.",
-      "association_repair_required": "L'historique d'association enregistré ne peut pas être vérifié. Aucune sélection de serrure historique n'a été enregistrée ; rechargez après le rétablissement du registre protégé.",
-      "association_replay_required": "Une transaction d'association protégée attend sa projection de configuration. Rouvrez les options pour la rejouer en toute sécurité.",
-      "association_conflict": "Cette modification pourrait transférer ou masquer du travail existant ; elle n'a pas été enregistrée",
-      "attestation_required": "Confirmez explicitement qu'il s'agit du même verrou physique d'origine pour associer les allocations historiques",
-      "attestation_unused": "Cette attestation ne s'applique qu'à l'association d'allocations historiques non résolues",
-      "invalid_association": "La sélection d'association est invalide",
-      "invalid_candidate": "Sélectionnez une configuration Keymaster existante et activée"
+      "association_unavailable": "Rental Control est encore en cours de démarrage ; réessayez dans un instant. Rien n'a été enregistré.",
+      "association_invalid_history": "Les détails de serrure enregistrés pour cette entrée sont endommagés ; rien n'a été modifié. Consultez la réparation Keymaster de cette entrée. Cette version ne peut pas les reconstruire automatiquement en toute sécurité.",
+      "association_repair_required": "L'historique de serrure enregistré ne peut pas être vérifié. Rien n'a été enregistré ; rechargez une fois Rental Control démarré.",
+      "association_replay_required": "Un changement de serrure précédent est encore en cours d'application. Rouvrez les options pour le terminer.",
+      "invalid_association": "Choisissez une serrure dans la liste",
+      "keymaster_entry_disabled": "Cette serrure Keymaster est désactivée. Activez-la d'abord dans Keymaster, ou choisissez une autre serrure."
     },
     "step": {
       "init": {
@@ -175,7 +171,7 @@
           "days": "Nombre maximum de jours à l'avance à récupérer",
           "event_prefix": "Préfixe pour tous les événements (utile si vous liez plus d'une location)",
           "ignore_non_reserved": "Ignorer les événements qui ne sont pas des réservations standard",
-          "keymaster_entry_id": "Configuration du Keymaster à gérer",
+          "association_keymaster_entry_choice": "Serrure Keymaster",
           "max_events": "Nombre de capteurs d'événements à créer",
           "name": "Nom du calendrier",
           "refresh_frequency": "Rafraîchir le calendrier en minutes. 0 - 1440",
@@ -189,9 +185,7 @@
           "max_name_length": "Longueur maximale du nom de créneau",
           "enable_keymaster_event_diagnostics": "Activer les diagnostics d'événements Keymaster (enregistre les 10 derniers événements keymaster_lock_state_changed sur le capteur d'arrivée)",
           "code_buffer_before": "Tampon d'activation du code de verrouillage (minutes avant l'arrivée)",
-          "code_buffer_after": "Tampon de désactivation du code de verrouillage (minutes après le départ)",
-          "association_keymaster_entry_choice": "Configuration Keymaster vérifiée",
-          "association_attest_same_original_lock": "J'atteste qu'il s'agit du même verrou physique d'origine"
+          "code_buffer_after": "Tampon de désactivation du code de verrouillage (minutes après le départ)"
         },
         "data_description": {
           "bookings_only_feed": "À activer uniquement si ce calendrier ne publie jamais de dates bloquées ou indisponibles. Booking.com n'identifie plus les clients dans son flux, ce qui rend cette option nécessaire pour les calendriers Booking.com n'exportant que les dates réservées. L'activer sur un calendrier publiant des dates bloquées créera des codes de porte pour ces blocages.",
@@ -199,8 +193,7 @@
           "code_buffer_before": "Minutes avant l'heure d'arrivée pour activer le code de verrouillage (0 = pas de tampon)",
           "code_buffer_after": "Minutes après l'heure de départ pour désactiver le code de verrouillage (0 = pas de tampon)",
           "date_only": "Affiche chaque réservation comme un seul bloc sur la journée entière. Les heures d'arrivée et de départ des invités sont masquées dans le calendrier.",
-          "association_keymaster_entry_choice": "Sélectionnez la serrure Keymaster gérée par cette entrée, normalement la même que « Configuration du Keymaster à gérer ». Les entrées désactivées restent listées mais sont rejetées lors de l'enregistrement. Le mode sans verrou conserve le calendrier uniquement.",
-          "association_attest_same_original_lock": "Cette déclaration historique de l'opérateur ne sert qu'à associer des allocations historiques non résolues à une entrée Keymaster recréée. Elle ne confirme pas un effacement, ne libère pas un code et ne transfère pas le travail d'une entrée connue."
+          "association_keymaster_entry_choice": "La serrure Keymaster sur laquelle cette entrée gère les codes de porte, ou aucune serrure pour le calendrier seul. Passer à une autre serrure laisse en place les codes que cette entrée a placés sur l'ancienne serrure ; supprimez-les dans Keymaster si cette serrure est toujours utilisée."
         }
       }
     }
@@ -208,8 +201,8 @@
   "selector": {
     "association_keymaster_entry_choice": {
       "options": {
-        "no_change": "Aucun changement / laisser non résolu",
-        "explicit_lockless": "Explicitement sans serrure (calendrier uniquement)"
+        "explicit_lockless": "Aucune serrure / calendrier seul",
+        "decide_later": "Décider plus tard (codes de porte suspendus)"
       }
     }
   },
