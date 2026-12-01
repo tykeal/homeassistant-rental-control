@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -13,7 +14,9 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers.issue_registry import async_delete_issue
 from homeassistant.helpers.issue_registry import async_get as async_get_issue_registry
 from homeassistant.setup import async_setup_component
+from homeassistant.util import dt as dt_util
 import pytest
+from pytest_homeassistant.common import async_fire_time_changed
 
 from custom_components.rental_control.allocator.allocator import DoorCodeAllocator
 from custom_components.rental_control.allocator.associations import AssociationMode
@@ -21,9 +24,15 @@ from custom_components.rental_control.allocator.associations import AssociationT
 from custom_components.rental_control.allocator.barrier_repairs import (
     ADOPTION_BARRIER_ISSUE_PREFIX,
 )
+from custom_components.rental_control.allocator.barrier_repairs import (
+    BARRIER_REPAIR_GRACE_SECONDS,
+)
 from custom_components.rental_control.allocator.barrier_repairs import barrier_issue_id
 from custom_components.rental_control.allocator.barrier_repairs import (
     dismiss_barrier_repairs,
+)
+from custom_components.rental_control.allocator.barrier_repairs import (
+    sync_barrier_repairs,
 )
 from custom_components.rental_control.allocator.lock_link_transition import LockLinkKind
 from custom_components.rental_control.allocator.lock_link_transition import (
@@ -211,10 +220,10 @@ async def test_fix_aborts_when_nothing_needs_fixing(hass: Any, tmp_path: Path) -
         assert result["reason"] == "no_longer_needed"
 
 
-async def _barrier_repair(
-    hass: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> DoorCodeAllocator:
-    """Leave the disabled entry's barrier on Back Door after a restart."""
+async def _switched_to_back(
+    hass: Any, tmp_path: Path
+) -> tuple[DoorCodeAllocator, Any, AssociationTuple]:
+    """Switch the enabled entry from Front Door to Back Door."""
     allocator, _store, entry = await _seeded(hass, tmp_path, _verified("km-front"))
     _keymaster(hass, "km-front", "Front Door", "Front Door")
     _keymaster(hass, "km-back", "Back Door", "Back Door")
@@ -227,6 +236,14 @@ async def _barrier_repair(
     hass.config_entries.async_update_entry(
         entry, data=moved.transaction.changes[0].new.merge_into_config(entry.data)
     )
+    return allocator, entry, moved.transaction.changes[0].new
+
+
+async def _barrier_repair(
+    hass: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> DoorCodeAllocator:
+    """Leave the disabled entry's barrier on Back Door after a restart."""
+    _allocator, entry, _back = await _switched_to_back(hass, tmp_path)
     object.__setattr__(entry, "disabled_by", ConfigEntryDisabler.USER)
     async_delete_issue(hass, DOMAIN, barrier_issue_id(E, "km-back"))
 
@@ -335,6 +352,89 @@ async def test_barrier_repair_of_a_disabled_entry_is_listed(
     listed = (await client.receive_json())["result"]["issues"]
 
     assert barrier_issue_id(E, "km-back") in {issue["issue_id"] for issue in listed}
+
+
+def _grace_timers(hass: Any) -> dict[str, Any]:
+    """Return the pending delayed barrier Repairs."""
+    return dict(hass.data[f"{DOMAIN}_barrier_repair_timers"].pending)
+
+
+async def _after(hass: Any, seconds: float) -> None:
+    """Advance the clock by ``seconds`` and run what became due."""
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=seconds))
+    await hass.async_block_till_done()
+
+
+async def test_healthy_switch_never_raises_a_barrier_repair(
+    hass: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A barrier read within the grace period stays silent."""
+    allocator, _entry, _back = await _switched_to_back(hass, tmp_path)
+    assert allocator._readoption_barriers == {E: "km-back"}
+    assert _barrier_issues(hass) == {}
+    assert set(_grace_timers(hass)) == {barrier_issue_id(E, "km-back")}
+
+    await _read_lock(allocator, monkeypatch, "km-back", {})
+    assert _grace_timers(hass) == {}
+    await _after(hass, BARRIER_REPAIR_GRACE_SECONDS + 1)
+
+    assert _barrier_issues(hass) == {}
+
+
+async def test_unread_lock_raises_the_repair_after_grace(
+    hass: Any, tmp_path: Path
+) -> None:
+    """Unrelated syncs keep the grace period; the barrier then reports."""
+    allocator, _entry, _back = await _switched_to_back(hass, tmp_path)
+    timer = _grace_timers(hass)
+    sync_barrier_repairs(allocator)
+    assert _grace_timers(hass) == timer
+    await _after(hass, BARRIER_REPAIR_GRACE_SECONDS - 10)
+    assert _barrier_issues(hass) == {}
+
+    await _after(hass, BARRIER_REPAIR_GRACE_SECONDS + 1)
+
+    assert set(_barrier_issues(hass)) == {barrier_issue_id(E, "km-back")}
+    assert _grace_timers(hass) == {}
+
+
+@pytest.mark.parametrize("cancel", ["lockless", "removed", "stop"])
+async def test_pending_barrier_repairs_are_cancelled(
+    hass: Any, tmp_path: Path, cancel: str
+) -> None:
+    """Lifting the barrier, removing the entry or stopping drops the timer."""
+    allocator, _entry, back = await _switched_to_back(hass, tmp_path)
+    assert _grace_timers(hass)
+
+    if cancel == "lockless":
+        target = LockLinkTarget(AssociationMode.EXPLICIT_LOCKLESS, None, None)
+        lifted = await async_commit_lock_link_transition(
+            allocator, E, back, target, LockLinkKind.SWITCH
+        )
+        assert lifted.committed
+    elif cancel == "removed":
+        dismiss_barrier_repairs(hass, E)
+    else:
+        hass.bus.async_fire("homeassistant_stop")
+        await hass.async_block_till_done()
+
+    assert _grace_timers(hass) == {}
+    await _after(hass, BARRIER_REPAIR_GRACE_SECONDS + 1)
+    assert _barrier_issues(hass) == {}
+
+
+async def test_disabling_the_entry_reports_its_barrier_at_once(
+    hass: Any, tmp_path: Path
+) -> None:
+    """A disabled entry never reads its lock, so it skips the grace period."""
+    allocator, entry, _back = await _switched_to_back(hass, tmp_path)
+    assert _grace_timers(hass) and _barrier_issues(hass) == {}
+
+    object.__setattr__(entry, "disabled_by", ConfigEntryDisabler.USER)
+    sync_barrier_repairs(allocator)
+
+    assert set(_barrier_issues(hass)) == {barrier_issue_id(E, "km-back")}
+    assert _grace_timers(hass) == {}
 
 
 async def test_removing_an_entry_dismisses_its_barrier_repair(

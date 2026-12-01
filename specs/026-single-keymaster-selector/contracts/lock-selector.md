@@ -70,7 +70,11 @@ fail-closed rules kept).
   entries until that lock is read. The Fix offers the same lock field: "No
   lock" lifts the barrier and another lock moves it there. Reading the lock,
   removing the entry or such a change closes it. The lock is part of the ID,
-  so a moved barrier raises a new Repair.
+  so a moved barrier raises a new Repair. It is bound to no config entry,
+  since Home Assistant hides the Repairs of a disabled entry. A disabled
+  entry reports at once; an enabled one only if the same barrier is still
+  there after a 60 second grace period, so a healthy switch or reload stays
+  silent. Other updates do not restart that period.
 - No Fix flow aborts because the entry is not loaded.
 - `keymaster_selector_repair_<rc_entry_id>`: never raised. Any existing issue
   is deleted on the first reconcile after upgrade.

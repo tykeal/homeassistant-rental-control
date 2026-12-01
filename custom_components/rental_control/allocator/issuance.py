@@ -17,6 +17,7 @@ from . import protection_gate
 from . import recovery
 from . import reissue
 from . import services
+from .barrier_repairs import sync_barrier_repairs
 from .candidates import candidate_codes
 from .issuance_observation import account_for_observation as _account_for_observation
 from .issuance_observation import claimed_slots as claimed_slots
@@ -159,7 +160,11 @@ async def resolve_cycle(
     async with allocator._lock:
         if not protection_gate.snapshot_ready(allocator):
             return protection_gate.protective_unknown_cycle_result(request)
-        return _resolve_cycle_unlocked(allocator, request, persist=True)
+        barriers = dict(allocator._readoption_barriers)
+        result = _resolve_cycle_unlocked(allocator, request, persist=True)
+        if allocator._readoption_barriers != barriers:
+            sync_barrier_repairs(allocator)
+        return result
 
 
 async def _resolve_protected_cycle(
