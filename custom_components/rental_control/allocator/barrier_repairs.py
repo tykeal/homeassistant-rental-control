@@ -80,8 +80,9 @@ def dismiss_barrier_repairs(hass: HomeAssistant, rc_entry_id: str) -> None:
     if not isinstance(getattr(hass, "data", None), dict):
         return
     try:
-        for issue_id, issue in _barrier_issues(hass).items():
-            if issue.data and issue.data.get("entry_id") == rc_entry_id:
+        prefix = barrier_issue_id(rc_entry_id, "")
+        for issue_id in _barrier_issues(hass):
+            if issue_id.startswith(prefix):
                 async_delete_issue(hass, DOMAIN, issue_id)
         _cancel_entry_timers(hass, rc_entry_id)
     except Exception:
@@ -161,12 +162,14 @@ def _sync(hass: HomeAssistant, barriers: dict[str, str]) -> None:
     timers = _timers(hass)
     for issue_id in [i for i in timers.pending if i not in current]:
         timers.pending.pop(issue_id)()
-    open_issues = _barrier_issues(hass)
-    for issue_id in open_issues:
+    issues = _barrier_issues(hass)
+    for issue_id in issues:
         if issue_id not in current:
             async_delete_issue(hass, DOMAIN, issue_id)
     for issue_id, (rc_entry_id, lock_key, entry) in current.items():
-        if issue_id in open_issues or entry.disabled_by is not None:
+        # A Repair restored after a restart is inactive and waits out grace.
+        shown = issue_id in issues and issues[issue_id].active
+        if shown or entry.disabled_by is not None:
             if (cancel := timers.pending.pop(issue_id, None)) is not None:
                 cancel()
             _create(hass, issue_id, rc_entry_id, lock_key)

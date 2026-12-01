@@ -12,6 +12,7 @@ from unittest.mock import patch
 from homeassistant.config_entries import ConfigEntryDisabler
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers.issue_registry import STORAGE_KEY as ISSUE_STORAGE_KEY
 from homeassistant.helpers.issue_registry import async_delete_issue
 from homeassistant.helpers.issue_registry import async_get as async_get_issue_registry
 from homeassistant.setup import async_setup_component
@@ -511,3 +512,52 @@ async def test_no_delayed_repair_is_scheduled_after_stop(
     assert _grace_timers(hass) == {}
     await _after(hass, BARRIER_REPAIR_GRACE_SECONDS + 1)
     assert _barrier_issues(hass) == {}
+
+
+async def _restored_inactive(
+    hass: Any, tmp_path: Path, hass_storage: dict[str, Any]
+) -> tuple[DoorCodeAllocator, Any, str]:
+    """Raise the Back Door Repair, then restore it inactive as on restart."""
+    allocator, _entry, _back = await _switched_to_back(hass, tmp_path)
+    await _after(hass, BARRIER_REPAIR_GRACE_SECONDS + 1)
+    registry = async_get_issue_registry(hass)
+    issue_id = barrier_issue_id(E, "km-back")
+    assert registry.issues[(DOMAIN, issue_id)].active
+    hass_storage[ISSUE_STORAGE_KEY] = {
+        "version": registry._store.version,
+        "minor_version": registry._store.minor_version,
+        "key": ISSUE_STORAGE_KEY,
+        "data": registry._data_to_save(),
+    }
+    await registry._async_load()
+    assert not registry.issues[(DOMAIN, issue_id)].active
+    return allocator, registry, issue_id
+
+
+async def test_removal_dismisses_a_restored_inactive_repair(
+    hass: Any, tmp_path: Path, hass_storage: dict[str, Any]
+) -> None:
+    """A restored Repair has no data, so removal matches it by ID."""
+    _allocator, registry, issue_id = await _restored_inactive(
+        hass, tmp_path, hass_storage
+    )
+
+    dismiss_barrier_repairs(hass, E)
+
+    assert (DOMAIN, issue_id) not in registry.issues
+
+
+async def test_restored_inactive_repair_waits_out_grace(
+    hass: Any, tmp_path: Path, hass_storage: dict[str, Any]
+) -> None:
+    """A Repair restored inactive after a restart is not shown at once."""
+    allocator, registry, issue_id = await _restored_inactive(
+        hass, tmp_path, hass_storage
+    )
+
+    sync_barrier_repairs(allocator)
+
+    assert not registry.issues[(DOMAIN, issue_id)].active
+    assert set(_grace_timers(hass)) == {issue_id}
+    await _after(hass, BARRIER_REPAIR_GRACE_SECONDS + 1)
+    assert registry.issues[(DOMAIN, issue_id)].active
