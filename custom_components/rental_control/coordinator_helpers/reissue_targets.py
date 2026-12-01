@@ -17,6 +17,7 @@ from ..const import CHECKIN_STATE_CHECKED_IN
 from ..const import COORDINATOR
 from ..const import DOMAIN
 from ..keymaster_runtime import coordinator_lock_key
+from ..keymaster_runtime import keymaster_lock_name_ambiguous
 from ..reconciliation import make_reservation_fingerprint
 from . import keymaster_observation
 from .reissue import ReissueTarget
@@ -91,7 +92,9 @@ def resolve_slot_target(
             matches.append((entry_id, coordinator))
     if not lock_matches:
         return None, "unknown_lock"
-    if len({coordinator_lock_key(c) for _, c in lock_matches}) > 1:
+    if len(
+        {coordinator_lock_key(c) for _, c in lock_matches}
+    ) > 1 or keymaster_lock_name_ambiguous(hass, lockname):
         # One name on two different Keymaster locks cannot pick a lock.
         return None, "ambiguous_lock"
     if not matches:

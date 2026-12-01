@@ -13,6 +13,7 @@ from homeassistant.helpers import entity_registry as er
 from ..const import COORDINATOR
 from ..const import DOMAIN
 from ..keymaster_runtime import coordinator_lock_key
+from ..keymaster_runtime import keymaster_lock_name_ambiguous
 from . import slot_exclusions
 from .reissue_targets import entry_id_for_entity_attributes
 
@@ -90,7 +91,9 @@ def _resolve_lock(
     ]
     if not lock_matches:
         return None, REFUSAL_UNKNOWN_LOCK
-    if len({coordinator_lock_key(c) for _, c in lock_matches}) > 1:
+    if len(
+        {coordinator_lock_key(c) for _, c in lock_matches}
+    ) > 1 or keymaster_lock_name_ambiguous(hass, lockname):
         # One name on two different Keymaster locks cannot pick a lock.
         return None, REFUSAL_AMBIGUOUS_LOCK
     matches = [candidate for candidate in lock_matches if _manages(candidate[1], slot)]

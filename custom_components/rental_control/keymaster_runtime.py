@@ -130,6 +130,28 @@ def _keymaster_entry(hass: Any, keymaster_entry_id: str | None) -> Any | None:
     return entry
 
 
+def keymaster_lock_name_ambiguous(hass: Any, lockname: str) -> bool:
+    """Return whether a lock name belongs to more than one Keymaster entry.
+
+    Every configured Keymaster entry counts, loaded or not, so unloading
+    one consumer cannot turn an ambiguous name into a single match.
+    """
+    wanted = configured_lock_slug(lockname)
+    entries = getattr(hass, "config_entries", None)
+    lister = getattr(entries, "async_entries", None)
+    if wanted is None or not callable(lister):
+        return False
+    owners = 0
+    for entry in lister(LOCK_MANAGER):
+        data = getattr(entry, "data", None)
+        if (
+            isinstance(data, Mapping)
+            and configured_lock_slug(data.get("lockname")) == wanted
+        ):
+            owners += 1
+    return owners > 1
+
+
 def explicitly_lockless(config: Mapping[str, Any]) -> bool:
     """Return whether the committed tuple explicitly selects no Keymaster lock."""
     association = AssociationTuple.from_config(config)
