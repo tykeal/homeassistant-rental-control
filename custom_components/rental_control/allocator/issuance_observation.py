@@ -58,6 +58,7 @@ def record_adoption(
                 lockname, observation.managed_slots
             )
         allocator._pending_adoption.discard(entry_id)
+        allocator._readoption_barriers.discard(entry_id)
         if not allocator._pending_adoption:
             allocator._gate_deadline = 0.0
             allocator._gate_warning_sent = False

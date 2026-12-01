@@ -77,6 +77,9 @@ class DoorCodeAllocator(AllocatorLifecycleMixin):
             str, tuple[ObservedLock, frozenset[str], frozenset[int]]
         ] = {}
         self._pending_adoption_slots: dict[str, frozenset[int]] = {}
+        # Entries whose lock records a heal released: their unload keeps them
+        # pending, as the lock's codes are recorded nowhere until it is read.
+        self._readoption_barriers: set[str] = set()
         self._gate_deadline = (
             monotonic() + _ADOPTION_GATE_WARNING_SECONDS
             if self._pending_adoption
@@ -127,7 +130,10 @@ class DoorCodeAllocator(AllocatorLifecycleMixin):
     async def async_unregister_entry(self, entry_id: str) -> None:
         """Remove an entry from the pending adoption gate."""
         async with self._lock:
-            if recovery.keeps_gate_closed(self, entry_id):
+            if (
+                recovery.keeps_gate_closed(self, entry_id)
+                or entry_id in self._readoption_barriers
+            ):
                 return
             self._pending_adoption.discard(entry_id)
             self._pending_adoption_slots.pop(entry_id, None)

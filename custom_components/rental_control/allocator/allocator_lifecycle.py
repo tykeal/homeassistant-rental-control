@@ -54,6 +54,7 @@ class AllocatorLifecycleMixin(ABC):
     _registry_missing: bool
     _pending_adoption: set[str]
     _pending_adoption_slots: dict[str, frozenset[int]]
+    _readoption_barriers: set[str]
     _adopted_locks: dict[str, ObservedLock]
     _read_pending_locks: dict[str, tuple[ObservedLock, frozenset[str], frozenset[int]]]
     _gate_deadline: float
@@ -197,6 +198,7 @@ class AllocatorLifecycleMixin(ABC):
         """Update removal state while the allocator lock is already held."""
         self._pending_adoption.discard(entry_id)
         self._pending_adoption_slots.pop(entry_id, None)
+        self._readoption_barriers.discard(entry_id)
         self._adopted_locks.pop(entry_id, None)
         if not self._pending_adoption:
             self._gate_deadline = 0.0

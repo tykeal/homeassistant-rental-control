@@ -21,6 +21,7 @@ from datetime import UTC
 from datetime import datetime
 from enum import StrEnum
 import secrets
+from time import monotonic
 from typing import Any
 
 from ..const import DOMAIN
@@ -37,6 +38,7 @@ from .models import AllocationOwner
 from .models import ProtectionAuthorizationState
 from .models import ProtectionLoadResult
 from .models import ProtectionLoadState
+from .recovery import ADOPTION_GATE_WARNING_SECONDS
 from .registry import AllocationRegistry
 from .registry_lock_link_rules import ASSOCIATION_RELEASED
 from .registry_lock_link_rules import rekeyed_identity
@@ -317,11 +319,25 @@ class _Transition:
 
         The entry reloads after the change and registers again, so it adopts
         the new lock from scratch instead of trusting the old lock's progress.
+        A heal releases records of the lock the entry stays on, whose codes
+        are still programmed, so the entry instead stays pending adoption,
+        through its reload, until a cycle reads that lock again.
         """
         allocator = self.allocator
         pending = getattr(allocator, "_pending_adoption", None)
+        barriers = getattr(allocator, "_readoption_barriers", None)
         if isinstance(pending, set):
-            pending.discard(self.rc_entry_id)
+            if self.kind is LockLinkKind.HEAL:
+                pending.add(self.rc_entry_id)
+                if isinstance(barriers, set):
+                    barriers.add(self.rc_entry_id)
+                if allocator._gate_deadline == 0.0:
+                    allocator._gate_deadline = (
+                        monotonic() + ADOPTION_GATE_WARNING_SECONDS
+                    )
+                    allocator._gate_warning_sent = False
+            else:
+                pending.discard(self.rc_entry_id)
         for name in (
             "_pending_adoption_slots",
             "_adopted_locks",

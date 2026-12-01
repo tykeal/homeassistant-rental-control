@@ -36,6 +36,7 @@ _PROJECTED_FIELDS = (
     "_adopted_locks",
     "_read_pending_locks",
     "_pending_adoption_slots",
+    "_readoption_barriers",
     "_gate_deadline",
     "_gate_warning_sent",
     "_reported_identity_mismatches",

@@ -25,6 +25,9 @@ from custom_components.rental_control.allocator.association_transactions import 
 from custom_components.rental_control.allocator.associations import AssociationChange
 from custom_components.rental_control.allocator.associations import AssociationMode
 from custom_components.rental_control.allocator.associations import AssociationTuple
+from custom_components.rental_control.allocator.issuance_observation import (
+    record_adoption,
+)
 from custom_components.rental_control.allocator.lock_link_transition import LockLinkKind
 from custom_components.rental_control.allocator.lock_link_transition import (
     LockLinkTarget,
@@ -41,6 +44,9 @@ from custom_components.rental_control.allocator.lock_link_transition import (
 from custom_components.rental_control.allocator.models import AllocationOrigin
 from custom_components.rental_control.allocator.models import AllocationOwner
 from custom_components.rental_control.allocator.models import AllocationRecord
+from custom_components.rental_control.allocator.models import AllocationRequest
+from custom_components.rental_control.allocator.models import CycleObservation
+from custom_components.rental_control.allocator.models import CycleRequest
 from custom_components.rental_control.allocator.models import ProtectionLoadState
 from custom_components.rental_control.allocator.protected_store import (
     ProtectedRegistryStore,
@@ -383,6 +389,56 @@ async def test_heal_and_add_lock_release_lock_bound_records(
     )
     assert added.committed and added.had_lock_tracking
     assert _identities(allocator) == {"kept": None}
+
+
+async def test_heal_keeps_the_current_lock_gated_until_it_is_read(
+    hass, tmp_path: Path
+) -> None:
+    """A healed lock's released codes cannot be issued before it is re-read."""
+    allocator, _store = await _seed(
+        hass,
+        tmp_path,
+        {E: _verified("km-k"), OTHER: _lockless()},
+        [("1234", _owner(E, "misplaced", "front_door", 3))],
+    )
+    target = LockLinkTarget(VERIFIED, "km-k", "Front Door")
+    healed = await async_commit_lock_link_transition(
+        allocator, E, _verified("km-k"), target, LockLinkKind.HEAL
+    )
+    assert healed.committed
+    assert "1234" not in allocator._registry.records
+
+    def request(identity: str) -> AllocationRequest:
+        """Ask for the still-programmed code on behalf of another entry."""
+        return AllocationRequest(
+            entry_id=OTHER, identity_key=identity, preferred_code="1234", code_length=4
+        )
+
+    withheld = await allocator.async_allocate(request("during-heal"))
+    assert withheld.code is None and withheld.reason == "adoption_pending"
+
+    # The heal schedules a reload: the unload must not lift the gate.
+    await allocator.async_unregister_entry(E)
+    withheld = await allocator.async_allocate(request("during-reload"))
+    assert withheld.code is None and withheld.reason == "adoption_pending"
+    await allocator.async_register_entry(E)
+
+    read = CycleRequest(
+        observation=CycleObservation(
+            entry_id=E,
+            lockname="km-k",
+            managed_slots=frozenset({3}),
+            observed_codes={"1234": 3},
+            unreadable_slots=frozenset(),
+        ),
+        adoptions=[],
+        rekeys=[],
+        allocations=[],
+        active_keys=set(),
+    )
+    record_adoption(allocator, read, unaccounted=frozenset())
+    assert E not in allocator._pending_adoption
+    assert E not in allocator._readoption_barriers
 
 
 async def test_unavailable_store_or_fenced_confirm_changes_nothing(
