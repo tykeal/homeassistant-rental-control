@@ -6,7 +6,9 @@ An adoption barrier withholds new codes from every entry, because all
 entries share one code space, until its lock is read. The entry holding it
 may be disabled or unloaded and so have no coordinator to report it, so the
 Repairs follow the allocator's barriers directly: one per barrier, named by
-its entry and lock, raised and cleared wherever the barriers change.
+its entry and lock, raised and cleared wherever the barriers change. The
+Repairs carry no config entry, because Home Assistant hides the Repairs of a
+disabled entry, so removing an entry closes its Repairs explicitly.
 """
 
 from __future__ import annotations
@@ -48,6 +50,25 @@ def sync_barrier_repairs(allocator: Any) -> None:
         _LOGGER.warning("Failed to update Rental Control door code Repairs")
 
 
+def dismiss_barrier_repairs(hass: Any, rc_entry_id: str) -> None:
+    """Close the Repairs of a removed entry."""
+    if not isinstance(getattr(hass, "data", None), dict):
+        return
+    try:
+        for (issue_domain, issue_id), issue in tuple(
+            async_get_issue_registry(hass).issues.items()
+        ):
+            if (
+                issue_domain == DOMAIN
+                and issue_id.startswith(ADOPTION_BARRIER_ISSUE_PREFIX)
+                and issue.data
+                and issue.data.get("entry_id") == rc_entry_id
+            ):
+                async_delete_issue(hass, DOMAIN, issue_id)
+    except Exception:
+        _LOGGER.warning("Failed to clear Rental Control door code Repairs")
+
+
 def _sync(hass: Any, barriers: dict[str, str]) -> None:
     """Reconcile the issue registry with ``barriers``."""
     get_entry = hass.config_entries.async_get_entry
@@ -68,7 +89,6 @@ def _sync(hass: Any, barriers: dict[str, str]) -> None:
             hass,
             DOMAIN,
             issue_id,
-            config_entry_id=rc_entry_id,
             data={"entry_id": rc_entry_id, "lock_key": lock_key},
             is_fixable=True,
             is_persistent=False,
@@ -85,5 +105,6 @@ def _sync(hass: Any, barriers: dict[str, str]) -> None:
 __all__ = [
     "ADOPTION_BARRIER_ISSUE_PREFIX",
     "barrier_issue_id",
+    "dismiss_barrier_repairs",
     "sync_barrier_repairs",
 ]

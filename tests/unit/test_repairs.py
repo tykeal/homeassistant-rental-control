@@ -22,6 +22,9 @@ from custom_components.rental_control.allocator.barrier_repairs import (
     ADOPTION_BARRIER_ISSUE_PREFIX,
 )
 from custom_components.rental_control.allocator.barrier_repairs import barrier_issue_id
+from custom_components.rental_control.allocator.barrier_repairs import (
+    dismiss_barrier_repairs,
+)
 from custom_components.rental_control.allocator.lock_link_transition import LockLinkKind
 from custom_components.rental_control.allocator.lock_link_transition import (
     LockLinkTarget,
@@ -314,4 +317,33 @@ async def test_removing_the_entry_clears_its_barrier_repair(
     await restarted.async_mark_entry_removed(E)
 
     assert restarted._readoption_barriers == {}
+    assert _barrier_issues(hass) == {}
+
+
+async def test_barrier_repair_of_a_disabled_entry_is_listed(
+    hass: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hass_ws_client: Any
+) -> None:
+    """Home Assistant hides a disabled entry's Repairs, so none is bound to it."""
+    await _barrier_repair(hass, tmp_path, monkeypatch)
+    issue = _barrier_issues(hass)[barrier_issue_id(E, "km-back")]
+    assert issue.data == {"entry_id": E, "lock_key": "km-back"}
+    assert not async_get_issue_registry(hass).async_is_hidden(issue)
+
+    assert await async_setup_component(hass, "repairs", {})
+    client = await hass_ws_client(hass)
+    await client.send_json({"id": 1, "type": "repairs/list_issues"})
+    listed = (await client.receive_json())["result"]["issues"]
+
+    assert barrier_issue_id(E, "km-back") in {issue["issue_id"] for issue in listed}
+
+
+async def test_removing_an_entry_dismisses_its_barrier_repair(
+    hass: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without a bound config entry, removal closes the Repair itself."""
+    await _barrier_repair(hass, tmp_path, monkeypatch)
+    assert _barrier_issues(hass)
+
+    dismiss_barrier_repairs(hass, E)
+
     assert _barrier_issues(hass) == {}

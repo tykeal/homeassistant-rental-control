@@ -31,6 +31,7 @@ from .allocator import code_origin
 from .allocator import get_allocator
 from .allocator import recovery
 from .allocator.associations import AssociationTuple
+from .allocator.barrier_repairs import dismiss_barrier_repairs
 from .const import CONF_CREATION_DATETIME
 from .const import CONF_GENERATE
 from .const import COORDINATOR
@@ -276,6 +277,7 @@ async def async_remove_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> 
     allocation_failure.forget_entry(hass, config_entry.entry_id)
     generator_divergence.forget_entry(config_entry.entry_id)
     code_origin.forget_entry(config_entry.entry_id)
+    dismiss_barrier_repairs(hass, config_entry.entry_id)
     allocator = get_allocator(hass)
     if allocator is None:
         return
