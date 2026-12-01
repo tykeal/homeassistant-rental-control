@@ -31,9 +31,6 @@ from custom_components.rental_control.config_flow_helpers.validation import (
     apply_successful_conversions,
 )
 from custom_components.rental_control.config_flow_helpers.validation import (
-    normalize_lock_entry,
-)
-from custom_components.rental_control.config_flow_helpers.validation import (
     validate_code_length_change,
 )
 from custom_components.rental_control.config_flow_helpers.validation import (
@@ -144,14 +141,6 @@ def _add_lock_manager(hass: "HomeAssistant") -> None:
         data={"lockname": "lock.front_door"},
         entry_id="lock-entry",
     ).add_to_hass(hass)
-
-
-def test_lock_normalization_values() -> None:
-    """Test lock-entry normalization keeps current edge cases."""
-    assert normalize_lock_entry(None) == "(none)"
-    assert normalize_lock_entry("") == "(none)"
-    assert normalize_lock_entry("  ") == "(none)"
-    assert normalize_lock_entry("Front Door") == "Front Door"
 
 
 async def test_url_validation_error_parity(hass: "HomeAssistant") -> None:

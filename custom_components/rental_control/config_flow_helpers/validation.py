@@ -34,7 +34,6 @@ from ..const import CONF_TRIM_NAMES
 from ..const import DEFAULT_CODE_LENGTH
 from ..const import DEFAULT_GENERATE
 from ..const import DEFAULT_MAX_NAME_LENGTH
-from ..const import LOCK_ENTRY_NONE
 from ..const import MIN_NAME_LENGTH
 from ..const import REQUEST_TIMEOUT
 from .models import FlowValidationResult
@@ -46,22 +45,12 @@ from .schemas import generator_convert
 _LOGGER = logging.getLogger("custom_components.rental_control.config_flow")
 
 
-def normalize_lock_entry(value: Any) -> str:
-    """Normalize cleared lock entry values to '(none)'."""
-    if value is None or (isinstance(value, str) and not value.strip()):
-        return LOCK_ENTRY_NONE
-    return str(value)
-
-
 async def validate_submitted_data(
     flow: Any, user_input: dict[str, Any]
 ) -> FlowValidationResult:
     """Validate submitted user input while preserving mutation timing."""
     errors: dict[str, str] = {}
     description_placeholders: dict[str, str] = {}
-
-    if CONF_LOCK_ENTRY in user_input:
-        user_input[CONF_LOCK_ENTRY] = normalize_lock_entry(user_input[CONF_LOCK_ENTRY])
 
     if hasattr(flow, "_get_unique_id"):
         errors.update(await flow._get_unique_id(user_input))

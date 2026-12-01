@@ -21,9 +21,6 @@ from .config_flow_helpers.association import apply_lock_choice
 from .config_flow_helpers.models import ConfigFormContext
 from .config_flow_helpers.models import FlowTransitionRequest
 from .config_flow_helpers.steps import start_config_flow as _helper_start_config_flow
-from .config_flow_helpers.validation import (
-    normalize_lock_entry as _helper_normalize_lock_entry,
-)
 from .const import ASSOCIATION_CHOICE_LOCKLESS
 from .const import CONF_ASSOCIATION_ENTRY_CHOICE
 from .const import CONF_ASSOCIATION_GENERATION
@@ -69,10 +66,8 @@ from .util import gen_uuid
 # aislop-ignore-file ai-slop/hallucinated-import -- Provided by Home Assistant runtime.
 
 sorted_tz = _schemas.SORTED_TZ
-_available_lock_managers = _schemas.available_lock_managers
 _code_generators = _schemas.code_generators
 _generator_convert = _schemas.generator_convert
-_lock_entry_convert = _schemas.lock_entry_convert
 
 
 class RentalControlFlowHandler(  # type: ignore[call-arg]
@@ -161,11 +156,6 @@ class RentalControlOptionsFlow(config_entries.OptionsFlow):
             self.config_entry.entry_id,
             validated_input_handler=_handle_association_selection,
         )
-
-
-def _normalize_lock_entry(value: Any) -> str:
-    """Normalize cleared lock entry values to '(none)'."""
-    return _helper_normalize_lock_entry(value)
 
 
 def _get_schema(

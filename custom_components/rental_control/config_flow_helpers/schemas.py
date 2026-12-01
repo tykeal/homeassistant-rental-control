@@ -67,7 +67,6 @@ from ..const import DEFAULT_REFRESH_FREQUENCY
 from ..const import DEFAULT_SHOULD_UPDATE_CODE
 from ..const import DEFAULT_START_SLOT
 from ..const import DEFAULT_TRIM_NAMES
-from ..const import LOCK_ENTRY_NONE
 from ..const import LOCK_MANAGER
 from ..const import MIN_NAME_LENGTH
 from ..helpers import configured_lock_entry
@@ -79,18 +78,6 @@ from .models import SchemaBuildContext
 
 _LOGGER = logging.getLogger("custom_components.rental_control.config_flow")
 SORTED_TZ = sorted(available_timezones())
-
-
-def available_lock_managers(hass: HomeAssistant) -> list[str]:
-    """Find lock manager configurations to use."""
-    data = [LOCK_ENTRY_NONE]
-    if LOCK_MANAGER not in hass.data:
-        return data
-
-    for entry in hass.config_entries.async_entries(LOCK_MANAGER):
-        data.append(entry.title)
-
-    return data
 
 
 def code_generators() -> list[str]:
@@ -112,20 +99,6 @@ def generator_convert(ident: str, to_type: bool = True) -> str:
     return next(item for item in CODE_GENERATORS if item["type"] == ident)[
         "description"
     ]
-
-
-def lock_entry_convert(hass: HomeAssistant, entry: str, to_entity: bool = True) -> str:
-    """Convert between name and entity for lock entries."""
-    if to_entity:
-        for lock_entry in hass.config_entries.async_entries(LOCK_MANAGER):
-            if entry == lock_entry.title:
-                return str(lock_entry.data["lockname"])
-    else:
-        for lock_entry in hass.config_entries.async_entries(LOCK_MANAGER):
-            if entry == lock_entry.data["lockname"]:
-                return str(lock_entry.title)
-
-    return entry
 
 
 def build_config_schema(

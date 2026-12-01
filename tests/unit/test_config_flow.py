@@ -19,7 +19,6 @@ import probatio
 import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
-from custom_components.rental_control.config_flow import _normalize_lock_entry
 from custom_components.rental_control.const import CONF_ASSOCIATION_ENTRY_CHOICE
 from custom_components.rental_control.const import CONF_ASSOCIATION_GENERATION
 from custom_components.rental_control.const import CONF_ASSOCIATION_MODE
@@ -1317,27 +1316,6 @@ async def test_keymaster_event_diagnostics_options_only(hass: HomeAssistant) -> 
     assert updated_entry.data[CONF_ENABLE_KEYMASTER_EVENT_DIAGNOSTICS] is True
 
 
-@pytest.mark.parametrize(
-    ("input_val", "expected"),
-    [
-        (None, "(none)"),
-        ("", "(none)"),
-        ("  ", "(none)"),
-        ("(none)", "(none)"),
-        ("Front Door", "Front Door"),
-    ],
-)
-def test_normalize_lock_entry(input_val: str | None, expected: str) -> None:
-    """Test _normalize_lock_entry maps empty values to (none).
-
-    Verifies that:
-    - None, empty string, and whitespace map to '(none)'
-    - Valid lock names pass through unchanged
-    - The explicit '(none)' sentinel passes through
-    """
-    assert _normalize_lock_entry(input_val) == expected
-
-
 async def test_config_flow_lock_entry_none_normalized(
     hass: HomeAssistant,
 ) -> None:
@@ -1418,28 +1396,6 @@ async def test_config_flow_lock_entry_none_normalized(
     assert result["type"] == FlowResultType.CREATE_ENTRY
     updated_entry = _get_entry(hass, entry.entry_id)
     assert updated_entry.data.get(CONF_LOCK_ENTRY) is None
-
-
-async def test_config_flow_lock_entry_empty_string_normalized(
-    hass: HomeAssistant,
-) -> None:
-    """Test _normalize_lock_entry converts empty string to sentinel.
-
-    Verify the normalizer utility itself handles empty strings,
-    even though the SelectSelector dropdown sends '(none)' directly.
-    """
-    from custom_components.rental_control.config_flow import _normalize_lock_entry
-
-    assert _normalize_lock_entry("") == "(none)"
-    assert _normalize_lock_entry("  ") == "(none)"
-    assert _normalize_lock_entry(None) == "(none)"
-    assert _normalize_lock_entry("Lock1") == "Lock1"
-    assert _normalize_lock_entry("(none)") == "(none)"
-
-
-# ---------------------------------------------------------------------------
-# Trim name config flow tests
-# ---------------------------------------------------------------------------
 
 
 async def test_config_flow_trim_fields_in_schema(hass: HomeAssistant) -> None:
@@ -1727,7 +1683,6 @@ async def test_config_flow_decomposition_import_surface(hass: HomeAssistant) -> 
     assert hasattr(config_flow.RentalControlOptionsFlow, "async_step_init")
     for name in (
         "gen_uuid",
-        "_normalize_lock_entry",
         "_get_schema",
         "_show_config_form",
         "_start_config_flow",
@@ -1768,7 +1723,6 @@ async def test_config_flow_decomposition_direct_helpers(hass: HomeAssistant) -> 
         ),
     )
 
-    assert config_flow._normalize_lock_entry(None) == "(none)"
     assert CONF_NAME in {str(key.schema) for key in schema.schema}
     assert result["step_id"] == "user"
     assert result["errors"] == {}
