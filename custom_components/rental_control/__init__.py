@@ -324,8 +324,10 @@ async def update_listener(hass: HomeAssistant, config_entry: ConfigEntry) -> Non
     # No need to update if the options match the data
     if not config_entry.options:
         coordinator = entry_data.get(COORDINATOR) if entry_data else None
-        if coordinator is not None and _lock_link_changed(
-            coordinator, config_entry.data
+        if (
+            coordinator is not None
+            and getattr(coordinator, "lock_link_options_pending", False) is not True
+            and _lock_link_changed(coordinator, config_entry.data)
         ):
             await _async_rebind_lock_link(hass, config_entry, coordinator)
         return
@@ -340,6 +342,7 @@ async def update_listener(hass: HomeAssistant, config_entry: ConfigEntry) -> Non
     new_data.pop(CONF_GENERATE, None)
 
     coordinator = entry_data[COORDINATOR]
+    coordinator.lock_link_options_pending = False
 
     # do not update the creation datetime if it already exists (which it should)
     new_data[CONF_CREATION_DATETIME] = coordinator.created

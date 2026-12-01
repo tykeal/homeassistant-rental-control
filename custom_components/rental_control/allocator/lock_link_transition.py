@@ -66,9 +66,12 @@ class LockLinkTarget:
     lock_name: str | None
 
     def to_tuple(self, old: AssociationTuple, transaction_id: str) -> AssociationTuple:
-        """Build the committed tuple that follows ``old``."""
+        """Build the committed tuple that follows ``old``.
+
+        A target with no lock name leaves no lock-name copy in the entry.
+        """
         return AssociationTuple(
-            True,
+            self.lock_name is not None,
             self.lock_name,
             self.keymaster_entry_id,
             old.association_generation + 1,

@@ -20,20 +20,18 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
-from ..allocator.association_commit import add_association_transaction_to_envelope
 from ..allocator.association_transactions import AssociationReplayState
 from ..allocator.association_transactions import AssociationTransaction
 from ..allocator.association_transactions import replay_association_chain
 from ..allocator.associations import AssociationChange
 from ..allocator.associations import AssociationTuple
 from ..allocator.lock_link_transition import is_lock_switch
-from ..allocator.models import ProtectionLoadResult
-from ..allocator.models import ProtectionLoadState
 from ..const import CONF_ASSOCIATION_GENERATION
 from ..const import CONF_ASSOCIATION_MODE
 from ..const import CONF_ASSOCIATION_TRANSACTION_ID
 from ..const import CONF_EXCLUDED_SLOTS
 from ..const import CONF_LOCK_ENTRY
+from ..const import CONF_PENDING_KEYMASTER_ENTRY_ID
 from ..const import CONF_VERIFIED_KEYMASTER_ENTRY_ID
 from ..helpers import shift_datetime_by_elapsed
 
@@ -56,34 +54,25 @@ ConfigEntryUpdater = Callable[..., None]
 def preserve_committed_association_tuple(
     config_data: Mapping[str, Any], option_data: Mapping[str, Any]
 ) -> dict[str, Any]:
-    """Keep tuple metadata out of options unless copied from entry data.
+    """Merge saved options while keeping the lock link from entry data.
 
-    The legacy lock selector remains an ordinary option until a protected
-    association tuple has been durably acknowledged. Once any tuple metadata
-    exists, or the stored selector is malformed, the tuple and its selector
-    are copied only from config-entry data.
+    The lock link, its lock-name copy and a pending first-load link are
+    written only by the flows and the lock-link reconcile, never as
+    ordinary options, so they are copied from config-entry data.
     """
     merged = dict(option_data)
-    tuple_keys = (
+    for key in (
         CONF_VERIFIED_KEYMASTER_ENTRY_ID,
         CONF_ASSOCIATION_GENERATION,
         CONF_ASSOCIATION_TRANSACTION_ID,
         CONF_ASSOCIATION_MODE,
-    )
-    for key in tuple_keys:
-        merged.pop(key, None)
-
-    if AssociationTuple.from_config(config_data) is None or any(
-        key in config_data for key in tuple_keys
+        CONF_LOCK_ENTRY,
+        CONF_PENDING_KEYMASTER_ENTRY_ID,
     ):
-        for key in (*tuple_keys, CONF_LOCK_ENTRY):
-            if key in config_data:
-                merged[key] = config_data[key]
-            else:
-                merged.pop(key, None)
-    else:
-        if CONF_LOCK_ENTRY not in merged and CONF_LOCK_ENTRY in config_data:
-            merged[CONF_LOCK_ENTRY] = config_data[CONF_LOCK_ENTRY]
+        if key in config_data:
+            merged[key] = config_data[key]
+        else:
+            merged.pop(key, None)
     return merged
 
 
@@ -92,10 +81,12 @@ def lock_link_projection(
 ) -> dict[str, Any]:
     """Return entry data carrying a committed tuple.
 
-    A switch leaves the old lock behind, so its slot exclusions go in the
-    same update.
+    Any committed lock choice settles a pending first-load link. A switch
+    leaves the old lock behind, so its slot exclusions go in the same
+    update.
     """
     merged = new.merge_into_config(current)
+    merged.pop(CONF_PENDING_KEYMASTER_ENTRY_ID, None)
     if switch:
         merged.pop(CONF_EXCLUDED_SLOTS, None)
     return merged
@@ -136,68 +127,6 @@ def _replay_is_switch(
         for change in changes
         if change.new.association_generation > applied
     )
-
-
-async def async_commit_association_transaction(
-    hass: HomeAssistant,
-    protected_store: Any,
-    base_envelope: dict[str, Any],
-    transaction: AssociationTransaction,
-    *,
-    entry_updater: ConfigEntryUpdater | None = None,
-) -> AssociationApplyState:
-    """Acknowledge shared state before changing any RC config entry.
-
-    The protected transaction and HA config-entry update have separate
-    durability boundaries. The recorded tuple chain is retained even after
-    the config update is scheduled because HA exposes no durable-save
-    acknowledgement or writer barrier.
-    """
-    entries: list[tuple[ConfigEntry, AssociationTuple, AssociationTuple]] = []
-    for change in transaction.changes:
-        entry = hass.config_entries.async_get_entry(change.rc_entry_id)
-        if entry is None:
-            return AssociationApplyState.CONFIG_MISSING
-        current = AssociationTuple.from_config(entry.data)
-        if current != change.old:
-            return AssociationApplyState.CONFIG_CHANGED
-        entries.append((entry, change.old, change.new))
-
-    target_envelope = add_association_transaction_to_envelope(
-        base_envelope, transaction
-    )
-    if target_envelope is None:
-        return AssociationApplyState.INVALID_TARGET
-
-    result: ProtectionLoadResult = await protected_store.async_commit(target_envelope)
-    if (
-        result.state is not ProtectionLoadState.VALID_V2
-        or result.transaction_id != transaction.transaction_id
-        or result.generation != transaction.generation
-    ):
-        return AssociationApplyState.STORAGE_NOT_ACKNOWLEDGED
-
-    for entry, old, _new in entries:
-        current_entry = hass.config_entries.async_get_entry(entry.entry_id)
-        if (
-            current_entry is None
-            or AssociationTuple.from_config(current_entry.data) != old
-        ):
-            return AssociationApplyState.CONFIG_CHANGED
-
-    updater = entry_updater or hass.config_entries.async_update_entry
-    try:
-        for entry, _old, new in entries:
-            current_entry = hass.config_entries.async_get_entry(entry.entry_id)
-            if current_entry is None:
-                return AssociationApplyState.CONFIG_REPLAY_REQUIRED
-            updater(
-                current_entry,
-                data=new.merge_into_config(current_entry.data),
-            )
-    except Exception:
-        return AssociationApplyState.CONFIG_REPLAY_REQUIRED
-    return AssociationApplyState.CONFIG_WRITE_SCHEDULED
 
 
 def replay_pending_association_transactions(

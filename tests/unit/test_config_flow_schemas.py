@@ -35,12 +35,13 @@ from custom_components.rental_control.config_flow_helpers.models import (
 from custom_components.rental_control.config_flow_helpers.models import (
     URLValidationResult,
 )
+from custom_components.rental_control.const import ASSOCIATION_CHOICE_DECIDE_LATER
 from custom_components.rental_control.const import ASSOCIATION_CHOICE_LOCKLESS
-from custom_components.rental_control.const import ASSOCIATION_CHOICE_NO_CHANGE
 from custom_components.rental_control.const import CODE_GENERATORS
-from custom_components.rental_control.const import CONF_ASSOCIATION_ATTEST_SAME_LOCK
 from custom_components.rental_control.const import CONF_ASSOCIATION_ENTRY_CHOICE
+from custom_components.rental_control.const import CONF_ASSOCIATION_GENERATION
 from custom_components.rental_control.const import CONF_ASSOCIATION_MODE
+from custom_components.rental_control.const import CONF_ASSOCIATION_TRANSACTION_ID
 from custom_components.rental_control.const import CONF_CHECKIN
 from custom_components.rental_control.const import CONF_CHECKOUT
 from custom_components.rental_control.const import CONF_CODE_BUFFER_AFTER
@@ -57,6 +58,7 @@ from custom_components.rental_control.const import CONF_IGNORE_NON_RESERVED
 from custom_components.rental_control.const import CONF_LOCK_ENTRY
 from custom_components.rental_control.const import CONF_MAX_EVENTS
 from custom_components.rental_control.const import CONF_MAX_NAME_LENGTH
+from custom_components.rental_control.const import CONF_PENDING_KEYMASTER_ENTRY_ID
 from custom_components.rental_control.const import CONF_REFRESH_FREQUENCY
 from custom_components.rental_control.const import CONF_SHOULD_UPDATE_CODE
 from custom_components.rental_control.const import CONF_START_SLOT
@@ -68,7 +70,6 @@ from custom_components.rental_control.const import DEFAULT_CODE_LENGTH
 from custom_components.rental_control.const import DEFAULT_REFRESH_FREQUENCY
 from custom_components.rental_control.const import DOMAIN
 from custom_components.rental_control.const import LOCK_MANAGER
-from custom_components.rental_control.const import PROTECTED_REGISTRY_STORE
 
 if False:
     from homeassistant.core import HomeAssistant
@@ -160,7 +161,7 @@ def test_initial_schema_preserves_fields_defaults(hass: "HomeAssistant") -> None
         CONF_CHECKIN,
         CONF_CHECKOUT,
         CONF_DAYS,
-        CONF_LOCK_ENTRY,
+        CONF_ASSOCIATION_ENTRY_CHOICE,
         CONF_START_SLOT,
         CONF_MAX_EVENTS,
         CONF_CODE_LENGTH,
@@ -173,6 +174,7 @@ def test_initial_schema_preserves_fields_defaults(hass: "HomeAssistant") -> None
         CONF_MAX_NAME_LENGTH,
     }:
         assert name in names
+    assert CONF_LOCK_ENTRY not in names
 
     assert (
         _schema_key(schema, CONF_REFRESH_FREQUENCY).default()
@@ -203,11 +205,17 @@ def test_options_schema_preserves_extra_fields_and_precedence(
     assert _schema_key(schema, CONF_CODE_BUFFER_BEFORE).default() == 5
 
 
-def test_association_options_list_entry_ids_and_disabled_candidates(
+def _choice(schema: probatio.Schema) -> tuple[Any, dict[str, str]]:
+    """Return the lock field's marker and its option labels by value."""
+    key = _schema_key(schema, CONF_ASSOCIATION_ENTRY_CHOICE)
+    options = schema.schema[key].config["options"]
+    return key, {option["value"]: option["label"] for option in options}
+
+
+def test_lock_choices_label_keymaster_entries_by_title(
     hass: "HomeAssistant",
 ) -> None:
-    """Same-title entries stay distinct and disabled entries remain visible."""
-    hass.data[DOMAIN] = {PROTECTED_REGISTRY_STORE: object()}
+    """Same-title entries stay distinct and disabled entries say so."""
     for entry_id, disabled_by in (
         ("km-one", None),
         ("km-two", ConfigEntryDisabler.USER),
@@ -220,51 +228,43 @@ def test_association_options_list_entry_ids_and_disabled_candidates(
             disabled_by=disabled_by,
         ).add_to_hass(hass)
 
-    schema = _get_schema(
-        hass,
-        {},
-        dict(RentalControlFlowHandler.DEFAULTS),
-        "rc-entry",
+    schema = _get_schema(hass, {}, dict(RentalControlFlowHandler.DEFAULTS), "rc-entry")
+    key, labels = _choice(schema)
+
+    assert schema.schema[key].config["translation_key"] == (
+        CONF_ASSOCIATION_ENTRY_CHOICE
     )
-    choice_key = _schema_key(schema, CONF_ASSOCIATION_ENTRY_CHOICE)
-    selector = schema.schema[choice_key]
-    options = selector.config["options"]
-
-    assert selector.config["translation_key"] == CONF_ASSOCIATION_ENTRY_CHOICE
-    assert _select_options(selector)[:2] == [
-        ASSOCIATION_CHOICE_NO_CHANGE,
-        ASSOCIATION_CHOICE_LOCKLESS,
-    ]
-    assert {option["value"]: option["label"] for option in options[2:]} == {
-        "km-one": "Same Name (km-one)",
-        "km-two": "Same Name (km-two)",
-    }
-    assert _schema_key(schema, CONF_ASSOCIATION_ATTEST_SAME_LOCK).default() is False
+    assert list(labels) == [ASSOCIATION_CHOICE_LOCKLESS, "km-one", "km-two"]
+    assert labels["km-one"] == "Same Name (km-one)"
+    assert labels["km-two"] == "Same Name (km-two) (disabled)"
+    assert key.default() == ASSOCIATION_CHOICE_LOCKLESS
 
 
-def test_legacy_unresolved_options_default_to_no_change(hass: "HomeAssistant") -> None:
-    """A nullable legacy association remains an accepted selector default."""
-    hass.data[DOMAIN] = {PROTECTED_REGISTRY_STORE: object()}
-    defaults = {
-        **RentalControlFlowHandler.DEFAULTS,
-        CONF_ASSOCIATION_MODE: "legacy_unresolved",
-        CONF_VERIFIED_KEYMASTER_ENTRY_ID: None,
-    }
+def test_create_form_requires_a_lock_choice_only_when_keymaster_exists(
+    hass: "HomeAssistant",
+) -> None:
+    """The create form preselects calendar-only only when there is no lock."""
+    schema = _get_schema(hass, {}, RentalControlFlowHandler.DEFAULTS)
+    key, labels = _choice(schema)
+    assert key.default() == ASSOCIATION_CHOICE_LOCKLESS
+    assert list(labels) == [ASSOCIATION_CHOICE_LOCKLESS]
 
-    schema = _get_schema(hass, {}, defaults, "rc-entry")
+    _add_lock_manager(hass)
+    schema = _get_schema(hass, {}, RentalControlFlowHandler.DEFAULTS)
+    key, labels = _choice(schema)
+    assert isinstance(key, probatio.Required)
+    assert key.default is probatio.UNDEFINED
+    assert list(labels) == [ASSOCIATION_CHOICE_LOCKLESS, "lock-entry"]
 
-    assert (
-        _schema_key(schema, CONF_ASSOCIATION_ENTRY_CHOICE).default()
-        == ASSOCIATION_CHOICE_NO_CHANGE
-    )
 
-
-def _legacy_rc_entry(hass: "HomeAssistant") -> MockConfigEntry:
-    """Add an unresolved RC entry whose stored selector is a lockname."""
+def _legacy_rc_entry(
+    hass: "HomeAssistant", lock: str = "front_door"
+) -> MockConfigEntry:
+    """Add an unlinked upgraded RC entry whose stored lock is a name."""
     entry = MockConfigEntry(
         domain=DOMAIN,
         title="Rental",
-        data={CONF_LOCK_ENTRY: "front_door"},
+        data={CONF_LOCK_ENTRY: lock},
         entry_id="rc-entry",
     )
     entry.add_to_hass(hass)
@@ -275,35 +275,45 @@ def _legacy_rc_entry(hass: "HomeAssistant") -> MockConfigEntry:
     ("keymaster_entries", "expected"),
     [
         ([("km-front", "Front Door", "front_door", None)], "km-front"),
+        ([("km-front", "Front Door", "Front Door", None)], "km-front"),
         (
             [
                 ("km-front", "Front Door", "front_door", None),
-                ("km-copy", "Front Door Copy", "front_door", None),
+                ("km-copy", "Front Door Copy", "Front Door", None),
             ],
-            ASSOCIATION_CHOICE_NO_CHANGE,
+            ASSOCIATION_CHOICE_DECIDE_LATER,
         ),
         (
             [("km-front", "Front Door", "front_door", ConfigEntryDisabler.USER)],
-            ASSOCIATION_CHOICE_NO_CHANGE,
+            ASSOCIATION_CHOICE_DECIDE_LATER,
         ),
-        ([("km-back", "Back Door", "back_door", None)], ASSOCIATION_CHOICE_NO_CHANGE),
         (
             [
-                ("km-other", "Front Door", "other_door", None),
                 ("km-front", "Front Door", "front_door", None),
+                ("km-old", "Old Front", "front_door", ConfigEntryDisabler.USER),
             ],
-            ASSOCIATION_CHOICE_NO_CHANGE,
+            ASSOCIATION_CHOICE_DECIDE_LATER,
+        ),
+        (
+            [("km-back", "Back Door", "back_door", None)],
+            ASSOCIATION_CHOICE_DECIDE_LATER,
         ),
     ],
-    ids=["unique", "ambiguous", "disabled", "no-match", "duplicate-title"],
+    ids=[
+        "unique",
+        "slug-match",
+        "ambiguous",
+        "disabled",
+        "disabled-counts",
+        "no-match",
+    ],
 )
-def test_legacy_unresolved_options_preselect_only_unique_match(
+def test_upgraded_entry_preselects_only_a_unique_enabled_slug_match(
     hass: "HomeAssistant",
     keymaster_entries: list[tuple[str, str, str, ConfigEntryDisabler | None]],
     expected: str,
 ) -> None:
-    """Default to the one enabled Keymaster entry the legacy lockname names."""
-    hass.data[DOMAIN] = {PROTECTED_REGISTRY_STORE: object()}
+    """Default to the one enabled Keymaster entry the old lock name names."""
     for entry_id, title, lockname, disabled_by in keymaster_entries:
         MockConfigEntry(
             domain=LOCK_MANAGER,
@@ -315,44 +325,75 @@ def test_legacy_unresolved_options_preselect_only_unique_match(
     rc_entry = _legacy_rc_entry(hass)
 
     schema = _get_schema(hass, {}, dict(rc_entry.data), rc_entry.entry_id)
-    choice_key = _schema_key(schema, CONF_ASSOCIATION_ENTRY_CHOICE)
+    key, labels = _choice(schema)
 
-    assert choice_key.default() == expected
-    labels = {
-        option["value"]: option["label"]
-        for option in schema.schema[choice_key].config["options"]
-    }
-    for entry_id, title, _lockname, _disabled_by in keymaster_entries:
-        assert labels[entry_id].startswith(title)
+    assert key.default() == expected
+    assert list(labels)[:2] == [
+        ASSOCIATION_CHOICE_LOCKLESS,
+        ASSOCIATION_CHOICE_DECIDE_LATER,
+    ]
 
 
-def test_association_options_are_hidden_without_protected_backend(
+def test_linked_entry_defaults_to_its_lock_even_when_removed(
     hass: "HomeAssistant",
 ) -> None:
-    """Keep the legacy selector usable until the protected seam is registered."""
-    schema = _get_schema(
-        hass,
-        {},
-        dict(RentalControlFlowHandler.DEFAULTS),
-        "rc-entry",
-    )
-    names = _schema_names(schema)
+    """A removed current lock stays listed and selected so a save keeps it."""
+    _add_lock_manager(hass)
+    defaults = {
+        **RentalControlFlowHandler.DEFAULTS,
+        CONF_LOCK_ENTRY: "Gone Door",
+        CONF_ASSOCIATION_MODE: "verified",
+        CONF_VERIFIED_KEYMASTER_ENTRY_ID: "km-gone",
+        CONF_ASSOCIATION_GENERATION: 2,
+        CONF_ASSOCIATION_TRANSACTION_ID: "a" * 32,
+    }
+
+    key, labels = _choice(_get_schema(hass, {}, defaults, "rc-entry"))
+
+    assert key.default() == "km-gone"
+    assert ASSOCIATION_CHOICE_DECIDE_LATER not in labels
+    assert labels["km-gone"] == "Gone Door (removed)"
+    assert labels["lock-entry"] == "Front Door"
+
+
+def test_pending_link_and_lockless_entries_default_to_their_choice(
+    hass: "HomeAssistant",
+) -> None:
+    """A not-yet-linked new entry shows its chosen lock; lockless shows none."""
+    _add_lock_manager(hass)
+    pending = {
+        **RentalControlFlowHandler.DEFAULTS,
+        CONF_LOCK_ENTRY: "lock.front_door",
+        CONF_PENDING_KEYMASTER_ENTRY_ID: "lock-entry",
+    }
+    lockless = {
+        **RentalControlFlowHandler.DEFAULTS,
+        CONF_ASSOCIATION_MODE: "explicit_lockless",
+        CONF_VERIFIED_KEYMASTER_ENTRY_ID: None,
+        CONF_ASSOCIATION_GENERATION: 1,
+        CONF_ASSOCIATION_TRANSACTION_ID: "b" * 32,
+    }
+
+    pending_key, pending_labels = _choice(_get_schema(hass, {}, pending, "rc"))
+    lockless_key, _labels = _choice(_get_schema(hass, {}, lockless, "rc"))
+
+    assert pending_key.default() == "lock-entry"
+    assert ASSOCIATION_CHOICE_DECIDE_LATER not in pending_labels
+    assert lockless_key.default() == ASSOCIATION_CHOICE_LOCKLESS
+
+
+def test_damaged_lock_link_hides_the_lock_field(hass: "HomeAssistant") -> None:
+    """An entry whose saved link is damaged can still save other options."""
+    defaults = {
+        **RentalControlFlowHandler.DEFAULTS,
+        CONF_ASSOCIATION_MODE: "verified",
+        CONF_VERIFIED_KEYMASTER_ENTRY_ID: "km-a",
+    }
+
+    names = _schema_names(_get_schema(hass, {}, defaults, "rc-entry"))
 
     assert CONF_ASSOCIATION_ENTRY_CHOICE not in names
-    assert CONF_ASSOCIATION_ATTEST_SAME_LOCK not in names
-
-
-def test_lock_selector_and_default_conversion(hass: "HomeAssistant") -> None:
-    """Test lock selector order and stored lock entity display conversion."""
-    _add_lock_manager(hass)
-    defaults = dict(RentalControlFlowHandler.DEFAULTS)
-    defaults[CONF_LOCK_ENTRY] = "lock.front_door"
-
-    schema = _get_schema(hass, {}, defaults, "entry-id")
-    selector = schema.schema[_schema_key(schema, CONF_LOCK_ENTRY)]
-
-    assert _select_options(selector)[:2] == ["(none)", "Front Door"]
-    assert _schema_key(schema, CONF_LOCK_ENTRY).default() == "Front Door"
+    assert CONF_LOCK_ENTRY not in names
 
 
 def test_code_generator_descriptions_are_schema_choices(hass: "HomeAssistant") -> None:

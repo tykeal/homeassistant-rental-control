@@ -24,6 +24,7 @@ from homeassistant.util import slugify
 from ..allocator.associations import AssociationMode
 from ..allocator.associations import AssociationTuple
 from ..allocator.entry_info import entry_name
+from ..const import CONF_PENDING_KEYMASTER_ENTRY_ID
 from ..const import COORDINATOR
 from ..const import DOMAIN
 from ..const import LOCK_ENTRY_NONE
@@ -339,6 +340,8 @@ class KeymasterVersionIssueTracker:
                 and association.mode is AssociationMode.LEGACY_UNRESOLVED
                 and association.legacy_lock_selection_present
                 and association.legacy_lock_selection_raw not in (None, LOCK_ENTRY_NONE)
+                # A new entry links itself on load; it is not an upgrade.
+                and CONF_PENDING_KEYMASTER_ENTRY_ID not in rc_entry.data
                 and protected_registry_active(self._hass)
             ):
                 association_repair_entry_ids.add(rc_entry_id)

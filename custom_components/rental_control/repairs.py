@@ -11,7 +11,6 @@ from homeassistant.components.repairs import RepairsFlow
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
-import homeassistant.helpers.config_validation as cv
 from homeassistant.helpers.selector import SelectSelector
 from homeassistant.helpers.selector import SelectSelectorConfig
 from homeassistant.helpers.selector import SelectSelectorMode
@@ -20,12 +19,11 @@ import probatio
 from .allocator.associations import AssociationMode
 from .allocator.associations import AssociationTuple
 from .allocator.entry_info import entry_name
-from .config_flow_helpers.association import apply_association_selection
+from .config_flow_helpers.association import apply_lock_choice
 from .config_flow_helpers.association_choices import association_choice_options
 from .config_flow_helpers.association_choices import legacy_keymaster_entry_id
 from .config_flow_helpers.availability import protected_association_backend_registered
 from .const import ASSOCIATION_CHOICE_LOCKLESS
-from .const import CONF_ASSOCIATION_ATTEST_SAME_LOCK
 from .const import CONF_ASSOCIATION_ENTRY_CHOICE
 from .const import CONF_ASSOCIATION_GENERATION
 from .const import CONF_ASSOCIATION_MODE
@@ -37,9 +35,7 @@ from .coordinator_helpers.keymaster_version_issue import ASSOCIATION_ISSUE_PREFI
 # aislop-ignore-file ai-slop/hallucinated-import -- Provided by Home Assistant runtime.
 
 _STEP_ID = "associate"
-_FORM_FIELDS = frozenset(
-    {CONF_ASSOCIATION_ENTRY_CHOICE, CONF_ASSOCIATION_ATTEST_SAME_LOCK}
-)
+_FORM_FIELDS = frozenset({CONF_ASSOCIATION_ENTRY_CHOICE})
 _TUPLE_KEYS = (
     CONF_ASSOCIATION_MODE,
     CONF_ASSOCIATION_GENERATION,
@@ -115,15 +111,10 @@ class KeymasterAssociationRepairFlow(RepairsFlow):
     ) -> dict[str, str]:
         """Run the shared association handler and map its form errors."""
         choice = user_input.get(CONF_ASSOCIATION_ENTRY_CHOICE)
-        selection = {
-            CONF_ASSOCIATION_ENTRY_CHOICE: choice,
-            CONF_ASSOCIATION_ATTEST_SAME_LOCK: user_input.get(
-                CONF_ASSOCIATION_ATTEST_SAME_LOCK, False
-            ),
-        }
+        selection = {CONF_ASSOCIATION_ENTRY_CHOICE: choice}
         if not protected_association_backend_registered(self.hass):
             return {CONF_ASSOCIATION_ENTRY_CHOICE: "association_unavailable"}
-        result = await apply_association_selection(
+        result = await apply_lock_choice(
             _AssociationFlowSurface(self.hass, entry), selection
         )
         errors = {
@@ -205,15 +196,13 @@ def _association_schema(
         {
             choice_key: SelectSelector(
                 SelectSelectorConfig(
-                    options=association_choice_options(hass, include_no_change=False),
+                    options=association_choice_options(
+                        hass, include_decide_later=False
+                    ),
                     mode=SelectSelectorMode.DROPDOWN,
                     translation_key=CONF_ASSOCIATION_ENTRY_CHOICE,
                 )
             ),
-            probatio.Optional(
-                CONF_ASSOCIATION_ATTEST_SAME_LOCK,
-                default=bool(submitted.get(CONF_ASSOCIATION_ATTEST_SAME_LOCK, False)),
-            ): cv.boolean,
         }
     )
 

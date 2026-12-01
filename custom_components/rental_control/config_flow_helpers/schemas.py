@@ -14,7 +14,6 @@ from homeassistant.const import CONF_URL
 from homeassistant.const import CONF_VERIFY_SSL
 from homeassistant.core import HomeAssistant
 import homeassistant.helpers.config_validation as cv
-from homeassistant.helpers.selector import SelectOptionDict
 from homeassistant.helpers.selector import SelectSelector
 from homeassistant.helpers.selector import SelectSelectorConfig
 from homeassistant.helpers.selector import SelectSelectorMode
@@ -24,10 +23,9 @@ import probatio
 from ..allocator.associations import AssociationMode
 from ..allocator.associations import AssociationTuple
 from ..bookings_only import host_defaults_bookings_only
+from ..const import ASSOCIATION_CHOICE_DECIDE_LATER
 from ..const import ASSOCIATION_CHOICE_LOCKLESS
-from ..const import ASSOCIATION_CHOICE_NO_CHANGE
 from ..const import CODE_GENERATORS
-from ..const import CONF_ASSOCIATION_ATTEST_SAME_LOCK
 from ..const import CONF_ASSOCIATION_ENTRY_CHOICE
 from ..const import CONF_BOOKINGS_ONLY_FEED
 from ..const import CONF_CHECKIN
@@ -43,9 +41,9 @@ from ..const import CONF_ENABLE_KEYMASTER_EVENT_DIAGNOSTICS
 from ..const import CONF_EVENT_PREFIX
 from ..const import CONF_HONOR_EVENT_TIMES
 from ..const import CONF_IGNORE_NON_RESERVED
-from ..const import CONF_LOCK_ENTRY
 from ..const import CONF_MAX_EVENTS
 from ..const import CONF_MAX_NAME_LENGTH
+from ..const import CONF_PENDING_KEYMASTER_ENTRY_ID
 from ..const import CONF_REFRESH_FREQUENCY
 from ..const import CONF_SHOULD_UPDATE_CODE
 from ..const import CONF_START_SLOT
@@ -72,9 +70,9 @@ from ..const import DEFAULT_TRIM_NAMES
 from ..const import LOCK_ENTRY_NONE
 from ..const import LOCK_MANAGER
 from ..const import MIN_NAME_LENGTH
+from ..helpers import configured_lock_entry
 from .association_choices import association_choice_options
 from .association_choices import legacy_keymaster_entry_id
-from .availability import protected_association_backend_registered
 from .models import SchemaBuildContext
 
 # aislop-ignore-file ai-slop/hallucinated-import -- Provided by Home Assistant runtime.
@@ -140,34 +138,13 @@ def build_config_schema(
     context = SchemaBuildContext(
         hass=hass,
         user_input=user_input or {},
-        defaults=_normalize_defaults(hass, default_dict),
+        defaults=default_dict,
         entry_id=entry_id,
     )
     fields = _base_fields(context)
     if entry_id is not None:
         fields.update(_options_fields(context))
     return probatio.Schema(fields, extra=probatio.ALLOW_EXTRA)
-
-
-def _normalize_defaults(
-    hass: HomeAssistant, defaults: dict[str, Any] | None
-) -> dict[str, Any] | None:
-    """Normalize lock-entry defaults before schema construction."""
-    if defaults is None:
-        return None
-
-    if CONF_LOCK_ENTRY in defaults.keys() and defaults[CONF_LOCK_ENTRY] is None:
-        check_dict = defaults.copy()
-        check_dict.pop(CONF_LOCK_ENTRY, None)
-        defaults = check_dict
-
-    if CONF_LOCK_ENTRY in defaults.keys() and defaults[CONF_LOCK_ENTRY] is not None:
-        check_dict = defaults.copy()
-        convert = lock_entry_convert(hass, defaults[CONF_LOCK_ENTRY], False)
-        check_dict[CONF_LOCK_ENTRY] = convert
-        defaults = check_dict
-
-    return defaults
 
 
 def _get_default(
@@ -229,24 +206,14 @@ def _refresh_time_fields(context: SchemaBuildContext) -> dict[Any, Any]:
 
 
 def _day_lock_fields(context: SchemaBuildContext) -> dict[Any, Any]:
-    """Build day count and lock selector schema fields."""
-    return {
+    """Build day count and Keymaster lock schema fields."""
+    fields: dict[Any, Any] = {
         probatio.Optional(
             CONF_DAYS, default=_get_default(context, CONF_DAYS, DEFAULT_DAYS)
         ): cv.positive_int,
-        probatio.Optional(
-            CONF_LOCK_ENTRY,
-            default=_get_default(context, CONF_LOCK_ENTRY, LOCK_ENTRY_NONE),
-        ): SelectSelector(
-            SelectSelectorConfig(
-                options=[
-                    SelectOptionDict(value=v, label=v)
-                    for v in available_lock_managers(context.hass)
-                ],
-                mode=SelectSelectorMode.DROPDOWN,
-            )
-        ),
     }
+    fields.update(_lock_choice_fields(context))
+    return fields
 
 
 def _slot_code_fields(context: SchemaBuildContext) -> dict[Any, Any]:
@@ -359,81 +326,66 @@ def _options_fields(context: SchemaBuildContext) -> dict[Any, Any]:
             ),
         ): probatio.All(probatio.Coerce(int), probatio.Range(min=0)),
     }
-    if protected_association_backend_registered(context.hass):
-        fields.update(_association_fields(context))
     return fields
 
 
-def _legacy_preselect(context: SchemaBuildContext) -> str | None:
-    """Preselect the legacy lock only when its title round-trips exactly.
+def _lock_choice_default(
+    context: SchemaBuildContext,
+) -> tuple[str | None, bool, str | None, str | None] | None:
+    """Return the lock field's default and the extra choices it needs.
 
-    The legacy selector is displayed as a title and converted back on save,
-    so a duplicated title could otherwise rewrite it to another lock.
+    The result is the default, whether ``decide_later`` is offered, and the
+    current target with its last known name. ``None`` hides the field for
+    an entry whose saved lock link is damaged.
     """
-    entry = (
-        context.hass.config_entries.async_get_entry(context.entry_id)
-        if context.entry_id is not None
-        else None
-    )
-    if entry is None:
-        return None
-    lockname = entry.data.get(CONF_LOCK_ENTRY)
-    candidate_id = legacy_keymaster_entry_id(context.hass, lockname)
-    candidate = (
-        context.hass.config_entries.async_get_entry(candidate_id)
-        if candidate_id is not None
-        else None
-    )
-    if candidate is None or (
-        lock_entry_convert(context.hass, candidate.title, True) != lockname
-    ):
-        return None
-    return candidate.entry_id
-
-
-def _association_fields(context: SchemaBuildContext) -> dict[Any, Any]:
-    """Offer explicit entry identity and an initially unselected assertion."""
+    if context.entry_id is None:
+        if context.hass.config_entries.async_entries(LOCK_MANAGER):
+            return None, False, None, None
+        return ASSOCIATION_CHOICE_LOCKLESS, False, None, None
     data = context.defaults or {}
     association = AssociationTuple.from_config(data)
+    if association is None:
+        return None
+    pending = data.get(CONF_PENDING_KEYMASTER_ENTRY_ID)
+    if isinstance(pending, str) and pending:
+        return pending, False, pending, association.legacy_lock_selection_raw
+    if association.mode is AssociationMode.VERIFIED:
+        current = association.verified_keymaster_entry_id
+        return current, False, current, association.legacy_lock_selection_raw
     if (
-        association is not None
-        and association.mode is AssociationMode.EXPLICIT_LOCKLESS
+        association.mode is AssociationMode.EXPLICIT_LOCKLESS
+        or configured_lock_entry(association.legacy_lock_selection_raw) is None
     ):
-        default_choice = ASSOCIATION_CHOICE_LOCKLESS
-    elif (
-        association is not None
-        and association.mode is AssociationMode.LEGACY_UNRESOLVED
-    ):
-        default_choice = _legacy_preselect(context) or ASSOCIATION_CHOICE_NO_CHANGE
-    else:
-        selected_entry = (
-            association.verified_keymaster_entry_id if association is not None else None
-        )
-        default_choice = (
-            selected_entry
-            if isinstance(selected_entry, str) and selected_entry
-            else ASSOCIATION_CHOICE_NO_CHANGE
-        )
-
-    choices = association_choice_options(
-        context.hass, include_no_change=True, extra_choice=default_choice
+        return ASSOCIATION_CHOICE_LOCKLESS, False, None, None
+    preselect = legacy_keymaster_entry_id(
+        context.hass, association.legacy_lock_selection_raw
     )
+    return preselect or ASSOCIATION_CHOICE_DECIDE_LATER, True, None, None
 
+
+def _lock_choice_fields(context: SchemaBuildContext) -> dict[Any, Any]:
+    """Offer the single Keymaster lock field by entry title."""
+    resolved = _lock_choice_default(context)
+    if resolved is None:
+        return {}
+    default, include_decide_later, current, current_label = resolved
+    default = context.user_input.get(CONF_ASSOCIATION_ENTRY_CHOICE, default)
+    key = (
+        probatio.Required(CONF_ASSOCIATION_ENTRY_CHOICE, default=default)
+        if isinstance(default, str)
+        else probatio.Required(CONF_ASSOCIATION_ENTRY_CHOICE)
+    )
     return {
-        probatio.Optional(
-            CONF_ASSOCIATION_ENTRY_CHOICE,
-            default=_get_default(
-                context, CONF_ASSOCIATION_ENTRY_CHOICE, default_choice
-            ),
-        ): SelectSelector(
+        key: SelectSelector(
             SelectSelectorConfig(
-                options=choices,
+                options=association_choice_options(
+                    context.hass,
+                    include_decide_later=include_decide_later,
+                    current_target=current,
+                    current_label=current_label,
+                ),
                 mode=SelectSelectorMode.DROPDOWN,
                 translation_key=CONF_ASSOCIATION_ENTRY_CHOICE,
             )
-        ),
-        probatio.Optional(
-            CONF_ASSOCIATION_ATTEST_SAME_LOCK,
-            default=_get_default(context, CONF_ASSOCIATION_ATTEST_SAME_LOCK, False),
-        ): cv.boolean,
+        )
     }

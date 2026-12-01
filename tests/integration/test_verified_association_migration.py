@@ -41,10 +41,9 @@ from custom_components.rental_control.allocator.registry_snapshot import (
     serialize_exclusion_snapshots,
 )
 from custom_components.rental_control.config_flow_helpers.association import (
-    apply_association_selection,
+    apply_lock_choice,
 )
 from custom_components.rental_control.const import ALLOCATOR
-from custom_components.rental_control.const import CONF_ASSOCIATION_ATTEST_SAME_LOCK
 from custom_components.rental_control.const import CONF_ASSOCIATION_ENTRY_CHOICE
 from custom_components.rental_control.const import CONF_EXCLUDED_SLOTS
 from custom_components.rental_control.const import CONF_LOCK_ENTRY
@@ -115,10 +114,10 @@ async def test_v10_upgrade_preserves_legacy_choices_and_unrelated_settings(
     assert dict(entry.data) == original
 
 
-async def test_migration_restart_preserves_active_claim_holds_and_exclusions(
+async def test_migration_restart_preserves_claims_and_exclusions(
     hass, tmp_path
 ) -> None:
-    """Migration and uncertain restart retain acknowledged safety evidence."""
+    """Migration and uncertain restart retain acknowledged registry state."""
     storage = tmp_path / ".storage"
     coordinator, store, _entity_ids = await _setup_verified_consumer(hass, storage)
     entry = coordinator.config_entry
@@ -153,50 +152,13 @@ async def test_migration_restart_preserves_active_claim_holds_and_exclusions(
     )
     assert exclusion_commit.state is ProtectionLoadState.VALID_V2
 
-    replacement = MockConfigEntry(
-        domain=LOCK_MANAGER,
-        title="Replacement Front Door",
-        entry_id="replacement-keymaster",
-        data={
-            "lock_entity_id": "lock.replacement_front_door",
-            "lockname": "Replacement Front Door",
-        },
-    )
-    replacement.add_to_hass(hass)
-    replacement._async_set_state(hass, ConfigEntryState.LOADED, None)
-    await apply_association_selection(
-        SimpleNamespace(hass=hass, config_entry=entry),
-        {
-            CONF_ASSOCIATION_ENTRY_CHOICE: replacement.entry_id,
-            CONF_ASSOCIATION_ATTEST_SAME_LOCK: False,
-        },
-    )
-
     committed = store.loaded_result
     assert committed is not None and committed.data is not None
     protected_data = deepcopy(committed.data)
-    holds = protected_data["holds"]
-    assert len(holds) == 1
-    hold = holds[0]
-    assert hold["kind"] == "association_rebind"
-    assert hold["rc_entry_id"] == entry.entry_id
-    assert hold["original_km_entry_id"] == association.verified_keymaster_entry_id
-    assert hold["selected_keymaster_entry_id"] == replacement.entry_id
-    assert hold["claim_references"] == list(references)
     assert protected_data["exclusions"] == serialize_exclusion_snapshots([entry])
     assert protected_data["ledger"]["records"][0]["owners"][0]["entry_id"] == (
         entry.entry_id
     )
-    assert set(hold) == {
-        "kind",
-        "hold_id",
-        "rc_entry_id",
-        "original_km_entry_id",
-        "selected_keymaster_entry_id",
-        "claim_references",
-        "transaction_id",
-        "generation",
-    }
 
     legacy_data = {
         CONF_LOCK_ENTRY: "Front Door",
@@ -266,11 +228,10 @@ async def test_same_name_recreated_entry_is_linked_as_a_new_lock(
     entry = hass.config_entries.async_get_entry(E)
     assert entry is not None
 
-    result = await apply_association_selection(
+    result = await apply_lock_choice(
         SimpleNamespace(hass=hass, config_entry=entry),
         {
             CONF_ASSOCIATION_ENTRY_CHOICE: candidate.entry_id,
-            CONF_ASSOCIATION_ATTEST_SAME_LOCK: False,
             CONF_LOCK_ENTRY: "Front Door",
         },
     )

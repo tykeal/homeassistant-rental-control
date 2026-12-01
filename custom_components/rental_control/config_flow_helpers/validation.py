@@ -37,11 +37,9 @@ from ..const import DEFAULT_MAX_NAME_LENGTH
 from ..const import LOCK_ENTRY_NONE
 from ..const import MIN_NAME_LENGTH
 from ..const import REQUEST_TIMEOUT
-from ..helpers import configured_lock_entry
 from .models import FlowValidationResult
 from .models import URLValidationResult
 from .schemas import generator_convert
-from .schemas import lock_entry_convert
 
 # aislop-ignore-file ai-slop/hallucinated-import -- Provided by Home Assistant runtime.
 
@@ -239,16 +237,8 @@ def apply_successful_conversions(flow: Any, user_input: dict[str, Any]) -> None:
     """Apply conversions that only occur when validation has no errors."""
     drop_uninformative_bookings_only(flow, user_input)
 
-    if configured_lock_entry(user_input[CONF_LOCK_ENTRY]) is None:
-        user_input[CONF_LOCK_ENTRY] = None
-
-    if user_input[CONF_LOCK_ENTRY] is not None:
-        user_input[CONF_LOCK_ENTRY] = lock_entry_convert(
-            flow.hass, user_input[CONF_LOCK_ENTRY], True
-        )
-
     if hasattr(flow, "created"):
         user_input[CONF_CREATION_DATETIME] = flow.created
 
-    if user_input[CONF_LOCK_ENTRY]:
+    if user_input.get(CONF_LOCK_ENTRY):
         user_input[CONF_GENERATE] = DEFAULT_GENERATE

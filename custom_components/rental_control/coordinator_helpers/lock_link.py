@@ -119,9 +119,10 @@ async def async_reconcile_lock_link(
     entry through a reload and the pending heal flag is updated in place.
     """
     committed = _replay_committed_tuple(hass, entry)
+    linked = await _async_complete_pending_link(hass, entry)
     heal_committed, heal_pending = await _async_heal_lock_records(hass, entry)
     result = LockLinkReconcileResult(
-        committed=committed or heal_committed, heal_pending=heal_pending
+        committed=committed or linked or heal_committed, heal_pending=heal_pending
     )
     if coordinator is not None:
         coordinator.lock_link_heal_pending = result.heal_pending
@@ -158,6 +159,60 @@ def _replay_committed_tuple(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             state.value,
         )
         return False
+    return True
+
+
+async def _async_complete_pending_link(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Link a newly created entry to the Keymaster entry chosen at create time.
+
+    The registry cannot record a link for an entry that does not exist yet,
+    so the create flow leaves the choice as a pending key. The link commits
+    even if that Keymaster entry was removed or disabled since; the entry
+    then behaves like any entry whose lock is gone (FR-017). A key left on
+    an entry whose link already moved on is dropped (FR-009).
+    """
+    pending = entry.data.get(CONF_PENDING_KEYMASTER_ENTRY_ID)
+    if pending is None:
+        return False
+    association = AssociationTuple.from_config(entry.data)
+    if (
+        not isinstance(pending, str)
+        or not pending
+        or association is None
+        or association.mode is not AssociationMode.LEGACY_UNRESOLVED
+        or association.association_generation != 0
+    ):
+        data = dict(entry.data)
+        data.pop(CONF_PENDING_KEYMASTER_ENTRY_ID, None)
+        hass.config_entries.async_update_entry(entry, data=data)
+        return False
+    allocator = get_allocator(hass)
+    if ready_protected_store(hass) is None or allocator is None:
+        return False
+    target = LockLinkTarget(
+        AssociationMode.VERIFIED, pending, association.legacy_lock_selection_raw
+    )
+    async with allocator._mutation_lock:
+        outcome = await async_commit_lock_link_transition(
+            allocator, entry.entry_id, association, target, LockLinkKind.LINK
+        )
+        if not outcome.committed or outcome.transaction is None:
+            _LOGGER.warning(
+                "Rental Control entry %s could not link its chosen Keymaster "
+                "lock yet; door codes stay withheld until it succeeds",
+                entry.entry_id,
+            )
+            return False
+        state = project_lock_link(
+            hass, entry.entry_id, association, outcome.transaction.changes[0].new
+        )
+    if state is not AssociationApplyState.CONFIG_WRITE_SCHEDULED:
+        _LOGGER.warning(
+            "Rental Control entry %s linked its Keymaster lock but could not "
+            "update its settings (%s); the next load replays it",
+            entry.entry_id,
+            state.value,
+        )
     return True
 
 

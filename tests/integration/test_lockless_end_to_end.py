@@ -36,10 +36,9 @@ from custom_components.rental_control.allocator.registry import AllocationRegist
 from custom_components.rental_control.allocator.singleton import get_allocator
 from custom_components.rental_control.codegen import generate_date_based_code
 from custom_components.rental_control.config_flow_helpers.association import (
-    apply_association_selection,
+    apply_lock_choice,
 )
 from custom_components.rental_control.const import ASSOCIATION_CHOICE_LOCKLESS
-from custom_components.rental_control.const import ASSOCIATION_CHOICE_NO_CHANGE
 from custom_components.rental_control.const import CHECKIN_SENSOR
 from custom_components.rental_control.const import CHECKIN_STATE_CHECKED_OUT
 from custom_components.rental_control.const import CONF_ASSOCIATION_ENTRY_CHOICE
@@ -245,22 +244,42 @@ async def test_no_lock_entry_keeps_its_code_across_refreshes(
 async def test_committed_lockless_retained_selector_remains_calendar_only(
     hass: HomeAssistant,
 ) -> None:
-    """A retained selector cannot disable lockless allocation or enable hardware."""
+    """Choosing calendar-only drops the old lock name and enables no hardware."""
     entry = _entry("committed_lockless")
+    entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, CONF_LOCK_ENTRY: "Front Door"}
+    )
     await _setup(hass, entry)
     flow = SimpleNamespace(hass=hass, config_entry=entry)
-    result = await apply_association_selection(
-        flow,
-        {
-            CONF_ASSOCIATION_ENTRY_CHOICE: ASSOCIATION_CHOICE_LOCKLESS,
-            CONF_LOCK_ENTRY: "Front Door",
-        },
-    )
+    with (
+        aioresponses() as mock_session,
+        pytest.MonkeyPatch.context() as patcher,
+    ):
+        patcher.setattr(dt_util, "now", lambda *_args: FROZEN_TIME)
+        patcher.setattr(
+            dt_util, "start_of_local_day", lambda *_args: FROZEN_START_OF_DAY
+        )
+        mock_session.get(
+            _URL,
+            status=200,
+            body=future_ics(days_ahead=_DAYS_AHEAD, duration=_DURATION),
+            headers={"content-type": "text/calendar"},
+            repeat=True,
+        )
+        result = await apply_lock_choice(
+            flow,
+            {
+                CONF_ASSOCIATION_ENTRY_CHOICE: ASSOCIATION_CHOICE_LOCKLESS,
+                CONF_LOCK_ENTRY: "Front Door",
+            },
+        )
+        await hass.async_block_till_done()
     assert not result.errors
     association = AssociationTuple.from_config(entry.data)
     assert association is not None
     assert association.mode is AssociationMode.EXPLICIT_LOCKLESS
-    assert association.legacy_lock_selection_raw == "Front Door"
+    assert CONF_LOCK_ENTRY not in entry.data
     coordinator = hass.data[DOMAIN][entry.entry_id][COORDINATOR]
     with pytest.MonkeyPatch.context() as patcher:
         patcher.setattr(coordinator, "async_request_refresh", AsyncMock())
@@ -397,7 +416,7 @@ async def test_malformed_legacy_selector_withholds_existing_protected_code(
 async def test_malformed_legacy_selector_options_cannot_clear_it(
     hass: HomeAssistant,
 ) -> None:
-    """A real options submission cannot turn malformed history into locklessness."""
+    """An Options save keeps malformed lock history rather than clearing it."""
     entry = _entry("malformed_legacy_options")
     await _setup(hass, entry)
     damaged = {**entry.data, CONF_LOCK_ENTRY: {"bad": "selector"}}
@@ -418,7 +437,6 @@ async def test_malformed_legacy_selector_options_cannot_clear_it(
         "code_length": 4,
         "code_generation": "Start/End Date",
         "should_update_code": True,
-        CONF_ASSOCIATION_ENTRY_CHOICE: ASSOCIATION_CHOICE_NO_CHANGE,
     }
     with aioresponses() as mock_session:
         mock_session.get(
@@ -432,9 +450,9 @@ async def test_malformed_legacy_selector_options_cannot_clear_it(
         result = await hass.config_entries.options.async_configure(
             form["flow_id"], user_input=inputs
         )
-    assert result["type"] is FlowResultType.FORM
-    assert result["errors"] == {CONF_LOCK_ENTRY: "association_invalid_history"}
-    assert dict(entry.data) == damaged
+        await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.data[CONF_LOCK_ENTRY] == {"bad": "selector"}
     await _refresh(hass, entry)
     assert _event_sensor_code(hass, entry) is None
 
@@ -500,7 +518,6 @@ async def test_options_preserve_invalid_association_without_authorizing_hardware
         "code_length": 4,
         "code_generation": "Start/End Date",
         "should_update_code": True,
-        CONF_ASSOCIATION_ENTRY_CHOICE: ASSOCIATION_CHOICE_NO_CHANGE,
     }
     with (
         aioresponses() as mock_session,
@@ -518,12 +535,9 @@ async def test_options_preserve_invalid_association_without_authorizing_hardware
         form = await hass.config_entries.options.async_init(entry.entry_id)
         schema = form["data_schema"]
         assert schema is not None
-        choice_key = next(
-            key
-            for key in schema.schema
-            if str(key.schema) == CONF_ASSOCIATION_ENTRY_CHOICE
-        )
-        assert choice_key.default() == ASSOCIATION_CHOICE_NO_CHANGE
+        assert CONF_ASSOCIATION_ENTRY_CHOICE not in {
+            str(key.schema) for key in schema.schema
+        }
         result = await hass.config_entries.options.async_configure(
             form["flow_id"], user_input=inputs
         )
@@ -538,19 +552,18 @@ async def test_options_preserve_invalid_association_without_authorizing_hardware
         assert coordinator._observed_pin(10) is None
         assert coordinator.data
 
-        for changes, error_field in (
-            (
-                {CONF_ASSOCIATION_ENTRY_CHOICE: ASSOCIATION_CHOICE_LOCKLESS},
-                CONF_ASSOCIATION_ENTRY_CHOICE,
-            ),
-            ({CONF_LOCK_ENTRY: "Back Door"}, CONF_LOCK_ENTRY),
-        ):
-            form = await hass.config_entries.options.async_init(entry.entry_id)
-            result = await hass.config_entries.options.async_configure(
-                form["flow_id"], user_input={**inputs, **changes}
-            )
-            assert result["type"] is FlowResultType.FORM
-            assert result["errors"] == {error_field: "association_invalid_history"}
+        form = await hass.config_entries.options.async_init(entry.entry_id)
+        result = await hass.config_entries.options.async_configure(
+            form["flow_id"],
+            user_input={
+                **inputs,
+                CONF_ASSOCIATION_ENTRY_CHOICE: ASSOCIATION_CHOICE_LOCKLESS,
+            },
+        )
+        assert result["type"] is FlowResultType.FORM
+        assert result["errors"] == {
+            CONF_ASSOCIATION_ENTRY_CHOICE: "association_invalid_history"
+        }
 
         service_calls.assert_not_awaited()
     assert {key: entry.data[key] for key in evidence_keys if key in entry.data} == (

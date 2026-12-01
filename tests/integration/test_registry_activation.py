@@ -57,10 +57,9 @@ from custom_components.rental_control.allocator.singleton import get_allocator
 from custom_components.rental_control.allocator.store import code_ref_for
 from custom_components.rental_control.allocator.store import serialize_registry_ledger
 from custom_components.rental_control.config_flow_helpers.association import (
-    apply_association_selection,
+    apply_lock_choice,
 )
 from custom_components.rental_control.const import ALLOCATOR
-from custom_components.rental_control.const import CONF_ASSOCIATION_ATTEST_SAME_LOCK
 from custom_components.rental_control.const import CONF_ASSOCIATION_ENTRY_CHOICE
 from custom_components.rental_control.const import CONF_ASSOCIATION_GENERATION
 from custom_components.rental_control.const import CONF_ASSOCIATION_MODE
@@ -260,11 +259,10 @@ async def test_v1_legacy_owner_is_attested_refenced_before_release_without_repro
     assert migrated.data["pending_fences"] == []
     assert migrated.data["attestations"] == []
 
-    result = await apply_association_selection(
+    result = await apply_lock_choice(
         SimpleNamespace(hass=hass, config_entry=rc_entry),
         {
             CONF_ASSOCIATION_ENTRY_CHOICE: selected_id,
-            CONF_ASSOCIATION_ATTEST_SAME_LOCK: True,
             CONF_LOCK_ENTRY: "lock.consumer",
         },
     )
