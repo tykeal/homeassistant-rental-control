@@ -294,8 +294,18 @@ async def _handle_association_selection(
     coordinator = entry_data.get(COORDINATOR) if entry_data else None
     if coordinator is not None:
         coordinator.lock_link_options_pending = True
-    result = await apply_lock_choice(flow, user_input)
+    try:
+        result = await apply_lock_choice(flow, user_input)
+    except BaseException:
+        if coordinator is not None:
+            await _release_options_hold(flow, coordinator)
+        raise
     if result.errors and coordinator is not None:
-        coordinator.lock_link_options_pending = False
-        await update_listener(flow.hass, flow.config_entry)
+        await _release_options_hold(flow, coordinator)
     return result.user_input, result.errors
+
+
+async def _release_options_hold(flow: Any, coordinator: Any) -> None:
+    """Stop waiting for the Options save and rebind any committed change."""
+    coordinator.lock_link_options_pending = False
+    await update_listener(flow.hass, flow.config_entry)

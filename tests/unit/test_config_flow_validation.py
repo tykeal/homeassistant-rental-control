@@ -69,6 +69,7 @@ from custom_components.rental_control.const import CONF_START_SLOT
 from custom_components.rental_control.const import CONF_TIMEZONE
 from custom_components.rental_control.const import CONF_TRIM_NAMES
 from custom_components.rental_control.const import CONF_VERIFIED_KEYMASTER_ENTRY_ID
+from custom_components.rental_control.const import COORDINATOR
 from custom_components.rental_control.const import DEFAULT_CHECKIN
 from custom_components.rental_control.const import DEFAULT_CHECKOUT
 from custom_components.rental_control.const import DEFAULT_CODE_LENGTH
@@ -646,3 +647,38 @@ async def test_malformed_legacy_selector_keeps_its_value(
     )
     assert changed[1] == {CONF_ASSOCIATION_ENTRY_CHOICE: "association_invalid_history"}
     assert dict(entry.data) == {CONF_LOCK_ENTRY: selector}
+
+
+async def test_failed_lock_choice_releases_the_options_hold(hass, monkeypatch):
+    """An unexpected failure stops deferring the rebind and rebinds once."""
+    from types import SimpleNamespace
+
+    entry = MockConfigEntry(domain=DOMAIN, entry_id="rc-hold", data={})
+    entry.add_to_hass(hass)
+    coordinator = SimpleNamespace(lock_link_options_pending=False)
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {COORDINATOR: coordinator}
+    rebinds: list[str] = []
+
+    async def fail(_flow: Any, _user_input: dict[str, Any]) -> Any:
+        """Fail while the Options hold is in place."""
+        assert coordinator.lock_link_options_pending is True
+        raise RuntimeError("boom")
+
+    async def listener(_hass: Any, config_entry: Any) -> None:
+        """Record each rebind."""
+        rebinds.append(config_entry.entry_id)
+
+    monkeypatch.setattr(
+        "custom_components.rental_control.config_flow.apply_lock_choice", fail
+    )
+    monkeypatch.setattr(
+        "custom_components.rental_control.config_flow.update_listener", listener
+    )
+
+    with pytest.raises(RuntimeError):
+        await _handle_association_selection(
+            SimpleNamespace(hass=hass, config_entry=entry), {}
+        )
+
+    assert coordinator.lock_link_options_pending is False
+    assert rebinds == [entry.entry_id]
