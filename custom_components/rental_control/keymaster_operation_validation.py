@@ -21,7 +21,7 @@ from .const import DOMAIN
 from .const import PROTECTED_REGISTRY_STORE
 from .helpers import get_entry_data
 from .keymaster_identity import CapabilityResolution
-from .keymaster_identity import CapabilityStatus
+from .keymaster_identity import is_native_empty_slot_value
 from .keymaster_identity import resolve_capability
 from .keymaster_lifecycle import get_keymaster_lifecycle
 from .keymaster_operation_models import _PHYSICAL_LOCK_ENTITY_KEY
@@ -181,14 +181,12 @@ def _native_empty_text_capability(
     generation: int,
     allow_native_empty_text: bool,
 ) -> bool:
-    """Permit live native ``None`` text only while preparing a clear fence."""
+    """Permit live native ``None`` slot values only for scoped set/clear fences."""
     identity = resolution.identity
     return bool(
         allow_native_empty_text
-        and resolution.status is CapabilityStatus.UNKNOWN_STATE
+        and is_native_empty_slot_value(resolution)
         and identity is not None
-        and identity.domain == "text"
-        and identity.property_key.rsplit(".", maxsplit=1)[-1] in {"name", "pin"}
         and identity.slot == slot
         and identity.keymaster_entry_id == keymaster_entry_id
         and identity.generation == generation
@@ -368,17 +366,15 @@ def _native_empty_text_is_current(
     resolution: CapabilityResolution,
     allow_native_empty_text: bool,
 ) -> bool:
-    """Accept only exact live native-empty text for set or clear purposes."""
+    """Accept only exact live native-empty slot values for set or clear."""
     identity = resolution.identity
     permitted_fence = (
         intent.fence_type == "allocation" and intent.allow_native_empty_text
     ) or (intent.fence_type == "pending_clear" and allow_native_empty_text)
     return bool(
         permitted_fence
-        and resolution.status is CapabilityStatus.UNKNOWN_STATE
+        and is_native_empty_slot_value(resolution)
         and identity is not None
-        and identity.domain == "text"
-        and identity.property_key.rsplit(".", maxsplit=1)[-1] in {"name", "pin"}
         and identity.slot == intent.slot
         and identity.keymaster_entry_id == intent.keymaster_entry_id
         and identity.generation == intent.lifecycle_generation

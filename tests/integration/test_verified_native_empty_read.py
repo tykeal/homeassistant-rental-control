@@ -4,13 +4,19 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+from datetime import UTC
+from datetime import datetime
+from datetime import timedelta
 import logging
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from homeassistant.components import persistent_notification
 import pytest
 
+from custom_components.rental_control import util
 from custom_components.rental_control.coordinator_helpers import adoption_gate
 from custom_components.rental_control.coordinator_helpers import cycle_requests
 from custom_components.rental_control.coordinator_helpers import unreadable_slots
@@ -24,9 +30,14 @@ from custom_components.rental_control.keymaster_identity import CapabilityStatus
 from custom_components.rental_control.keymaster_lifecycle import get_keymaster_lifecycle
 from custom_components.rental_control.reconciliation import SlotStatus
 
+from tests.integration.test_verified_consumer_dispatch import _CODE
+from tests.integration.test_verified_consumer_dispatch import _OWNER_IDENTITY
 from tests.integration.test_verified_consumer_dispatch import _RC_ENTRY_ID
 from tests.integration.test_verified_consumer_dispatch import _RELEASES
 from tests.integration.test_verified_consumer_dispatch import _SLOT
+from tests.integration.test_verified_consumer_dispatch import (
+    _register_recording_services,
+)
 from tests.integration.test_verified_consumer_dispatch import _setup_verified_consumer
 
 _DATE_KEYS = (
@@ -140,3 +151,69 @@ async def test_verified_nonlive_slot_text_stays_unreadable(
     gate = adoption_gate.evaluate(observation, [], [managed_slot])
     assert not gate.complete
     assert gate.unreadable_slots == frozenset({_SLOT})
+
+
+async def _immediate_sleep(_delay: float) -> None:
+    """Skip Keymaster settle delays in verified consumer tests."""
+
+
+def _reservation() -> SimpleNamespace:
+    """Return one reservation for the consumer's acknowledged owner."""
+    now = datetime.now(UTC)
+    return SimpleNamespace(
+        identity_key=_OWNER_IDENTITY,
+        slot_name="Guest",
+        slot_code=_CODE,
+        start=now + timedelta(hours=1),
+        end=now + timedelta(hours=2),
+        buffered_start=now + timedelta(hours=1),
+        buffered_end=now + timedelta(hours=2),
+        display_slot_name="Guest",
+    )
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize("release", _RELEASES)
+@pytest.mark.parametrize(
+    ("date_state", "attributes", "confirmed"),
+    (
+        ("unknown", {}, True),
+        ("unavailable", {}, False),
+        ("unknown", {"restored": True}, False),
+    ),
+)
+async def test_verified_set_into_cleared_slot_with_native_empty_dates(
+    hass,
+    tmp_path: Path,
+    release: str,
+    date_state: str,
+    attributes: dict[str, bool],
+    confirmed: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A fully cleared slot reports unknown dates and still accepts a set."""
+    coordinator, store, entity_ids = await _setup_verified_consumer(
+        hass, tmp_path / ".storage", release, native_empty_text=True
+    )
+    for property_key in _DATE_KEYS:
+        hass.states.async_set(entity_ids[property_key], date_state, attributes)
+    await hass.async_block_till_done()
+    events: list[dict[str, Any]] = []
+    await _register_recording_services(hass, store, entity_ids, events)
+    original_deps = util._keymaster_deps
+    monkeypatch.setattr(
+        util,
+        "_keymaster_deps",
+        lambda: replace(original_deps(), sleep=_immediate_sleep),
+    )
+
+    result = await coordinator.event_overrides._apply_set(
+        coordinator, _SLOT, _reservation(), f"native-dates-{release}-{date_state}"
+    )
+
+    assert result.confirmed is confirmed
+    if confirmed:
+        start = hass.states.get(entity_ids[_DATE_KEYS[0]])
+        assert start is not None and start.state != "unknown"
+    else:
+        assert events == []
