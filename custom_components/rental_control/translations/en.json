@@ -37,6 +37,8 @@
           "honor_event_times": "Honor calendar event times from PMS instead of stored override times",
           "trim_names": "Trim slot names to maximum length",
           "max_name_length": "Maximum slot name length",
+          "code_buffer_before": "Lock code activation buffer (minutes before check-in)",
+          "code_buffer_after": "Lock code deactivation buffer (minutes after checkout)",
           "timezone": "Calendar Timezone",
           "url": "Calendar URL",
           "verify_ssl": "Verify SSL certificates"
