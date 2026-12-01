@@ -268,3 +268,70 @@ async def test_verified_clear_presses_never_pressed_reset_button(
     lifecycle, managed_slot, _observation = await _observe(hass)
     assert managed_slot.status is SlotStatus.FREE
     assert lifecycle.current[f"button.code_slots:{_SLOT}.reset"].ready
+
+
+def _keymaster_reports_masked(hass, entity_ids: dict[str, str], masked: object) -> None:
+    """Mirror Keymaster after a write-only lock reports ``in_use`` with no code.
+
+    Keymaster keeps the slot's name and PIN as ``None`` (published as
+    ``unknown``) and records the slot in its private ``masked_code_slots``.
+    """
+    lifecycle = get_keymaster_lifecycle(hass, _RC_ENTRY_ID)
+    assert lifecycle is not None
+    kmlock = SimpleNamespace(masked_code_slots=masked)
+    hass.data["keymaster"] = {
+        "coordinator": SimpleNamespace(kmlocks={lifecycle.keymaster_entry_id: kmlock})
+    }
+    for property_key in (*_TEXT_KEYS, *_DATE_KEYS):
+        hass.states.async_set(entity_ids[property_key], "unknown")
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize("release", _RELEASES)
+@pytest.mark.parametrize(
+    ("masked", "readable"),
+    (
+        pytest.param({_SLOT}, False, id="masked-in-use"),
+        pytest.param({_SLOT + 1}, True, id="other-slot-masked"),
+        pytest.param([_SLOT], True, id="unexpected-shape-parity"),
+    ),
+)
+async def test_verified_masked_keymaster_slot_is_unreadable(
+    hass,
+    tmp_path: Path,
+    release: str,
+    masked: object,
+    readable: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An occupied slot whose PIN cannot be read is neither free nor writable."""
+    coordinator, store, entity_ids = await _setup_verified_consumer(
+        hass, tmp_path / ".storage", release, native_empty_text=True
+    )
+    _keymaster_reports_masked(hass, entity_ids, masked)
+    await hass.async_block_till_done()
+
+    _lifecycle, managed_slot, observation = await _observe(hass)
+
+    if readable:
+        assert managed_slot.status is SlotStatus.FREE
+        assert observation.unreadable_slots == frozenset()
+        return
+    assert managed_slot.status is SlotStatus.UNKNOWN
+    assert observation.unreadable_slots == frozenset({_SLOT})
+    assert not adoption_gate.evaluate(observation, [], [managed_slot]).complete
+
+    events: list[dict[str, Any]] = []
+    await _register_recording_services(hass, store, entity_ids, events)
+    original_deps = util._keymaster_deps
+    monkeypatch.setattr(
+        util,
+        "_keymaster_deps",
+        lambda: replace(original_deps(), sleep=_immediate_sleep),
+    )
+    result = await coordinator.event_overrides._apply_set(
+        coordinator, _SLOT, _reservation(), f"masked-{release}"
+    )
+
+    assert not result.confirmed
+    assert events == []
