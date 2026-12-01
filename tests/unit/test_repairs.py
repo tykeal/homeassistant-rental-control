@@ -496,3 +496,18 @@ async def test_grace_expiry_skips_an_entry_that_is_not_loaded(
     await _after(hass, BARRIER_REPAIR_GRACE_SECONDS + 1)
 
     assert _barrier_issues(hass) == {}
+
+
+async def test_no_delayed_repair_is_scheduled_after_stop(
+    hass: Any, tmp_path: Path
+) -> None:
+    """A sync finishing during shutdown schedules no new delayed Repair."""
+    allocator, _entry, _back = await _switched_to_back(hass, tmp_path)
+    hass.bus.async_fire("homeassistant_stop")
+    await hass.async_block_till_done()
+
+    sync_barrier_repairs(allocator)
+
+    assert _grace_timers(hass) == {}
+    await _after(hass, BARRIER_REPAIR_GRACE_SECONDS + 1)
+    assert _barrier_issues(hass) == {}

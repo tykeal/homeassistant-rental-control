@@ -52,6 +52,7 @@ class _GraceTimers:
 
     pending: dict[str, CALLBACK_TYPE] = field(default_factory=dict)
     stop_unsub: CALLBACK_TYPE | None = None
+    stopping: bool = False
 
 
 def barrier_issue_id(rc_entry_id: str, lock_key: str) -> str:
@@ -120,12 +121,14 @@ def _timers(hass: HomeAssistant) -> _GraceTimers:
     timers = hass.data.get(_TIMERS_KEY)
     if not isinstance(timers, _GraceTimers):
         timers = hass.data[_TIMERS_KEY] = _GraceTimers()
-    if timers.stop_unsub is None:
+    if getattr(hass, "is_stopping", False) is True:
+        timers.stopping = True
+    if timers.stop_unsub is None and not timers.stopping:
 
         @callback
         def _cancel_all(_event: Event) -> None:
-            """Cancel every pending delayed Repair."""
-            timers.stop_unsub = None
+            """Cancel every pending delayed Repair and schedule no more."""
+            timers.stopping = True
             for cancel in timers.pending.values():
                 cancel()
             timers.pending.clear()
@@ -167,7 +170,7 @@ def _sync(hass: HomeAssistant, barriers: dict[str, str]) -> None:
             if (cancel := timers.pending.pop(issue_id, None)) is not None:
                 cancel()
             _create(hass, issue_id, rc_entry_id, lock_key)
-        elif issue_id not in timers.pending:
+        elif issue_id not in timers.pending and not timers.stopping:
             timers.pending[issue_id] = async_call_later(
                 hass,
                 BARRIER_REPAIR_GRACE_SECONDS,
@@ -193,7 +196,8 @@ def _grace_expired(
         allocator = get_allocator(hass)
         entry = hass.config_entries.async_get_entry(rc_entry_id)
         if (
-            allocator is not None
+            not timers.stopping
+            and allocator is not None
             and allocator._readoption_barriers.get(rc_entry_id) == lock_key
             and entry is not None
             and entry.disabled_by is None
