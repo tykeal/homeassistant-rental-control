@@ -139,7 +139,8 @@ it, in the same protected commit.
 A switch, an added lock and a link record the same barrier for the target
 lock B: codes already programmed on B are recorded nowhere until a cycle
 reads B (FR-010, FR-011). A is still released immediately and never
-contacted. A switch to "No lock" removes the barrier.
+contacted. A switch to "No lock" removes the barrier. Each barrier raises a
+fixable `adoption_barrier` Repair (see the lock-selector contract).
 
 Return value: the commit result plus `had_lock_tracking: bool`, which is
 true when E had any lock-bound owner or fence before the commit. Only a

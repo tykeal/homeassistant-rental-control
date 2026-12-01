@@ -13,7 +13,10 @@ from homeassistant.core import HomeAssistant
 
 from .allocator.associations import AssociationMode
 from .allocator.associations import AssociationTuple
+from .allocator.barrier_repairs import ADOPTION_BARRIER_ISSUE_PREFIX
 from .allocator.entry_info import entry_name
+from .allocator.entry_info import lock_label
+from .allocator.singleton import get_allocator
 from .config_flow_helpers.association import apply_lock_choice
 from .config_flow_helpers.schemas import build_lock_choice_schema
 from .const import ASSOCIATION_CHOICE_DECIDE_LATER
@@ -38,16 +41,25 @@ class _LockChoiceFlowSurface:
 
 
 class KeymasterLockRepairFlow(RepairsFlow):
-    """Choose the Keymaster lock for an unlinked upgrade or a removed lock.
+    """Choose the Keymaster lock for an entry whose lock needs attention.
 
-    The form is the Options lock field alone, so a Fix behaves exactly like
-    changing the lock in Options. The entry does not need to be loaded.
+    It fixes an unlinked upgrade, a removed lock, or a lock whose unread
+    codes pause new door codes (``barrier_lock``). The form is the Options
+    lock field alone, so a Fix behaves exactly like changing the lock in
+    Options. The entry does not need to be loaded.
     """
 
-    def __init__(self, entry_id: str | None, *, removed_lock: bool) -> None:
+    def __init__(
+        self,
+        entry_id: str | None,
+        *,
+        removed_lock: bool,
+        barrier_lock: str | None = None,
+    ) -> None:
         """Remember the Rental Control entry and which Repair this fixes."""
         self._entry_id = entry_id
         self._removed_lock = removed_lock
+        self._barrier_lock = barrier_lock
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> Any:
         """Ignore the manager-supplied issue payload and show the form."""
@@ -87,12 +99,20 @@ class KeymasterLockRepairFlow(RepairsFlow):
             ),
             errors=errors,
             description_placeholders={
-                "entry_name": entry_name(self.hass, entry.entry_id)
+                "entry_name": entry_name(self.hass, entry.entry_id),
+                "lock_name": lock_label(self.hass, self._barrier_lock or ""),
             },
         )
 
     def _still_needed(self, entry: ConfigEntry) -> bool:
         """Return whether the condition this Repair reports still holds."""
+        if self._barrier_lock is not None:
+            allocator = get_allocator(self.hass)
+            return (
+                allocator is not None
+                and allocator._readoption_barriers.get(entry.entry_id)
+                == self._barrier_lock
+            )
         association = AssociationTuple.from_config(entry.data)
         if association is None:
             return False
@@ -117,9 +137,16 @@ async def async_create_fix_flow(
     issue_id: str,
     data: dict[str, str | int | float | None] | None,
 ) -> RepairsFlow:
-    """Create the lock Fix flow for an unlinked upgrade or a removed lock."""
+    """Create the lock Fix flow for the Repair ``issue_id`` reports."""
     removed_lock = issue_id.startswith(REMOVED_ENTRY_ISSUE_PREFIX)
     entry_id = data.get("entry_id") if isinstance(data, dict) else None
+    if issue_id.startswith(ADOPTION_BARRIER_ISSUE_PREFIX):
+        lock_key = data.get("lock_key") if isinstance(data, dict) else None
+        return KeymasterLockRepairFlow(
+            entry_id if isinstance(entry_id, str) else None,
+            removed_lock=False,
+            barrier_lock=lock_key if isinstance(lock_key, str) and lock_key else "",
+        )
     if not isinstance(entry_id, str):
         for prefix in (ASSOCIATION_ISSUE_PREFIX, REMOVED_ENTRY_ISSUE_PREFIX):
             if issue_id.startswith(prefix):

@@ -20,6 +20,7 @@ from . import reissue
 from .adoption_barriers import ADOPTION_BARRIERS
 from .adoption_barriers import serialize_adoption_barriers
 from .allocator_protocol import AllocatorState
+from .barrier_repairs import sync_barrier_repairs
 from .models import AllocationOwner
 from .models import CycleObservation
 from .models import ForcedReleaseExemption
@@ -354,9 +355,12 @@ async def async_commit_staged_registry(
 
 def _publish_staged_state(allocator: AllocatorState, staged: AllocatorState) -> None:
     """Copy the staged registry and allocator gates into the live instance."""
+    barriers_changed = allocator._readoption_barriers != staged._readoption_barriers
     allocator._registry = staged._registry
     for field in _PROJECTED_FIELDS:
         setattr(allocator, field, copy.deepcopy(getattr(staged, field)))
+    if barriers_changed:
+        sync_barrier_repairs(allocator)
 
 
 def _current_exclusion_snapshot(hass: Any) -> tuple[int, list[dict[str, Any]]]:

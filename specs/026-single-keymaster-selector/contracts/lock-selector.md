@@ -64,7 +64,14 @@ fail-closed rules kept).
 - `keymaster_selected_entry_removed_<rc_entry_id>`: fixable. Same Fix form,
   with the removed target shown and selected. No replacement is chosen
   automatically. Its `description` string becomes a `fix_flow` block.
-- Neither Fix flow aborts because the entry is not loaded.
+- `adoption_barrier_<rc_entry_id>_<lock_key>`: fixable, raised for every
+  adoption barrier, even of a disabled or unloaded entry. It names the
+  entry and the barrier's lock and says new door codes are paused for all
+  entries until that lock is read. The Fix offers the same lock field: "No
+  lock" lifts the barrier and another lock moves it there. Reading the lock,
+  removing the entry or such a change closes it. The lock is part of the ID,
+  so a moved barrier raises a new Repair.
+- No Fix flow aborts because the entry is not loaded.
 - `keymaster_selector_repair_<rc_entry_id>`: never raised. Any existing issue
   is deleted on the first reconcile after upgrade.
 

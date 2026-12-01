@@ -13,6 +13,7 @@ from ..const import DOMAIN
 from ..const import PROTECTED_REGISTRY_STORE
 from ..const import STORE_CODE_REGISTRY_KEY
 from .adoption_barriers import restore_adoption_barriers
+from .barrier_repairs import sync_barrier_repairs
 from .models import ProtectionLoadResult
 from .models import ProtectionLoadState
 from .protected_store import ProtectedRegistryStore
@@ -78,6 +79,7 @@ def _activate_valid_v2(
     _publish_loaded_registry(allocator, registry)
     assert data is not None
     restore_adoption_barriers(allocator, data)
+    sync_barrier_repairs(allocator)
 
 
 async def _activate_legacy_v1(

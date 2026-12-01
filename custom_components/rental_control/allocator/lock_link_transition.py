@@ -35,6 +35,7 @@ from .association_transactions import AssociationTransaction
 from .associations import AssociationChange
 from .associations import AssociationMode
 from .associations import AssociationTuple
+from .barrier_repairs import sync_barrier_repairs
 from .models import AllocationOwner
 from .models import ProtectionAuthorizationState
 from .models import ProtectionLoadResult
@@ -358,6 +359,7 @@ class _Transition:
         if not pending:
             allocator._gate_deadline = 0.0
             allocator._gate_warning_sent = False
+        sync_barrier_repairs(allocator)
 
 
 def _exclusion_provider(

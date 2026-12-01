@@ -8,12 +8,28 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+from homeassistant.config_entries import ConfigEntryDisabler
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers.issue_registry import async_delete_issue
 from homeassistant.helpers.issue_registry import async_get as async_get_issue_registry
 from homeassistant.setup import async_setup_component
+import pytest
 
+from custom_components.rental_control.allocator.allocator import DoorCodeAllocator
 from custom_components.rental_control.allocator.associations import AssociationMode
 from custom_components.rental_control.allocator.associations import AssociationTuple
+from custom_components.rental_control.allocator.barrier_repairs import (
+    ADOPTION_BARRIER_ISSUE_PREFIX,
+)
+from custom_components.rental_control.allocator.barrier_repairs import barrier_issue_id
+from custom_components.rental_control.allocator.lock_link_transition import LockLinkKind
+from custom_components.rental_control.allocator.lock_link_transition import (
+    LockLinkTarget,
+)
+from custom_components.rental_control.allocator.lock_link_transition import (
+    async_commit_lock_link_transition,
+)
+from custom_components.rental_control.const import ALLOCATOR
 from custom_components.rental_control.const import ASSOCIATION_CHOICE_DECIDE_LATER
 from custom_components.rental_control.const import ASSOCIATION_CHOICE_LOCKLESS
 from custom_components.rental_control.const import CONF_ASSOCIATION_ENTRY_CHOICE
@@ -28,6 +44,8 @@ from tests.integration.test_lock_choice import _seeded
 from tests.integration.test_lock_link_transition import _LEGACY_FRONT
 from tests.integration.test_lock_link_transition import E
 from tests.integration.test_lock_link_transition import _owner
+from tests.integration.test_lock_link_transition import _read_lock
+from tests.integration.test_lock_link_transition import _restart
 from tests.integration.test_lock_link_transition import _verified
 
 _NOTIFY = (
@@ -188,3 +206,112 @@ async def test_fix_aborts_when_nothing_needs_fixing(hass: Any, tmp_path: Path) -
         result = await _start(hass, prefix, key)
         assert result["type"] is FlowResultType.ABORT
         assert result["reason"] == "no_longer_needed"
+
+
+async def _barrier_repair(
+    hass: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> DoorCodeAllocator:
+    """Leave the disabled entry's barrier on Back Door after a restart."""
+    allocator, _store, entry = await _seeded(hass, tmp_path, _verified("km-front"))
+    _keymaster(hass, "km-front", "Front Door", "Front Door")
+    _keymaster(hass, "km-back", "Back Door", "Back Door")
+    _keymaster(hass, "km-side", "Side Door", "Side Door")
+    target = LockLinkTarget(AssociationMode.VERIFIED, "km-back", "Back Door")
+    moved = await async_commit_lock_link_transition(
+        allocator, E, _verified("km-front"), target, LockLinkKind.SWITCH
+    )
+    assert moved.committed and moved.transaction is not None
+    hass.config_entries.async_update_entry(
+        entry, data=moved.transaction.changes[0].new.merge_into_config(entry.data)
+    )
+    object.__setattr__(entry, "disabled_by", ConfigEntryDisabler.USER)
+    async_delete_issue(hass, DOMAIN, barrier_issue_id(E, "km-back"))
+
+    restarted = await _restart(hass, tmp_path, monkeypatch)
+    hass.data[DOMAIN][ALLOCATOR] = restarted
+    return restarted
+
+
+def _barrier_issues(hass: Any) -> dict[str, Any]:
+    """Return the open adoption barrier Repairs by ID."""
+    return {
+        issue_id: issue
+        for (domain, issue_id), issue in async_get_issue_registry(hass).issues.items()
+        if domain == DOMAIN and issue_id.startswith(ADOPTION_BARRIER_ISSUE_PREFIX)
+    }
+
+
+async def _open_barrier_fix(hass: Any) -> dict[str, Any]:
+    """Open the Fix flow of the entry's Back Door barrier Repair."""
+    assert await async_setup_component(hass, "repairs", {})
+    hass.config.components.add(DOMAIN)
+    result: dict[str, Any] = await hass.data["repairs"]["flow_manager"].async_init(
+        DOMAIN, context={"issue_id": barrier_issue_id(E, "km-back")}
+    )
+    return result
+
+
+async def test_restored_barrier_of_a_disabled_entry_raises_a_repair(
+    hass: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A restart names the disabled entry and the lock pausing all codes."""
+    restarted = await _barrier_repair(hass, tmp_path, monkeypatch)
+
+    assert restarted._readoption_barriers == {E: "km-back"}
+    issue = _barrier_issues(hass)[barrier_issue_id(E, "km-back")]
+    assert issue.is_fixable and issue.translation_key == "adoption_barrier"
+    assert issue.translation_placeholders == {
+        "entry_name": hass.config_entries.async_get_entry(E).title,
+        "lock_name": "Back Door",
+    }
+
+    await _read_lock(restarted, monkeypatch, "km-back", {})
+
+    assert restarted._readoption_barriers == {}
+    assert _barrier_issues(hass) == {}
+
+
+@pytest.mark.parametrize(
+    ("choice", "barrier"),
+    [(ASSOCIATION_CHOICE_LOCKLESS, None), ("km-side", "km-side")],
+)
+async def test_barrier_fix_moves_or_lifts_the_pause(
+    hass: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    choice: str,
+    barrier: str | None,
+) -> None:
+    """Calendar only lifts the barrier; another lock takes it over."""
+    restarted = await _barrier_repair(hass, tmp_path, monkeypatch)
+    result = await _open_barrier_fix(hass)
+    names, default, _options = _field(result)
+    assert names == [CONF_ASSOCIATION_ENTRY_CHOICE] and default == "km-back"
+    assert result["description_placeholders"]["lock_name"] == "Back Door"
+
+    unchanged = await _submit(hass, result["flow_id"], "km-back")
+    assert unchanged["type"] is FlowResultType.ABORT
+    assert unchanged["reason"] == "lock_unchanged"
+    result = await _open_barrier_fix(hass)
+    result = await _submit(hass, result["flow_id"], choice)
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    if barrier is None:
+        assert restarted._readoption_barriers == {}
+        assert _barrier_issues(hass) == {}
+        return
+    assert restarted._readoption_barriers == {E: barrier}
+    assert set(_barrier_issues(hass)) == {barrier_issue_id(E, barrier)}
+
+
+async def test_removing_the_entry_clears_its_barrier_repair(
+    hass: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A removed entry holds no barrier, so its Repair closes."""
+    restarted = await _barrier_repair(hass, tmp_path, monkeypatch)
+    assert _barrier_issues(hass)
+
+    await restarted.async_mark_entry_removed(E)
+
+    assert restarted._readoption_barriers == {}
+    assert _barrier_issues(hass) == {}
