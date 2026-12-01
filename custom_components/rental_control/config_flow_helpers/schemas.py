@@ -362,3 +362,22 @@ def _lock_choice_fields(context: SchemaBuildContext) -> dict[Any, Any]:
             )
         )
     }
+
+
+def build_lock_choice_schema(
+    hass: HomeAssistant,
+    entry_id: str,
+    entry_data: dict[str, Any],
+    user_input: dict[str, Any] | None,
+) -> probatio.Schema:
+    """Build a form holding only the lock field, as the Options form shows it."""
+    return probatio.Schema(
+        _lock_choice_fields(
+            SchemaBuildContext(
+                hass=hass,
+                user_input=user_input or {},
+                defaults=entry_data,
+                entry_id=entry_id,
+            )
+        )
+    )

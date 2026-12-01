@@ -91,6 +91,9 @@ def resolve_slot_target(
             matches.append((entry_id, coordinator))
     if not lock_matches:
         return None, "unknown_lock"
+    if len({coordinator_lock_key(c) for _, c in lock_matches}) > 1:
+        # One name on two different Keymaster locks cannot pick a lock.
+        return None, "ambiguous_lock"
     if not matches:
         return None, "slot_not_managed"
     if len(matches) > 1:

@@ -20,11 +20,16 @@ from homeassistant.core import HomeAssistant
 from ..allocator.associations import AssociationMode
 from ..allocator.associations import AssociationTuple
 from ..allocator.models import ProtectionAuthorizationState
+from ..const import CONF_PENDING_KEYMASTER_ENTRY_ID
 from ..const import DOMAIN
+from ..const import LOCK_MANAGER
 from ..const import PROTECTED_REGISTRY_STORE
 from ..helpers import configured_lock_entry
+from ..helpers import configured_lock_slug
 from ..keymaster_identity import CapabilityStatus
 from ..keymaster_lifecycle import get_keymaster_lifecycle
+from ..keymaster_runtime import derived_lock_name
+from ..keymaster_runtime import lock_tracking_key
 from ..keymaster_version import KeymasterVersionStatus
 from ..keymaster_version import diagnose_keymaster_version
 from ..reconciliation import DesiredPlan
@@ -75,15 +80,85 @@ def build_reconciliation_diagnostics(
 
 
 def keymaster_status_diagnostics(
-    hass: HomeAssistant, entry: ConfigEntry
+    hass: HomeAssistant, entry: ConfigEntry, coordinator: Any | None = None
 ) -> dict[str, Any]:
     """Return separate allowlisted association, capability, version, and store status."""
     return {
         "association": _association_status_diagnostics(hass, entry),
+        "lock_link": lock_link_diagnostics(hass, entry, coordinator),
         "capabilities": _capability_status_diagnostics(hass, entry),
         "version": _version_status_diagnostics(hass),
         "protection": _protection_status_diagnostics(hass),
     }
+
+
+def lock_link_diagnostics(
+    hass: HomeAssistant, entry: ConfigEntry, coordinator: Any | None = None
+) -> dict[str, Any]:
+    """Return the entry's Keymaster lock link without any door-code data.
+
+    ``runtime_name_current`` is ``None`` when the entry is not loaded and
+    ``False`` when the linked Keymaster lock was renamed since setup.
+    """
+    data = dict(entry.data)
+    association = AssociationTuple.from_config(data)
+    keymaster_entry_id = (
+        association.verified_keymaster_entry_id if association is not None else None
+    )
+    keymaster = (
+        hass.config_entries.async_get_entry(keymaster_entry_id)
+        if keymaster_entry_id is not None
+        else None
+    )
+    if keymaster is not None and keymaster.domain != LOCK_MANAGER:
+        keymaster = None
+    name = derived_lock_name(hass, data)
+    runtime_name = getattr(coordinator, "lockname", None)
+    pending = data.get(CONF_PENDING_KEYMASTER_ENTRY_ID)
+    if not isinstance(pending, str) or not pending:
+        pending = None
+    return {
+        "state": (
+            "pending_link"
+            if pending is not None
+            else _lock_link_state(association, keymaster_entry_id, keymaster)
+        ),
+        "keymaster_entry_id": keymaster_entry_id,
+        "keymaster_title": keymaster.title if keymaster is not None else None,
+        "derived_lock_name": name,
+        "lock_key": lock_tracking_key(data),
+        "runtime_name_current": (
+            configured_lock_slug(name) == runtime_name
+            if coordinator is not None
+            and (runtime_name is None or isinstance(runtime_name, str))
+            else None
+        ),
+        "heal_pending": getattr(coordinator, "lock_link_heal_pending", False) is True,
+        "pending_link": pending,
+    }
+
+
+def _lock_link_state(
+    association: AssociationTuple | None,
+    keymaster_entry_id: str | None,
+    keymaster: ConfigEntry | None,
+) -> str:
+    """Name the entry's lock-link state for diagnostics."""
+    if association is None:
+        return "invalid"
+    if association.mode is AssociationMode.EXPLICIT_LOCKLESS:
+        return "lockless"
+    if association.mode is AssociationMode.LEGACY_UNRESOLVED:
+        if configured_lock_entry(association.legacy_lock_selection_raw) is None:
+            return "lockless"
+        return "unlinked_upgrade"
+    if keymaster_entry_id is None:
+        return "invalid"
+    if keymaster is None:
+        return "removed"
+    if keymaster.disabled_by is not None:
+        return "disabled"
+    return "linked"
 
 
 def _protected_store_for(hass: HomeAssistant) -> Any | None:

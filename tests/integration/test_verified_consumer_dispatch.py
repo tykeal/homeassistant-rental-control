@@ -1617,7 +1617,9 @@ async def test_keymaster_diagnostics_separate_identity_capability_and_version(
     assert keymaster_status["version"]["status"] == "unknown"
     assert keymaster_status["version"]["informational_only"] is True
     assert keymaster_status["protection"]["status"] == "ready"
-    assert _KM_ENTRY_ID not in repr(keymaster_status)
+    # FR-019: only the lock-link report names the linked Keymaster entry.
+    assert keymaster_status["lock_link"]["keymaster_entry_id"] == _KM_ENTRY_ID
+    assert _KM_ENTRY_ID not in repr(dict(keymaster_status, lock_link={}))
     assert all(
         entity_id not in repr(keymaster_status) for entity_id in entity_ids.values()
     )

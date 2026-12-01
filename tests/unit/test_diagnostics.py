@@ -364,7 +364,9 @@ async def test_diagnostics_never_leak_codes_or_guest_names(
     assert "slot_code" not in serialized
     assert "2026-05-01" not in serialized
     assert "identity-a" not in serialized
-    assert "front_door" not in serialized
+    # Only the FR-019 lock-link report names the lock; slot rows do not.
+    without_link = dict(result, keymaster_status={})
+    assert "front_door" not in json.dumps(without_link, cls=ExtendedJSONEncoder)
     assert GUEST_NAME not in result["config"].values()
 
 
@@ -577,3 +579,79 @@ def _without_identity(row: dict[str, Any]) -> dict[str, Any]:
     """Return a row stripped of its per-download identity tokens."""
     tokens = {"identity_key", "desired_identity_key", "persisted_identity_key"}
     return {key: value for key, value in row.items() if key not in tokens}
+
+
+async def test_lock_link_reports_a_linked_lock_without_codes(
+    hass: HomeAssistant,
+) -> None:
+    """A linked entry reports its Keymaster entry, derived name and lock key."""
+    keymaster = MockConfigEntry(
+        domain="keymaster",
+        entry_id="km-front",
+        title="Front Door Lock",
+        data={"lockname": "front_door"},
+    )
+    keymaster.add_to_hass(hass)
+    entry = _entry(hass)
+    hass.config_entries.async_update_entry(
+        entry,
+        data={
+            **entry.data,
+            "association_mode": "verified",
+            "verified_keymaster_entry_id": "km-front",
+            "association_generation": 1,
+            "association_transaction_id": "2" * 32,
+        },
+    )
+    coordinator = _install_coordinator(hass, entry)
+    coordinator.lock_link_heal_pending = True
+    await _allocator(hass)
+
+    result = await async_get_config_entry_diagnostics(hass, entry)
+
+    assert result["keymaster_status"]["lock_link"] == {
+        "state": "linked",
+        "keymaster_entry_id": "km-front",
+        "keymaster_title": "Front Door Lock",
+        "derived_lock_name": "front_door",
+        "lock_key": "km-front",
+        "runtime_name_current": True,
+        "heal_pending": True,
+        "pending_link": None,
+    }
+    assert SECRET_CODE not in json.dumps(result, cls=ExtendedJSONEncoder)
+
+
+@pytest.mark.parametrize(
+    ("changes", "state", "pending"),
+    [
+        ({"pending_keymaster_entry_id": "km-new"}, "pending_link", "km-new"),
+        ({"keymaster_entry_id": "(none)"}, "lockless", None),
+        ({}, "unlinked_upgrade", None),
+        (
+            {
+                "association_mode": "verified",
+                "verified_keymaster_entry_id": "km-gone",
+                "association_generation": 1,
+                "association_transaction_id": "2" * 32,
+            },
+            "removed",
+            None,
+        ),
+    ],
+)
+async def test_lock_link_names_each_state(
+    hass: HomeAssistant, changes: dict[str, Any], state: str, pending: str | None
+) -> None:
+    """Unloaded entries report the link state and pending link from data."""
+    entry = _entry(hass)
+    hass.config_entries.async_update_entry(entry, data={**entry.data, **changes})
+
+    link = (await async_get_config_entry_diagnostics(hass, entry))["keymaster_status"][
+        "lock_link"
+    ]
+
+    assert link["state"] == state
+    assert link["pending_link"] == pending
+    assert link["runtime_name_current"] is None
+    assert link["heal_pending"] is False

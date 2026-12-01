@@ -861,7 +861,10 @@ async def test_entry_repairs_identify_each_entry_and_follow_renames(
             assert issue.translation_key == translation_key
             assert issue.translation_placeholders == {"entry_name": entry.title}
             assert issue.is_persistent
-            fixable = translation_key == "keymaster_association_repair"
+            fixable = translation_key in (
+                "keymaster_association_repair",
+                "keymaster_selected_entry_removed",
+            )
             assert issue.is_fixable is fixable
             assert issue.data == ({"entry_id": entry.entry_id} if fixable else None)
             for filename in (
@@ -1282,7 +1285,8 @@ async def test_removed_selected_keymaster_entry_raises_clearable_repair(
         assert issue is not None
         assert issue.translation_key == "keymaster_selected_entry_removed"
         assert issue.config_entry_id == rc_entry.entry_id
-        assert not issue.is_fixable
+        assert issue.is_fixable
+        assert issue.data == {"entry_id": rc_entry.entry_id}
         assert issue.is_persistent
         assert coordinator.async_update_listeners.call_count == 1
 

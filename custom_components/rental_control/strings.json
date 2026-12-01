@@ -62,32 +62,27 @@
         "step": {
           "associate": {
             "title": "Link {entry_name} to its Keymaster lock",
-            "description": "Rental Control entry **{entry_name}** must be linked to its Keymaster lock before it can manage door codes. Choose the Keymaster lock it uses below (or set **Verified Keymaster configuration** in this entry's Options). If asked, confirm it is still the same physical lock. Calendar tracking keeps working until then.",
+            "description": "Rental Control entry **{entry_name}** was set up before it could record which Keymaster lock it manages. Choose its Keymaster lock below; door codes are paused until you do. Calendar tracking keeps working.",
             "data": {
-              "association_keymaster_entry_choice": "Verified Keymaster configuration",
-              "association_attest_same_original_lock": "I attest this is the same original physical lock"
+              "association_keymaster_entry_choice": "Keymaster lock"
             },
             "data_description": {
-              "association_keymaster_entry_choice": "Normally the same lock as \"Keymaster configuration to manage\" in this entry's Options.",
-              "association_attest_same_original_lock": "Check only if asked: confirms the selected Keymaster lock is the same physical lock that existing door codes were set on."
+              "association_keymaster_entry_choice": "The Keymaster lock this entry manages door codes on. This is the same setting as \"Keymaster lock\" in this entry's Options."
             }
           }
         },
         "error": {
-          "association_unavailable": "The protected association history is not ready; no selection was saved",
-          "association_invalid_history": "Saved association details or lock selector are incomplete or invalid; no association or lock selection was changed. See the saved Keymaster association Repair for guidance on preserving evidence. This release cannot safely reconstruct the association automatically.",
-          "association_repair_required": "The committed association history cannot be verified. No legacy lock selection was saved; reload after the protected registry is available.",
-          "association_replay_required": "A protected association transaction is awaiting configuration projection. Submit again to replay it safely.",
-          "association_conflict": "This association change could transfer or obscure existing work and was not saved",
-          "attestation_required": "Confirm explicitly that this is the same original physical lock to associate legacy work",
-          "attestation_unused": "The same-lock assertion applies only when associating unresolved legacy work",
-          "invalid_association": "The association selection is invalid",
-          "invalid_candidate": "Select an existing, enabled Keymaster configuration"
+          "association_unavailable": "Rental Control is still starting; try again shortly. Nothing was saved.",
+          "association_invalid_history": "Saved lock details for this entry are damaged; nothing was changed. This release cannot safely reconstruct them automatically.",
+          "association_repair_required": "Saved lock history cannot be verified. Nothing was saved; reload after Rental Control finishes starting.",
+          "association_replay_required": "An earlier lock change is still being applied. Submit again to finish it.",
+          "invalid_association": "Choose a lock from the list",
+          "keymaster_entry_disabled": "That Keymaster lock is disabled. Enable it in Keymaster first, or choose another lock."
         },
         "abort": {
           "entry_not_found": "This Rental Control entry no longer exists.",
-          "entry_not_loaded": "This Rental Control entry is not loaded. Reload it and try again.",
-          "no_longer_unresolved": "This entry's Keymaster association is already resolved."
+          "no_longer_needed": "This entry's Keymaster lock no longer needs fixing.",
+          "lock_unchanged": "The Keymaster lock was not changed; this Repair stays open."
         }
       }
     },
@@ -97,7 +92,33 @@
     },
     "keymaster_selected_entry_removed": {
       "title": "Selected Keymaster lock removed for {entry_name}",
-      "description": "Rental Control entry **{entry_name}** has a verified Keymaster association selecting a Keymaster configuration that no longer exists in Home Assistant. Calendar display remains available, but guest door codes are withheld until that Keymaster configuration is restored or another lock (or lockless operation) is selected in this integration's Options. A Keymaster configuration that is only unloaded or retrying setup does not raise this issue."
+      "fix_flow": {
+        "step": {
+          "associate": {
+            "title": "Choose a new Keymaster lock for {entry_name}",
+            "description": "The Keymaster lock that Rental Control entry **{entry_name}** manages was removed from Home Assistant. Choose another lock, or calendar only. Door codes stay paused until you do, or until that Keymaster lock is restored. Codes already on the removed lock are not changed.",
+            "data": {
+              "association_keymaster_entry_choice": "Keymaster lock"
+            },
+            "data_description": {
+              "association_keymaster_entry_choice": "The Keymaster lock this entry manages door codes on. This is the same setting as \"Keymaster lock\" in this entry's Options."
+            }
+          }
+        },
+        "error": {
+          "association_unavailable": "Rental Control is still starting; try again shortly. Nothing was saved.",
+          "association_invalid_history": "Saved lock details for this entry are damaged; nothing was changed. This release cannot safely reconstruct them automatically.",
+          "association_repair_required": "Saved lock history cannot be verified. Nothing was saved; reload after Rental Control finishes starting.",
+          "association_replay_required": "An earlier lock change is still being applied. Submit again to finish it.",
+          "invalid_association": "Choose a lock from the list",
+          "keymaster_entry_disabled": "That Keymaster lock is disabled. Enable it in Keymaster first, or choose another lock."
+        },
+        "abort": {
+          "entry_not_found": "This Rental Control entry no longer exists.",
+          "no_longer_needed": "This entry's Keymaster lock no longer needs fixing.",
+          "lock_unchanged": "The Keymaster lock was not changed; this Repair stays open."
+        }
+      }
     },
     "keymaster_version_outside_support": {
       "title": "Keymaster version is outside tested support",

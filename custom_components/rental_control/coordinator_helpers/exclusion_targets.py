@@ -90,6 +90,9 @@ def _resolve_lock(
     ]
     if not lock_matches:
         return None, REFUSAL_UNKNOWN_LOCK
+    if len({coordinator_lock_key(c) for _, c in lock_matches}) > 1:
+        # One name on two different Keymaster locks cannot pick a lock.
+        return None, REFUSAL_AMBIGUOUS_LOCK
     matches = [candidate for candidate in lock_matches if _manages(candidate[1], slot)]
     if not matches and not excluded:
         matches = [

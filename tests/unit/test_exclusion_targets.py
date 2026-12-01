@@ -110,6 +110,20 @@ def test_disjoint_ranges_resolve_by_slot() -> None:
     assert target.entry_id == "entry-b"
 
 
+def test_one_name_on_two_keymaster_locks_is_ambiguous() -> None:
+    """A lock name shared by entries linked to different locks is refused."""
+    first = _coordinator("front", 1, 5)
+    first.lock_key = "km-one"
+    second = _coordinator("front", 6, 5)
+    second.lock_key = "km-two"
+    hass = _hass({"entry-a": first, "entry-b": second})
+
+    target, refusal = _resolve(hass, lockname="front", slot=2)
+
+    assert target is None
+    assert refusal == exclusion_targets.REFUSAL_AMBIGUOUS_LOCK
+
+
 def test_overlapping_ranges_are_ambiguous() -> None:
     """Two entries genuinely claiming one slot cannot be disambiguated."""
     hass = _hass(

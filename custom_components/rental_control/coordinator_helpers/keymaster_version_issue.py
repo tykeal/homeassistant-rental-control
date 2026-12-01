@@ -41,7 +41,7 @@ _ISSUE_PREFIX: Final = "keymaster_version_"
 ASSOCIATION_ISSUE_PREFIX: Final = "keymaster_association_repair_"
 _INVALID_ASSOCIATION_ISSUE_PREFIX: Final = "keymaster_association_invalid_"
 _SELECTOR_ISSUE_PREFIX: Final = "keymaster_selector_repair_"
-_REMOVED_ENTRY_ISSUE_PREFIX: Final = "keymaster_selected_entry_removed_"
+REMOVED_ENTRY_ISSUE_PREFIX: Final = "keymaster_selected_entry_removed_"
 
 
 def _report_entry_repairs(
@@ -49,9 +49,9 @@ def _report_entry_repairs(
 ) -> None:
     """Create one persistent issue for each affected entry.
 
-    Only the legacy-unresolved association issue has a fix flow.
+    The unlinked-upgrade and removed-lock issues share the lock Fix flow.
     """
-    fixable = prefix == ASSOCIATION_ISSUE_PREFIX
+    fixable = prefix in (ASSOCIATION_ISSUE_PREFIX, REMOVED_ENTRY_ISSUE_PREFIX)
     for entry_id in sorted(entry_ids):
         if hass.config_entries.async_get_entry(entry_id) is None:
             continue
@@ -251,7 +251,7 @@ class KeymasterVersionIssueTracker:
                 "keymaster_association_invalid",
                 invalid_association_entry_ids,
             ),
-            _REMOVED_ENTRY_ISSUE_PREFIX: (
+            REMOVED_ENTRY_ISSUE_PREFIX: (
                 "keymaster_selected_entry_removed",
                 removed_entry_ids,
             ),

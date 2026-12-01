@@ -88,6 +88,24 @@ def test_slot_claimed_by_two_entries_is_ambiguous(hass: HomeAssistant) -> None:
     assert reason == "ambiguous_lock"
 
 
+def test_one_name_on_two_keymaster_locks_is_ambiguous(hass: HomeAssistant) -> None:
+    """A lock name shared by entries linked to different locks is refused."""
+    first = _coordinator(entry_id="entry-a")
+    first.lock_key = "km-one"
+    second = _coordinator(entry_id="entry-b")
+    second.start_slot = 20
+    second.lock_key = "km-two"
+    hass.data[DOMAIN] = {
+        "entry-a": {COORDINATOR: first},
+        "entry-b": {COORDINATOR: second},
+    }
+
+    target, reason = reissue.resolve_slot_target(hass, "front", 10)
+
+    assert target is None
+    assert reason == "ambiguous_lock"
+
+
 def test_slot_target_attaches_live_reservation(hass: HomeAssistant) -> None:
     """A slot occupied by a live reservation resolves to that identity."""
     latest_plan = SimpleNamespace(selected={"identity-a": 10})

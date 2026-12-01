@@ -58,32 +58,27 @@
         "step": {
           "associate": {
             "title": "Lier {entry_name} à sa serrure Keymaster",
-            "description": "L'entrée Rental Control **{entry_name}** doit être liée à sa serrure Keymaster avant de pouvoir gérer les codes de porte. Choisissez ci-dessous la serrure Keymaster qu'elle utilise (ou définissez **Configuration Keymaster vérifiée** dans les options de cette entrée). Si cela vous est demandé, confirmez qu'il s'agit toujours du même verrou physique. Le suivi du calendrier continue de fonctionner d'ici là.",
+            "description": "L'entrée Rental Control **{entry_name}** a été configurée avant de pouvoir enregistrer la serrure Keymaster qu'elle gère. Choisissez sa serrure Keymaster ci-dessous ; les codes de porte sont suspendus d'ici là. Le suivi du calendrier continue de fonctionner.",
             "data": {
-              "association_keymaster_entry_choice": "Configuration Keymaster vérifiée",
-              "association_attest_same_original_lock": "J'atteste qu'il s'agit du même verrou physique d'origine"
+              "association_keymaster_entry_choice": "Serrure Keymaster"
             },
             "data_description": {
-              "association_keymaster_entry_choice": "Normalement la même serrure que « Configuration du Keymaster à gérer » dans les options de cette entrée.",
-              "association_attest_same_original_lock": "Cochez uniquement si cela vous est demandé : confirme que la serrure Keymaster sélectionnée est le même verrou physique sur lequel les codes existants ont été programmés."
+              "association_keymaster_entry_choice": "La serrure Keymaster sur laquelle cette entrée gère les codes de porte. Il s'agit du même réglage que « Serrure Keymaster » dans les options de cette entrée."
             }
           }
         },
         "error": {
-          "association_unavailable": "L'historique protégé des associations n'est pas prêt ; aucune sélection n'a été enregistrée",
-          "association_invalid_history": "Les détails d'association ou le sélecteur de serrure enregistrés sont incomplets ou non valides ; aucune association ni sélection de serrure n'a été modifiée. Consultez la réparation de l'association Keymaster enregistrée pour préserver les preuves. Cette version ne peut pas reconstruire automatiquement l'association en toute sécurité.",
-          "association_repair_required": "L'historique d'association enregistré ne peut pas être vérifié. Aucune sélection de serrure historique n'a été enregistrée ; rechargez après le rétablissement du registre protégé.",
-          "association_replay_required": "Une transaction d'association protégée attend sa projection de configuration. Validez de nouveau pour la rejouer en toute sécurité.",
-          "association_conflict": "Cette modification pourrait transférer ou masquer du travail existant ; elle n'a pas été enregistrée",
-          "attestation_required": "Confirmez explicitement qu'il s'agit du même verrou physique d'origine pour associer les allocations historiques",
-          "attestation_unused": "Cette attestation ne s'applique qu'à l'association d'allocations historiques non résolues",
-          "invalid_association": "La sélection d'association est invalide",
-          "invalid_candidate": "Sélectionnez une configuration Keymaster existante et activée"
+          "association_unavailable": "Rental Control est encore en cours de démarrage ; réessayez dans un instant. Rien n'a été enregistré.",
+          "association_invalid_history": "Les détails de serrure enregistrés pour cette entrée sont endommagés ; rien n'a été modifié. Cette version ne peut pas les reconstruire automatiquement en toute sécurité.",
+          "association_repair_required": "L'historique de serrure enregistré ne peut pas être vérifié. Rien n'a été enregistré ; rechargez une fois Rental Control démarré.",
+          "association_replay_required": "Un changement de serrure précédent est encore en cours d'application. Validez de nouveau pour le terminer.",
+          "invalid_association": "Choisissez une serrure dans la liste",
+          "keymaster_entry_disabled": "Cette serrure Keymaster est désactivée. Activez-la d'abord dans Keymaster, ou choisissez une autre serrure."
         },
         "abort": {
           "entry_not_found": "Cette entrée Rental Control n'existe plus.",
-          "entry_not_loaded": "Cette entrée Rental Control n'est pas chargée. Rechargez-la puis réessayez.",
-          "no_longer_unresolved": "L'association Keymaster de cette entrée est déjà résolue."
+          "no_longer_needed": "La serrure Keymaster de cette entrée n'a plus besoin d'être corrigée.",
+          "lock_unchanged": "La serrure Keymaster n'a pas été modifiée ; cette réparation reste ouverte."
         }
       }
     },
@@ -93,7 +88,33 @@
     },
     "keymaster_selected_entry_removed": {
       "title": "La serrure Keymaster sélectionnée a été supprimée pour {entry_name}",
-      "description": "L'association Keymaster vérifiée de l'entrée Rental Control **{entry_name}** sélectionne une configuration Keymaster qui n'existe plus dans Home Assistant. L’affichage du calendrier reste disponible, mais les codes d'accès des invités ne sont plus publiés jusqu'à ce que cette configuration Keymaster soit restaurée ou qu'une autre serrure (ou le fonctionnement sans serrure) soit sélectionnée dans les options de cette intégration. Une configuration Keymaster simplement déchargée ou en cours de nouvelle tentative de configuration ne déclenche pas ce problème."
+      "fix_flow": {
+        "step": {
+          "associate": {
+            "title": "Choisir une nouvelle serrure Keymaster pour {entry_name}",
+            "description": "La serrure Keymaster gérée par l'entrée Rental Control **{entry_name}** a été supprimée de Home Assistant. Choisissez une autre serrure, ou le calendrier seul. Les codes de porte restent suspendus d'ici là, ou jusqu'à ce que cette serrure Keymaster soit restaurée. Les codes déjà présents sur la serrure supprimée ne sont pas modifiés.",
+            "data": {
+              "association_keymaster_entry_choice": "Serrure Keymaster"
+            },
+            "data_description": {
+              "association_keymaster_entry_choice": "La serrure Keymaster sur laquelle cette entrée gère les codes de porte. Il s'agit du même réglage que « Serrure Keymaster » dans les options de cette entrée."
+            }
+          }
+        },
+        "error": {
+          "association_unavailable": "Rental Control est encore en cours de démarrage ; réessayez dans un instant. Rien n'a été enregistré.",
+          "association_invalid_history": "Les détails de serrure enregistrés pour cette entrée sont endommagés ; rien n'a été modifié. Cette version ne peut pas les reconstruire automatiquement en toute sécurité.",
+          "association_repair_required": "L'historique de serrure enregistré ne peut pas être vérifié. Rien n'a été enregistré ; rechargez une fois Rental Control démarré.",
+          "association_replay_required": "Un changement de serrure précédent est encore en cours d'application. Validez de nouveau pour le terminer.",
+          "invalid_association": "Choisissez une serrure dans la liste",
+          "keymaster_entry_disabled": "Cette serrure Keymaster est désactivée. Activez-la d'abord dans Keymaster, ou choisissez une autre serrure."
+        },
+        "abort": {
+          "entry_not_found": "Cette entrée Rental Control n'existe plus.",
+          "no_longer_needed": "La serrure Keymaster de cette entrée n'a plus besoin d'être corrigée.",
+          "lock_unchanged": "La serrure Keymaster n'a pas été modifiée ; cette réparation reste ouverte."
+        }
+      }
     },
     "keymaster_version_outside_support": {
       "title": "La version de Keymaster est hors du support testé",
