@@ -299,7 +299,8 @@ async def test_switch_releases_old_lock_without_taking_its_slot_locks(
     released = [item for item in data["tombstones"] if item["rc_entry_id"] == E]
     assert [item["resolution_kind"] for item in released] == ["association_released"]
     assert all(item.get("rc_entry_id") != E for item in data["exclusions"])
-    assert allocator._pending_adoption == {OTHER}
+    assert allocator._pending_adoption == {E, OTHER}
+    assert allocator._readoption_barriers == {E: "km-b"}
     assert E not in allocator._pending_adoption_slots
 
     assert outcome.transaction is not None
@@ -504,6 +505,80 @@ async def test_heal_barrier_survives_unload_restart_and_disable(
     assert (
         _durable(hass.data[DOMAIN][PROTECTED_REGISTRY_STORE])["adoption_barriers"] == []
     )
+
+
+@pytest.mark.parametrize(
+    ("old", "kind"),
+    [
+        (_verified("km-a"), LockLinkKind.SWITCH),
+        (_lockless(), LockLinkKind.ADD_LOCK),
+        (_LEGACY_FRONT, LockLinkKind.LINK),
+    ],
+)
+async def test_new_target_lock_stays_gated_until_it_is_read(
+    hass,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    old: AssociationTuple,
+    kind: LockLinkKind,
+) -> None:
+    """A code already on the new lock is never issued before that lock is read."""
+    allocator, store = await _seed(
+        hass,
+        tmp_path,
+        {E: old, OTHER: _lockless()},
+        [("5555", _owner(E, "old-lock", "km-a", 4))]
+        if kind is LockLinkKind.SWITCH
+        else [],
+    )
+    target = LockLinkTarget(VERIFIED, "km-b", "Front Door")
+    assert lock_link_kind(old, target) is (
+        LockLinkKind.CONFIRM if kind is LockLinkKind.LINK else kind
+    )
+    moved = await async_commit_lock_link_transition(allocator, E, old, target, kind)
+    assert moved.committed
+    assert _identities(allocator) == {}
+    assert _durable(store)["adoption_barriers"] == [
+        {"rc_entry_id": E, "lock_key": "km-b"}
+    ]
+    withheld = await allocator.async_allocate(_other_wants("1234", "after-commit"))
+    assert withheld.code is None and withheld.reason == "adoption_pending"
+
+    # The change reloads the entry: neither the unload nor a restart opens it.
+    await allocator.async_unregister_entry(E)
+    withheld = await allocator.async_allocate(_other_wants("1234", "during-reload"))
+    assert withheld.code is None and withheld.reason == "adoption_pending"
+    restarted = await _restart(hass, tmp_path, monkeypatch)
+    withheld = await restarted.async_allocate(_other_wants("1234", "after-restart"))
+    assert withheld.code is None and withheld.reason == "adoption_pending"
+
+    await restarted.async_register_entry(E)
+    await _read_lock(restarted, monkeypatch, "km-b", {"1234": 3})
+    assert restarted._readoption_barriers == {}
+    issued = await restarted.async_allocate(_other_wants("1234", "after-read"))
+    assert issued.code is not None and issued.code != "1234"
+
+
+async def test_switch_to_lockless_drops_the_barrier(hass, tmp_path: Path) -> None:
+    """Leaving a lock replaces the barrier the earlier change recorded."""
+    allocator, store = await _seed(hass, tmp_path, {E: _lockless()}, [])
+    target = LockLinkTarget(VERIFIED, "km-b", "Front Door")
+    added = await async_commit_lock_link_transition(
+        allocator, E, _lockless(), target, LockLinkKind.ADD_LOCK
+    )
+    assert added.committed and allocator._readoption_barriers == {E: "km-b"}
+    assert added.transaction is not None
+    dropped = await async_commit_lock_link_transition(
+        allocator,
+        E,
+        added.transaction.changes[0].new,
+        LockLinkTarget(LOCKLESS, None, None),
+        LockLinkKind.SWITCH,
+    )
+    assert dropped.committed
+    assert allocator._readoption_barriers == {}
+    assert E not in allocator._pending_adoption
+    assert _durable(store)["adoption_barriers"] == []
 
 
 async def test_unavailable_store_or_fenced_confirm_changes_nothing(

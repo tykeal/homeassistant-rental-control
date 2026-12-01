@@ -4,7 +4,8 @@
 
 A lock-link commit can leave an entry on a lock whose programmed codes the
 registry does not record: a heal releases the records of the lock it stays
-on. Until a complete cycle reads that lock, no entry may be issued a code
+on, and a switch, added lock or link points the entry at a lock it has not
+read yet. Until a complete cycle reads that lock, no entry may be issued a code
 that might already sit in it. The commit therefore records a barrier in the
 protected snapshot together with the change. Startup restores it, even for
 a disabled entry, so neither an unload nor a restart opens the gate. Only a

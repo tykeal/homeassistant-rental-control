@@ -318,13 +318,18 @@ class _Transition:
 
     @property
     def barrier(self) -> str | None:
-        """Return the lock whose codes the registry stops recording, if any.
+        """Return the lock whose codes the registry does not record, if any.
 
-        A heal releases the records of the lock the entry stays on.
+        A heal releases the records of the lock the entry stays on; a switch,
+        added lock or link points the entry at a lock it has not read. A
+        confirm keeps its records and a lockless target has no lock.
         """
-        if self.kind is LockLinkKind.HEAL:
-            return self.target.keymaster_entry_id
-        return None
+        if (
+            self.kind is LockLinkKind.CONFIRM
+            or self.target.mode is not AssociationMode.VERIFIED
+        ):
+            return None
+        return self.target.keymaster_entry_id
 
     def publish_state(self) -> None:
         """Reset this entry's adoption state once the commit is acknowledged.
