@@ -34,25 +34,15 @@ from ..const import CONF_TRIM_NAMES
 from ..const import DEFAULT_CODE_LENGTH
 from ..const import DEFAULT_GENERATE
 from ..const import DEFAULT_MAX_NAME_LENGTH
-from ..const import LOCK_ENTRY_NONE
 from ..const import MIN_NAME_LENGTH
 from ..const import REQUEST_TIMEOUT
-from ..helpers import configured_lock_entry
 from .models import FlowValidationResult
 from .models import URLValidationResult
 from .schemas import generator_convert
-from .schemas import lock_entry_convert
 
 # aislop-ignore-file ai-slop/hallucinated-import -- Provided by Home Assistant runtime.
 
 _LOGGER = logging.getLogger("custom_components.rental_control.config_flow")
-
-
-def normalize_lock_entry(value: Any) -> str:
-    """Normalize cleared lock entry values to '(none)'."""
-    if value is None or (isinstance(value, str) and not value.strip()):
-        return LOCK_ENTRY_NONE
-    return str(value)
 
 
 async def validate_submitted_data(
@@ -61,9 +51,6 @@ async def validate_submitted_data(
     """Validate submitted user input while preserving mutation timing."""
     errors: dict[str, str] = {}
     description_placeholders: dict[str, str] = {}
-
-    if CONF_LOCK_ENTRY in user_input:
-        user_input[CONF_LOCK_ENTRY] = normalize_lock_entry(user_input[CONF_LOCK_ENTRY])
 
     if hasattr(flow, "_get_unique_id"):
         errors.update(await flow._get_unique_id(user_input))
@@ -239,16 +226,8 @@ def apply_successful_conversions(flow: Any, user_input: dict[str, Any]) -> None:
     """Apply conversions that only occur when validation has no errors."""
     drop_uninformative_bookings_only(flow, user_input)
 
-    if configured_lock_entry(user_input[CONF_LOCK_ENTRY]) is None:
-        user_input[CONF_LOCK_ENTRY] = None
-
-    if user_input[CONF_LOCK_ENTRY] is not None:
-        user_input[CONF_LOCK_ENTRY] = lock_entry_convert(
-            flow.hass, user_input[CONF_LOCK_ENTRY], True
-        )
-
     if hasattr(flow, "created"):
         user_input[CONF_CREATION_DATETIME] = flow.created
 
-    if user_input[CONF_LOCK_ENTRY]:
+    if user_input.get(CONF_LOCK_ENTRY):
         user_input[CONF_GENERATE] = DEFAULT_GENERATE

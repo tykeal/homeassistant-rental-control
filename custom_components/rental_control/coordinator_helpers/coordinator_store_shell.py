@@ -16,10 +16,12 @@ from homeassistant.util import dt
 from ..const import STORE_FILE_VERSION
 from ..const import STORE_SCHEMA_VERSION
 from ..const import STORE_SLOT_MAPPINGS_KEY
+from ..helpers import configured_lock_slug
 from ..keymaster_identity import resolve_capability
 from ..keymaster_lifecycle import get_keymaster_lifecycle
 from ..keymaster_operations import protected_registry_active
 from ..keymaster_runtime import coordinator_keymaster_runtime_enabled
+from ..keymaster_runtime import coordinator_lock_key
 from ..keymaster_runtime import protected_legacy_unresolved
 from ..reconciliation import DesiredPlan as _DesiredPlan
 from ..reconciliation import ManagedSlot as _ManagedSlot
@@ -106,11 +108,25 @@ class CoordinatorStoreMixin:
             normalized = store_sync.normalize_loaded_store(raw, self._store_meta())
         except Exception:
             normalized = None
-        self._slot_mappings = (
-            normalized
-            if normalized is not None
-            else self._empty_slot_cache("cache_corrupt")
-        )
+        if normalized is None:
+            self._slot_mappings = self._empty_slot_cache("cache_corrupt")
+        elif self._slot_cache_for_other_lock(normalized):
+            self._slot_mappings = self._empty_slot_cache("cache_lock_changed")
+        else:
+            self._slot_mappings = normalized
+
+    def _slot_cache_for_other_lock(self, cache: dict[str, Any]) -> bool:
+        """Return whether a loaded slot cache describes a different lock.
+
+        A lock change committed while this entry was unloaded never ran
+        the loaded rebind that drops the cache, so the cache records the
+        lock it was saved for. A cache from before that record existed is
+        matched by its lock name instead.
+        """
+        if "lock_key" in cache:
+            return bool(cache["lock_key"] != coordinator_lock_key(self))
+        saved = configured_lock_slug(cache.get("lockname"))
+        return saved is not None and saved != configured_lock_slug(self.lockname)
 
     def _store_meta(self) -> tuple[str, str | None, int, int, str]:
         """Return the Store metadata tuple for payload construction."""
@@ -131,6 +147,7 @@ class CoordinatorStoreMixin:
         if self._store is None:
             return
         data = store_sync.build_save_payload(self._slot_mappings, self._store_meta())
+        data["lock_key"] = coordinator_lock_key(self)
         try:
             await self._store.async_save(data)
         except Exception:

@@ -41,7 +41,7 @@ without one are shared infrastructure.
 
 ## Setup
 
-- [ ] T001 Create the implementation worktree
+- [x] T001 Create the implementation worktree
   `/home/tykeal/repos/personal/homeassistant/worktrees/rental-control/026-single-keymaster-selector`
   on branch `026-single-keymaster-selector` from fresh `main`, then record a
   green baseline with `uv run pytest tests/ -x -q`, `uv run ruff check
@@ -65,7 +65,7 @@ the RC entry once and codes resume.
 
 ### Tests (Phase 1)
 
-- [ ] T002 [P] [US5] Create `tests/unit/test_lock_link.py` covering: scoped
+- [x] T002 [P] [US5] Create `tests/unit/test_lock_link.py` covering: scoped
   replay where another RC entry named in the pending chain was deleted
   (research R8a, FR-013); each publication guard in
   `coordinator_code_publication_allowed` (VERIFIED link whose Keymaster
@@ -83,33 +83,33 @@ the RC entry once and codes resume.
   entry is `LOADED`; linked fixtures with a missing, blank or mismatched
   copy loading with the derived name and no commit (FR-015; SC-004 itself is
   met in Phase 3).
-- [ ] T003 [P] [US4] Extend `tests/unit/test_keymaster_runtime.py` for
+- [x] T003 [P] [US4] Extend `tests/unit/test_keymaster_runtime.py` for
   `derived_lock_name` (VERIFIED with an existing entry, missing or blank
   `data["lockname"]` gives `None`, removed entry gives the copy,
   LEGACY_UNRESOLVED gives the copy, lockless gives `None`) and
   `lock_tracking_key` returning the copy's slug for every mode with a lock
   in this phase.
-- [ ] T004 [P] Set the coordinator's setup-time tuple (`lock_link_at_setup`)
+- [x] T004 [P] Set the coordinator's setup-time tuple (`lock_link_at_setup`)
   in the `update_listener` tests of `tests/unit/test_init.py`, and check the
   other direct `update_listener` callers
   (`tests/unit/test_slot_exclusions.py`,
   `tests/unit/test_corrupt_registry_recovery.py`) so they do not take the
   new reload path by accident.
-- [ ] T005 [P] Add a matching `lockname` to the Keymaster entry fixtures
+- [x] T005 [P] Add a matching `lockname` to the Keymaster entry fixtures
   that lack one in `tests/integration/test_verified_slot_lifecycle.py` and
   `tests/integration/test_verified_consumer_dispatch.py`.
-- [ ] T006 [P] [US5] Extend `tests/unit/test_verified_listener_binding.py`:
+- [x] T006 [P] [US5] Extend `tests/unit/test_verified_listener_binding.py`:
   when two Keymaster entries share a lock-name slug, a keypad event is
   attributed only to the entry linked by Keymaster entry ID once the runtime
   name is derived (spec Edge Cases).
 
 ### Implementation (Phase 1)
 
-- [ ] T007 Add `CONF_PENDING_KEYMASTER_ENTRY_ID =
+- [x] T007 Add `CONF_PENDING_KEYMASTER_ENTRY_ID =
   "pending_keymaster_entry_id"` to
   `custom_components/rental_control/const.py` (read in this phase, written
   from Phase 4a).
-- [ ] T008 [US4] In `custom_components/rental_control/keymaster_runtime.py`
+- [x] T008 [US4] In `custom_components/rental_control/keymaster_runtime.py`
   add `derived_lock_name(hass, config)` and `lock_tracking_key(config)`
   (copy's slug for every mode with a lock in this phase; `None` for
   lockless), and extend `coordinator_code_publication_allowed` with the five
@@ -119,7 +119,7 @@ the RC entry once and codes resume.
   `custom_components/rental_control/allocator/reissue_service.py`,
   `custom_components/rental_control/coordinator_helpers/coordinator_setup_shell.py`)
   need no change.
-- [ ] T009 [US5] In
+- [x] T009 [US5] In
   `custom_components/rental_control/coordinator_helpers/coordinator_setup_shell.py`
   and
   `custom_components/rental_control/coordinator_helpers/coordinator_config_shell.py`
@@ -130,11 +130,11 @@ the RC entry once and codes resume.
   False` and `coordinator.lock_link_heal_pending = False`; `update_config`
   leaves those three alone, so only the reconcile can clear a pending heal
   (set for real in Phase 3).
-- [ ] T010 Add an entry filter to `replay_pending_association_transactions`
+- [x] T010 Add an entry filter to `replay_pending_association_transactions`
   in `custom_components/rental_control/coordinator_helpers/config_update.py`
   that projects only the reconciling entry's changes while still checking
   generation order over the whole chain (research R8a).
-- [ ] T011 Create
+- [x] T011 Create
   `custom_components/rental_control/coordinator_helpers/lock_link.py` with
   `async_reconcile_lock_link(hass, entry)`: step 1 replays the store tuple
   into config when the pending chain proves it (scoped by T010); steps 2
@@ -145,7 +145,7 @@ the RC entry once and codes resume.
   example `LockLinkReconcileResult`) whose `heal_pending` flag lets setup,
   which runs it before the coordinator exists, carry a pending heal into the
   coordinator (always `False` until Phase 3).
-- [ ] T012 In
+- [x] T012 In
   `custom_components/rental_control/coordinator_helpers/coordinator_refresh_shell.py`
   (`_async_update_data`) keep VERIFIED entries out of the lockless `elif`
   branch, and call the reconcile on refresh while the pending key or a
@@ -157,7 +157,7 @@ the RC entry once and codes resume.
   `lockname` and `self.lockname` as the new `lock_label` of
   `reissue.CodeResolutionRequest`, and keep `self.lockname` for
   `compute_desired_plan`.
-- [ ] T013 In
+- [x] T013 In
   `custom_components/rental_control/coordinator_helpers/reissue.py` add
   `lock_label` to `CodeResolutionRequest` and `display_name` to
   `ReissueTarget`, and make `remove_pending_ghost_targets` compare a pending
@@ -171,7 +171,7 @@ the RC entry once and codes resume.
   `custom_components/rental_control/coordinator_helpers/generator_divergence.py`,
   `custom_components/rental_control/coordinator_helpers/cycle_requests.py`
   and `RotationGuardTarget` only use `request.lockname` as a key.
-- [ ] T014 In
+- [x] T014 In
   `custom_components/rental_control/coordinator_helpers/exclusion_targets.py`
   (`_resolve_lock`, `_resolve_entity`, `ExclusionTarget.display_name`) and
   `custom_components/rental_control/coordinator_helpers/reissue_targets.py`
@@ -179,7 +179,7 @@ the RC entry once and codes resume.
   lock name against `coordinator.lockname`, but put the matched
   coordinator's `lock_key` in the target and in its `target_key`, and its
   `lockname` in `display_name`.
-- [ ] T015 Pass the lock key to the allocator in
+- [x] T015 Pass the lock key to the allocator in
   `custom_components/rental_control/allocator/services.py`,
   `custom_components/rental_control/allocator/diagnostics.py`
   (`build_cycle_observation`),
@@ -189,7 +189,7 @@ the RC entry once and codes resume.
   responses, the exclusion log line and the `slot:` audit label use the
   target's `display_name`, so callers still see the lock name (contract
   "Service selectors").
-- [ ] T016 In `custom_components/rental_control/__init__.py` call
+- [x] T016 In `custom_components/rental_control/__init__.py` call
   `async_reconcile_lock_link` in `async_setup_entry` before
   `_entry_has_lock`, copy its `heal_pending` result into
   `coordinator.lock_link_heal_pending` right after
@@ -200,13 +200,13 @@ the RC entry once and codes resume.
   options with `preserve_committed_association_tuple`, clear options in the
   same `async_update_entry`, skip `coordinator.update_config`, drop the slot
   cache and schedule a reload (research R4 Runtime).
-- [ ] T017 [US5] In
+- [x] T017 [US5] In
   `custom_components/rental_control/coordinator_helpers/keymaster_version_issue.py`
   (`_handle_config_entry_change`) schedule a reload of each loaded RC entry
   linked to a changed `LOCK_MANAGER` entry whose `data["lockname"]` slug
   differs from its `coordinator.lockname`, remembering the name each reload
   was scheduled for so RC reloads cannot loop (FR-005).
-- [ ] T018 Run T002-T006, then the
+- [x] T018 Run T002-T006, then the
   `specs/026-single-keymaster-selector/quickstart.md` checks (full suite,
   ruff, mypy and pre-commit); commit Phase 1.
 
@@ -228,7 +228,7 @@ scenarios below pass without any flow change.
 
 ### Tests (Phase 2)
 
-- [ ] T019 [P] [US3] Create `tests/unit/test_registry_lock_link_rules.py`
+- [x] T019 [P] [US3] Create `tests/unit/test_registry_lock_link_rules.py`
   with an accept/reject matrix per kind (`switch`, `confirm`, `add_lock`,
   `link`, `heal`): other entries' owners and fences byte-identical; re-key
   that changes any field other than `lockname` and the identity-key lock
@@ -238,17 +238,17 @@ scenarios below pass without any flow change.
   E's observed alias while another entry keeps an unchanged observed owner
   with the same code and slot number on a different lock accepted; an
   add-lock from a lockless entry that still has owners and fences accepted.
-- [ ] T020 [P] Extend `tests/integration/test_registry_snapshot.py`: the
+- [x] T020 [P] Extend `tests/integration/test_registry_snapshot.py`: the
   default `SnapshotCommitHooks.unlocked_released_refs` leaves
   `owner_transition_slots` unchanged, and references outside the set
   (including other entries') are still locked.
-- [ ] T021 [P] Extend `tests/integration/test_association_transactions.py`:
+- [x] T021 [P] Extend `tests/integration/test_association_transactions.py`:
   a confirm whose attestation covers the prior (name-keyed) references is
   rejected; existing history still validates with target-snapshot evidence;
   a development-build envelope with an independent-proof transaction keeps
   history validation and `original_keymaster_entry_for_references` results
   unchanged after a switch and after a confirm (research R4).
-- [ ] T022 [P] [US3] Create `tests/integration/test_lock_link_transition.py`
+- [x] T022 [P] [US3] Create `tests/integration/test_lock_link_transition.py`
   covering: a switch with fenced, unfenced and forced-release owners and
   pending clears (no service call to A, `association_released` tombstones,
   E's exclusions filtered, other entry on A untouched, `had_lock_tracking`
@@ -268,31 +268,31 @@ scenarios below pass without any flow change.
 
 ### Implementation (Phase 2)
 
-- [ ] T023 [P] Add `association_released` to `_RESOLUTION_KINDS` in
+- [x] T023 [P] Add `association_released` to `_RESOLUTION_KINDS` in
   `custom_components/rental_control/allocator/registry_safety_models.py`.
-- [ ] T024 [P] Add `unlocked_released_refs: frozenset[str]` (default empty)
+- [x] T024 [P] Add `unlocked_released_refs: frozenset[str]` (default empty)
   to `SnapshotCommitHooks` in
   `custom_components/rental_control/allocator/registry_snapshot.py` and
   subtract it from the released set only in `owner_transition_slots` in
   `custom_components/rental_control/allocator/registry_snapshot_owner_transitions.py`.
-- [ ] T025 [P] In
+- [x] T025 [P] In
   `custom_components/rental_control/allocator/registry_association_transitions.py`
   make `_legacy_reference_evidence_is_valid` compute expected references
   with `association_references_for_snapshot` on the target snapshot, and
   have `validate_association_history` pass the target data (research R3).
-- [ ] T026 Create
+- [x] T026 Create
   `custom_components/rental_control/allocator/registry_lock_link_rules.py`
   with `lock_link_transition_is_authorized(prior, target)` implementing the
   release, confirm re-key and heal rules for the entry whose association
   change is newly appended (plan Phase 2, research R4 Validator).
-- [ ] T027 In
+- [x] T027 In
   `custom_components/rental_control/allocator/registry_safety_transitions.py`
   (`_validate_ledger_transition`) consult T026 where
   `_owner_release_is_proven` fails and for re-keyed owners that would
   otherwise need a replacement allocation fence, and skip
   `same_slot_alias_transfer_is_safe` for E's released and re-keyed observed
   aliases when the rule authorizes E's transition.
-- [ ] T028 Create
+- [x] T028 Create
   `custom_components/rental_control/allocator/lock_link_transition.py` with
   `async_commit_lock_link_transition(allocator, rc_entry_id, old_tuple,
   target, kind)` and a tuple-only switch classifier usable by replay. Use
@@ -309,13 +309,13 @@ scenarios below pass without any flow change.
   `affected_references` on confirm, computed from the staged snapshot);
   authorize only E's owner changes; return the result and
   `had_lock_tracking`.
-- [ ] T029 In
+- [x] T029 In
   `custom_components/rental_control/coordinator_helpers/config_update.py`
   add the lock-link projection helper that writes the committed tuple and,
   for a switch, drops `CONF_EXCLUDED_SLOTS` in the same
   `async_update_entry`; make the replay from T010 use it with the T028
   switch classifier.
-- [ ] T030 Run T019-T022, then the
+- [x] T030 Run T019-T022, then the
   `specs/026-single-keymaster-selector/quickstart.md` checks (full suite,
   ruff, mypy and pre-commit); commit Phase 2.
 
@@ -338,7 +338,7 @@ after one setup with no operator action.
 
 ### Tests (Phase 3)
 
-- [ ] T031 [US5] Update fixtures and assertions that expect name-keyed
+- [x] T031 [US5] Update fixtures and assertions that expect name-keyed
   owners, aliases, holds, observations or `slot:` keys for verified entries
   to expect the Keymaster entry ID, in
   `tests/integration/test_verified_slot_lifecycle.py`,
@@ -350,7 +350,7 @@ after one setup with no operator action.
   which becomes a linked entry with codes) and
   `tests/integration/test_lockless_end_to_end.py` to expect deletion
   (FR-015).
-- [ ] T032 [P] [US4] Create `tests/integration/test_lock_tracking_key.py`: a
+- [x] T032 [P] [US4] Create `tests/integration/test_lock_tracking_key.py`: a
   Keymaster rename leaves every ledger record, fence and reference unchanged
   and codes resume after the reload (SC-007); a development-build envelope
   with name-keyed VERIFIED owners, aliases and fences heals on load with one
@@ -366,18 +366,18 @@ after one setup with no operator action.
   drops the code after the reload; a linked Keymaster entry that is disabled
   or not loaded withholds codes and resumes them when it loads again
   (FR-017).
-- [ ] T033 [P] Extend `tests/unit/test_keymaster_runtime.py`
+- [x] T033 [P] Extend `tests/unit/test_keymaster_runtime.py`
   (`lock_tracking_key` returns K for VERIFIED; `keymaster_runtime_enabled`
   is true for VERIFIED with an ID and no copy, false for EXPLICIT_LOCKLESS
   with a copy) and `tests/unit/test_adoption_gate_scope.py` (a lockless
   entry with a copy is not in `gate_entries`).
-- [ ] T034 [P] Extend `tests/integration/test_registry_activation.py`:
+- [x] T034 [P] Extend `tests/integration/test_registry_activation.py`:
   `observation_preflight` rejects a VERIFIED observation whose `lockname` is
   not its `keymaster_entry_id` with `observation_not_current`.
-- [ ] T035 [P] Create `tests/unit/test_entry_info.py`: `describe_slot` and
+- [x] T035 [P] Create `tests/unit/test_entry_info.py`: `describe_slot` and
   `describe_owner` show the Keymaster title for an ID key, the key itself
   when that entry was removed, and the name for a legacy slug.
-- [ ] T036 [P] Extend
+- [x] T036 [P] Extend
   `tests/integration/test_verified_identity_performance.py` (Constitution
   VII): record with `record_property`, like the existing cases, the time of
   a refresh and code-generation cycle with the lock key resolved by
@@ -388,7 +388,7 @@ after one setup with no operator action.
 
 ### Implementation (Phase 3)
 
-- [ ] T037 In `custom_components/rental_control/keymaster_runtime.py` make
+- [x] T037 In `custom_components/rental_control/keymaster_runtime.py` make
   `lock_tracking_key` return K for VERIFIED and make
   `keymaster_runtime_enabled` mode-aware (VERIFIED needs only the ID,
   EXPLICIT_LOCKLESS has no lock, LEGACY_UNRESOLVED keeps the copy test);
@@ -396,34 +396,34 @@ after one setup with no operator action.
   (`legacy_runtime_lockname`),
   `custom_components/rental_control/coordinator_helpers/cycle_requests.py`
   and `custom_components/rental_control/keymaster_lifecycle_registry.py`.
-- [ ] T038 [P] In `custom_components/rental_control/allocator/recovery.py`
+- [x] T038 [P] In `custom_components/rental_control/allocator/recovery.py`
   make `entry_has_lock` use `lock_tracking_key` and rename
   `configured_lockname` to `configured_lock_key` for `is_observed` and
   `needs_readoption` (also in `__all__`, and in its importer
   `tests/unit/test_lock_entry_sentinel.py`); give `_entry_has_lock` in
   `custom_components/rental_control/__init__.py` the same mode-aware test.
-- [ ] T039 [P] In
+- [x] T039 [P] In
   `custom_components/rental_control/allocator/registry_mutation.py`
   (`observation_preflight`) reject a VERIFIED observation whose `lockname`
   is not its `keymaster_entry_id`; confirm that observations built by
   `custom_components/rental_control/keymaster_operations.py` carry the lock
   key.
-- [ ] T040 [P] In `custom_components/rental_control/allocator/entry_info.py`
+- [x] T040 [P] In `custom_components/rental_control/allocator/entry_info.py`
   map an ID lock key to the Keymaster entry title in `describe_slot` and
   `describe_owner` (used unchanged by
   `custom_components/rental_control/allocator/conflict_notices.py` and
   `custom_components/rental_control/allocator/adoption_reports.py`).
-- [ ] T041 [US4] In
+- [x] T041 [US4] In
   `custom_components/rental_control/coordinator_helpers/keymaster_version_issue.py`
   stop collecting `selector_repair_entry_ids` and keep
   `_SELECTOR_ISSUE_PREFIX` in the `reconcile()` cleanup map with an empty
   set so existing issues are deleted (FR-015).
-- [ ] T042 [US2] Route the existing LEGACY_UNRESOLVED to VERIFIED commit in
+- [x] T042 [US2] Route the existing LEGACY_UNRESOLVED to VERIFIED commit in
   `custom_components/rental_control/config_flow_helpers/association.py`
   (`apply_association_selection`) through
   `async_commit_lock_link_transition(kind="confirm")`, so no commit leaves a
   VERIFIED entry with name-keyed records (FR-008).
-- [ ] T043 [US4] Implement step 3 (heal) in
+- [x] T043 [US4] Implement step 3 (heal) in
   `custom_components/rental_control/coordinator_helpers/lock_link.py`: for a
   VERIFIED(K) entry with a lock-bound owner whose `lockname` is not K,
   commit `kind="heal"` and project it. When the store is not ready, return
@@ -432,7 +432,7 @@ after one setup with no operator action.
   `coordinator.lock_link_heal_pending`, on refresh the reconcile sets it
   directly, and the refresh retries until the heal commits or proves
   unnecessary, which clears the flag (FR-015a).
-- [ ] T044 Run T031-T036, then the
+- [x] T044 Run T031-T036, then the
   `specs/026-single-keymaster-selector/quickstart.md` checks (full suite,
   ruff, mypy and pre-commit); commit Phase 3.
 
@@ -453,7 +453,7 @@ a switch shows the previous-lock notice.
 
 ### Tests (Phase 4a)
 
-- [ ] T045 [P] [US1] Rewrite the lock and association field cases in
+- [x] T045 [P] [US1] Rewrite the lock and association field cases in
   `tests/unit/test_config_flow.py`, `tests/unit/test_config_flow_schemas.py`
   and `tests/unit/test_config_flow_validation.py` for the single field:
   choices and labels (collision suffix, removed and disabled status labels,
@@ -463,7 +463,7 @@ a switch shows the previous-lock notice.
   `CONF_GENERATE`, and a calendar-only create with no `KeyError` and no
   `CONF_GENERATE`; check the input dicts in
   `tests/unit/test_bookings_only_feed.py`.
-- [ ] T046 [P] [US2] Create `tests/integration/test_lock_choice.py` covering
+- [x] T046 [P] [US2] Create `tests/integration/test_lock_choice.py` covering
   US1 to US3: create with a lock is linked by first load with no Repair and
   no pending key, also after restart (FR-009, SC-003); calendar-only create
   with and without Keymaster; upgrade Options confirm with an unrelated
@@ -480,12 +480,12 @@ a switch shows the previous-lock notice.
   including a chosen Keymaster entry removed or disabled before the first
   load; no association Repair while the pending key exists; registry
   recovery after a lock-to-lockless switch is not blocked by the entry.
-- [ ] T047 Delete `tests/integration/test_association_attestation.py`
+- [x] T047 Delete `tests/integration/test_association_attestation.py`
   (replaced by T046) and prune the attest, conflict, independent-proof and
   hold-creation flow cases from
   `tests/integration/test_association_transactions.py`, keeping the parse
   and replay cases (research R11).
-- [ ] T048 [P] Replace `CONF_ASSOCIATION_ENTRY_CHOICE` and attest form
+- [x] T048 [P] Replace `CONF_ASSOCIATION_ENTRY_CHOICE` and attest form
   inputs in `tests/integration/test_lockless_end_to_end.py`,
   `tests/integration/test_registry_activation.py`,
   `tests/integration/test_verified_association_migration.py` and
@@ -501,24 +501,24 @@ a switch shows the previous-lock notice.
 
 ### Implementation (Phase 4a)
 
-- [ ] T049 In `custom_components/rental_control/const.py` remove
+- [x] T049 In `custom_components/rental_control/const.py` remove
   `CONF_ASSOCIATION_ATTEST_SAME_LOCK` and `ASSOCIATION_CHOICE_NO_CHANGE`,
   and add `ASSOCIATION_CHOICE_DECIDE_LATER = "decide_later"`.
-- [ ] T050 [US1] In
+- [x] T050 [US1] In
   `custom_components/rental_control/config_flow_helpers/association_choices.py`
   add the "No lock / calendar only" and "Decide later (door codes paused)"
   options, status labels for a removed or disabled current target (FR-006a),
   and a slug comparison in `legacy_keymaster_entry_id` (research R6).
-- [ ] T051 [US1] In
+- [x] T051 [US1] In
   `custom_components/rental_control/config_flow_helpers/schemas.py` remove
   the `CONF_LOCK_ENTRY` selector from `_day_lock_fields` and the attest
   boolean from `_association_fields`, show the single field on create and
   Options with the contract defaults, drop the `CONF_LOCK_ENTRY` conversion
   in `_normalize_defaults`, and rewrite `_legacy_preselect` to the slug
   match.
-- [ ] T052 [P] Drop `attest_same_lock` from `AssociationIntent` in
+- [x] T052 [P] Drop `attest_same_lock` from `AssociationIntent` in
   `custom_components/rental_control/config_flow_helpers/association_flow_models.py`.
-- [ ] T053 [US3] Replace `apply_association_selection` with
+- [x] T053 [US3] Replace `apply_association_selection` with
   `apply_lock_choice` in
   `custom_components/rental_control/config_flow_helpers/association.py` and
   `custom_components/rental_control/config_flow_helpers/association_transaction.py`:
@@ -531,14 +531,14 @@ a switch shows the previous-lock notice.
   `legacy_lock_selection_present=False`; remove `lock_entry_convert` calls;
   on a switch with `had_lock_tracking`, create the persistent notification
   `rental_control_previous_lock_<entry_id>` with the contract text (FR-012).
-- [ ] T054 In
+- [x] T054 In
   `custom_components/rental_control/config_flow_helpers/validation.py`
   (`apply_successful_conversions`) delete the whole `CONF_LOCK_ENTRY`
   normalization block and the `lock_entry_convert` import, and decide
   `CONF_GENERATE` with `if user_input.get(CONF_LOCK_ENTRY):`
   (`custom_components/rental_control/config_flow_helpers/steps.py`
   `start_config_flow` keeps calling it).
-- [ ] T055 [US1] In `custom_components/rental_control/config_flow.py` make
+- [x] T055 [US1] In `custom_components/rental_control/config_flow.py` make
   `async_step_user` store `CONF_PENDING_KEYMASTER_ENTRY_ID` and the copy for
   a lock choice and nothing for calendar-only (research R7), route the
   Options lock field through `apply_lock_choice`, and save unrelated fields
@@ -548,12 +548,12 @@ a switch shows the previous-lock notice.
   submitted payload and the `_association_schema` field) and call
   `apply_lock_choice`, so the module still imports after T049 (full rework
   in Phase 5).
-- [ ] T056 In
+- [x] T056 In
   `custom_components/rental_control/coordinator_helpers/config_update.py`
   make `preserve_committed_association_tuple` take `CONF_LOCK_ENTRY` and the
   pending key only from entry data, and make the T029 projection remove
   `CONF_PENDING_KEYMASTER_ENTRY_ID` for any committed lock choice.
-- [ ] T057 [US1] Implement step 2 (deferred link) in
+- [x] T057 [US1] Implement step 2 (deferred link) in
   `custom_components/rental_control/coordinator_helpers/lock_link.py`:
   commit LEGACY gen 0 to VERIFIED(K) with `kind="link"` once the store is
   ready and remove the pending key; drop the key without committing when the
@@ -561,11 +561,11 @@ a switch shows the previous-lock notice.
   was removed or disabled before the first load, still commit the link: the
   entry then behaves like any entry whose lock is removed or disabled (codes
   withheld, removed-entry Repair; spec Edge Cases, FR-017).
-- [ ] T058 [US1] In
+- [x] T058 [US1] In
   `custom_components/rental_control/coordinator_helpers/keymaster_version_issue.py`
   (`_collect_entry_issues`) do not raise the association Repair while
   `CONF_PENDING_KEYMASTER_ENTRY_ID` is present (SC-003).
-- [ ] T059 Run T045-T048, then the
+- [x] T059 Run T045-T048, then the
   `specs/026-single-keymaster-selector/quickstart.md` checks (full suite,
   ruff, mypy and pre-commit); commit Phase 4a.
 
@@ -573,12 +573,12 @@ a switch shows the previous-lock notice.
 
 **Suggested subject**: `Refactor(config): Drop lock-name conversion`
 
-- [ ] T060 Delete `lock_entry_convert` and `available_lock_managers` from
+- [x] T060 Delete `lock_entry_convert` and `available_lock_managers` from
   `custom_components/rental_control/config_flow_helpers/schemas.py` and
   their `_lock_entry_convert` and `_available_lock_managers` re-exports from
   `custom_components/rental_control/config_flow.py` (no test references them
   today).
-- [ ] T061 Run the `specs/026-single-keymaster-selector/quickstart.md`
+- [x] T061 Run the `specs/026-single-keymaster-selector/quickstart.md`
   checks (full suite, ruff, mypy and pre-commit); commit Phase 4b.
 
 **Checkpoint**: US1, US2 (Options path) and US3 complete (MVP).
@@ -595,13 +595,13 @@ ambiguous names.
 
 ### Tests (Phase 5)
 
-- [ ] T062 [P] [US2] Create `tests/unit/test_repairs.py`: the
+- [x] T062 [P] [US2] Create `tests/unit/test_repairs.py`: the
   unlinked-upgrade Fix shows only the lock field with the pre-selected lock,
   links on submit and clears the Repair; `decide_later` aborts unchanged and
   the Repair stays; the removed-entry Fix shows "(removed)", never
   auto-selects a same-name replacement and accepts another lock or lockless
   (FR-016); `no_longer_needed` abort; a save for an unloaded entry commits.
-- [ ] T063 [P] Update `tests/integration/test_verified_slot_lifecycle.py`
+- [x] T063 [P] Update `tests/integration/test_verified_slot_lifecycle.py`
   for the removed-entry issue becoming fixable: the parametrized
   `test_entry_repairs_identify_each_entry_and_follow_renames` assertions
   (`is_fixable`, `issue.data`, `description` versus `fix_flow`, and the Fix
@@ -609,22 +609,22 @@ ambiguous names.
   issue.is_fixable` assertion for `keymaster_selected_entry_removed`; check
   the `keymaster_association_repair_*` assertions in
   `tests/integration/test_refresh_cycle.py` still hold.
-- [ ] T064 [P] Extend `tests/unit/test_diagnostics.py` for the `lock_link`
+- [x] T064 [P] Extend `tests/unit/test_diagnostics.py` for the `lock_link`
   fields (FR-019) with no PIN in the output.
-- [ ] T065 [P] [US5] Extend `tests/unit/test_exclusion_targets.py` and
+- [x] T065 [P] [US5] Extend `tests/unit/test_exclusion_targets.py` and
   `tests/unit/test_reissue_targets.py`: a lock name matched by coordinators
   linked to different Keymaster entry IDs is refused with `ambiguous_lock`.
 
 ### Implementation (Phase 5)
 
-- [ ] T066 [US2] Replace `KeymasterAssociationRepairFlow` in
+- [x] T066 [US2] Replace `KeymasterAssociationRepairFlow` in
   `custom_components/rental_control/repairs.py` with one
   `KeymasterLockRepairFlow` built from the Options schema helpers for
   `keymaster_association_repair_*` and `keymaster_selected_entry_removed_*`
   issues (`async_create_fix_flow` dispatch for both prefixes); rename the
   `no_longer_unresolved` abort to `no_longer_needed` and remove the
   `entry_not_loaded` abort.
-- [ ] T067 [US5] In
+- [x] T067 [US5] In
   `custom_components/rental_control/coordinator_helpers/keymaster_version_issue.py`
   raise the removed-entry issue as fixable and, in this commit, replace
   `issues.keymaster_selected_entry_removed.description` with a `fix_flow`
@@ -633,19 +633,19 @@ ambiguous names.
   `custom_components/rental_control/translations/en.json` and
   `custom_components/rental_control/translations/fr.json`; give
   `keymaster_association_repair` the same abort string.
-- [ ] T068 [P] Add the `lock_link` diagnostics (state, Keymaster entry ID
+- [x] T068 [P] Add the `lock_link` diagnostics (state, Keymaster entry ID
   and title, derived name, lock key, runtime name current, heal pending,
   pending link) in
   `custom_components/rental_control/coordinator_helpers/diagnostics.py`
   (`_association_status_diagnostics` or a sibling) (FR-019).
-- [ ] T069 [P] [US5] In
+- [x] T069 [P] [US5] In
   `custom_components/rental_control/coordinator_helpers/exclusion_targets.py`
   (`_resolve_lock`) and
   `custom_components/rental_control/coordinator_helpers/reissue_targets.py`
   (`resolve_slot_target`) return `ambiguous_lock` when the coordinators
   matching a lock name link to different Keymaster entry IDs (spec edge
   case, research R10).
-- [ ] T070 Run T062-T065, then the
+- [x] T070 Run T062-T065, then the
   `specs/026-single-keymaster-selector/quickstart.md` checks (full suite,
   ruff, mypy and pre-commit); commit Phase 5.
 
@@ -661,7 +661,7 @@ the feature commit).
 
 **Suggested subject**: `Fix(i18n): Add missing translation keys`
 
-- [ ] T071 Add the translation keys that are already missing on `main`, so
+- [x] T071 Add the translation keys that are already missing on `main`, so
   the T072 parity test can pass: `config.step.user.data.code_buffer_after`
   and `code_buffer_before` in
   `custom_components/rental_control/translations/en.json` and
@@ -681,14 +681,14 @@ SC-006), and the release note matches (FR-020).
 
 **Suggested subject**: `Feat(i18n): Describe one Keymaster lock setting`
 
-- [ ] T072 [P] Create `tests/unit/test_translations.py`:
+- [x] T072 [P] Create `tests/unit/test_translations.py`:
   `custom_components/rental_control/strings.json`,
   `custom_components/rental_control/translations/en.json` and
   `custom_components/rental_control/translations/fr.json` have the same key
   set, and no shipped string mentions the attestation, "Verified Keymaster
   configuration", "Keymaster configuration to manage" or the
   `keymaster_selector_repair` issue (SC-006).
-- [ ] T073 Update `custom_components/rental_control/strings.json` and
+- [x] T073 Update `custom_components/rental_control/strings.json` and
   `custom_components/rental_control/translations/en.json`: one field label
   "Keymaster lock" with its description on the create, Options and Repair
   steps; selector options `explicit_lockless` ("No lock / calendar only")
@@ -700,9 +700,9 @@ SC-006), and the release note matches (FR-020).
   `keymaster_entry_id` form labels and the `keymaster_selector_repair`
   issue; reword the association Repair text to the single field and the Fix
   button.
-- [ ] T074 Mirror T073 in
+- [x] T074 Mirror T073 in
   `custom_components/rental_control/translations/fr.json` with French text.
-- [ ] T075 [P] Rewrite the re-link and attest paragraphs of
+- [x] T075 [P] Rewrite the re-link and attest paragraphs of
   `releasenotes/notes/resolve-keymaster-entities.yaml` (FR-020), concise and
   user-facing: existing Keymaster-backed entries are confirmed once by
   selecting **Fix** on the Repair (or saving Options) with their lock
@@ -711,7 +711,7 @@ SC-006), and the release note matches (FR-020).
   another lock (or to no lock) leaves the codes it placed on the old lock in
   place, with a notice to remove them in Keymaster. Keep the Keymaster
   version and downgrade paragraphs. Validate with `uv run reno lint`.
-- [ ] T076 Run T072, then the
+- [x] T076 Run T072, then the
   `specs/026-single-keymaster-selector/quickstart.md` checks (full suite,
   `uv run reno lint`, ruff, mypy and pre-commit); commit Phase 6.
 
@@ -719,14 +719,14 @@ SC-006), and the release note matches (FR-020).
 
 ## Final: Verification and delivery
 
-- [ ] T077 Walk every scenario in [quickstart.md](quickstart.md) against the
+- [x] T077 Walk every scenario in [quickstart.md](quickstart.md) against the
   automated tests; add any missing case in a separate `Test(...)` commit
   rather than amending a phase commit.
-- [ ] T078 Run `uv run pre-commit run --all-files` and `uv run pytest tests/
+- [x] T078 Run `uv run pre-commit run --all-files` and `uv run pytest tests/
   -q`; confirm `git log` shows the seven signed phase commits and the
   `Fix(i18n)` backfill (plus any `Test(...)` follow-ups) with DCO and
   Copilot co-author trailers.
-- [ ] T079 Commit the `tasks.md` checkbox updates in a separate
+- [x] T079 Commit the `tasks.md` checkbox updates in a separate
   `Docs(tasks): ...` commit, open the PR, run the Copilot review loop, get
   CI green and merge.
 

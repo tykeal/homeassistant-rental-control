@@ -15,17 +15,13 @@ from homeassistant.core import callback
 from homeassistant.util import dt
 import probatio
 
-from .allocator.associations import AssociationTuple
+from . import update_listener
 from .config_flow_helpers import schemas as _schemas
-from .config_flow_helpers.association import apply_association_selection
-from .config_flow_helpers.availability import protected_association_backend_registered
+from .config_flow_helpers.association import apply_lock_choice
 from .config_flow_helpers.models import ConfigFormContext
 from .config_flow_helpers.models import FlowTransitionRequest
 from .config_flow_helpers.steps import start_config_flow as _helper_start_config_flow
-from .config_flow_helpers.validation import (
-    normalize_lock_entry as _helper_normalize_lock_entry,
-)
-from .const import CONF_ASSOCIATION_ATTEST_SAME_LOCK
+from .const import ASSOCIATION_CHOICE_LOCKLESS
 from .const import CONF_ASSOCIATION_ENTRY_CHOICE
 from .const import CONF_ASSOCIATION_GENERATION
 from .const import CONF_ASSOCIATION_MODE
@@ -39,13 +35,16 @@ from .const import CONF_DAYS
 from .const import CONF_EVENT_PREFIX
 from .const import CONF_HONOR_EVENT_TIMES
 from .const import CONF_IGNORE_NON_RESERVED
+from .const import CONF_LOCK_ENTRY
 from .const import CONF_MAX_EVENTS
 from .const import CONF_MAX_NAME_LENGTH
+from .const import CONF_PENDING_KEYMASTER_ENTRY_ID
 from .const import CONF_REFRESH_FREQUENCY
 from .const import CONF_SHOULD_UPDATE_CODE
 from .const import CONF_TIMEZONE
 from .const import CONF_TRIM_NAMES
 from .const import CONF_VERIFIED_KEYMASTER_ENTRY_ID
+from .const import COORDINATOR
 from .const import DEFAULT_CHECKIN
 from .const import DEFAULT_CHECKOUT
 from .const import DEFAULT_CODE_BUFFER_AFTER
@@ -60,15 +59,15 @@ from .const import DEFAULT_REFRESH_FREQUENCY
 from .const import DEFAULT_SHOULD_UPDATE_CODE
 from .const import DEFAULT_TRIM_NAMES
 from .const import DOMAIN
+from .const import LOCK_MANAGER
+from .helpers import get_entry_data
 from .util import gen_uuid
 
 # aislop-ignore-file ai-slop/hallucinated-import -- Provided by Home Assistant runtime.
 
 sorted_tz = _schemas.SORTED_TZ
-_available_lock_managers = _schemas.available_lock_managers
 _code_generators = _schemas.code_generators
 _generator_convert = _schemas.generator_convert
-_lock_entry_convert = _schemas.lock_entry_convert
 
 
 class RentalControlFlowHandler(  # type: ignore[call-arg]
@@ -118,6 +117,7 @@ class RentalControlFlowHandler(  # type: ignore[call-arg]
             user_input[CONF_NAME] if user_input else None,
             user_input,
             self.DEFAULTS,
+            validated_input_handler=_handle_create_lock_choice,
         )
 
     @staticmethod
@@ -138,26 +138,6 @@ class RentalControlOptionsFlow(config_entries.OptionsFlow):
         flow_data: dict[str, Any] | None = None
         if self.config_entry.data:
             flow_data = dict(self.config_entry.data)
-        association_fields_submitted = bool(
-            user_input
-            and {
-                CONF_ASSOCIATION_ENTRY_CHOICE,
-                CONF_ASSOCIATION_ATTEST_SAME_LOCK,
-            }.intersection(user_input)
-        )
-        backend_registered = protected_association_backend_registered(self.hass)
-        invalid_association = (
-            AssociationTuple.from_config(self.config_entry.data) is None
-        )
-        committed_association = any(
-            key in self.config_entry.data
-            for key in (
-                CONF_ASSOCIATION_MODE,
-                CONF_ASSOCIATION_GENERATION,
-                CONF_ASSOCIATION_TRANSACTION_ID,
-                CONF_VERIFIED_KEYMASTER_ENTRY_ID,
-            )
-        )
         if user_input is not None:
             user_input = dict(user_input)
             for key in (
@@ -167,15 +147,6 @@ class RentalControlOptionsFlow(config_entries.OptionsFlow):
                 CONF_VERIFIED_KEYMASTER_ENTRY_ID,
             ):
                 user_input.pop(key, None)
-        handler = (
-            _handle_association_selection
-            if backend_registered or invalid_association
-            else (
-                _reject_unprotected_association_selection
-                if association_fields_submitted
-                else (_handle_association_selection if committed_association else None)
-            )
-        )
         return await _start_config_flow(
             self,
             "init",
@@ -183,13 +154,8 @@ class RentalControlOptionsFlow(config_entries.OptionsFlow):
             user_input,
             flow_data,
             self.config_entry.entry_id,
-            validated_input_handler=handler,
+            validated_input_handler=_handle_association_selection,
         )
-
-
-def _normalize_lock_entry(value: Any) -> str:
-    """Normalize cleared lock entry values to '(none)'."""
-    return _helper_normalize_lock_entry(value)
 
 
 def _get_schema(
@@ -283,21 +249,63 @@ async def _start_config_flow(
     )
 
 
+async def _handle_create_lock_choice(
+    flow: Any, user_input: dict[str, Any]
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """Store a new entry's lock choice for its first load to link.
+
+    The protected registry cannot be written for an entry that does not
+    exist yet, so the chosen Keymaster entry is kept as a pending link with
+    its lock-name copy. Calendar-only stores nothing.
+    """
+    submitted = dict(user_input)
+    submitted.pop(CONF_LOCK_ENTRY, None)
+    submitted.pop(CONF_PENDING_KEYMASTER_ENTRY_ID, None)
+    choice = submitted.pop(CONF_ASSOCIATION_ENTRY_CHOICE, ASSOCIATION_CHOICE_LOCKLESS)
+    if choice == ASSOCIATION_CHOICE_LOCKLESS:
+        return submitted, {}
+    candidate = (
+        flow.hass.config_entries.async_get_entry(choice)
+        if isinstance(choice, str)
+        else None
+    )
+    if candidate is None or candidate.domain != LOCK_MANAGER:
+        return user_input, {CONF_ASSOCIATION_ENTRY_CHOICE: "invalid_association"}
+    if candidate.disabled_by is not None:
+        return user_input, {"base": "keymaster_entry_disabled"}
+    lockname = candidate.data.get("lockname")
+    if not isinstance(lockname, str) or not lockname.strip():
+        return user_input, {CONF_ASSOCIATION_ENTRY_CHOICE: "invalid_association"}
+    submitted[CONF_PENDING_KEYMASTER_ENTRY_ID] = choice
+    submitted[CONF_LOCK_ENTRY] = lockname
+    return submitted, {}
+
+
 async def _handle_association_selection(
     flow: Any, user_input: dict[str, Any]
 ) -> tuple[dict[str, Any], dict[str, str]]:
-    """Run association persistence only after all ordinary options validate."""
-    result = await apply_association_selection(flow, user_input)
+    """Apply the lock choice only after all ordinary options validate.
+
+    A committed lock change writes entry data before the Options save
+    does. The loaded entry waits for that save to rebind, so the reload
+    cannot drop the other submitted options.
+    """
+    entry_data = get_entry_data(flow.hass, flow.config_entry.entry_id)
+    coordinator = entry_data.get(COORDINATOR) if entry_data else None
+    if coordinator is not None:
+        coordinator.lock_link_options_pending = True
+    try:
+        result = await apply_lock_choice(flow, user_input)
+    except BaseException:
+        if coordinator is not None:
+            await _release_options_hold(flow, coordinator)
+        raise
+    if result.errors and coordinator is not None:
+        await _release_options_hold(flow, coordinator)
     return result.user_input, result.errors
 
 
-async def _reject_unprotected_association_selection(
-    _flow: Any, user_input: dict[str, Any]
-) -> tuple[dict[str, Any], dict[str, str]]:
-    """Reject explicit association requests when persistence is not available."""
-    field = (
-        CONF_ASSOCIATION_ENTRY_CHOICE
-        if CONF_ASSOCIATION_ENTRY_CHOICE in user_input
-        else CONF_ASSOCIATION_ATTEST_SAME_LOCK
-    )
-    return user_input, {field: "association_unavailable"}
+async def _release_options_hold(flow: Any, coordinator: Any) -> None:
+    """Stop waiting for the Options save and rebind any committed change."""
+    coordinator.lock_link_options_pending = False
+    await update_listener(flow.hass, flow.config_entry)

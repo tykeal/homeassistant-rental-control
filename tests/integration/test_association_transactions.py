@@ -11,7 +11,6 @@ import json
 from pathlib import Path
 from typing import Any
 
-from homeassistant.config_entries import ConfigEntry
 import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
@@ -100,13 +99,11 @@ from custom_components.rental_control.const import CONF_ASSOCIATION_GENERATION
 from custom_components.rental_control.const import CONF_ASSOCIATION_MODE
 from custom_components.rental_control.const import CONF_ASSOCIATION_TRANSACTION_ID
 from custom_components.rental_control.const import CONF_LOCK_ENTRY
+from custom_components.rental_control.const import CONF_PENDING_KEYMASTER_ENTRY_ID
 from custom_components.rental_control.const import CONF_VERIFIED_KEYMASTER_ENTRY_ID
 from custom_components.rental_control.const import DOMAIN
 from custom_components.rental_control.coordinator_helpers.config_update import (
     AssociationApplyState,
-)
-from custom_components.rental_control.coordinator_helpers.config_update import (
-    async_commit_association_transaction,
 )
 from custom_components.rental_control.coordinator_helpers.config_update import (
     preserve_committed_association_tuple,
@@ -221,12 +218,13 @@ def test_tuple_merge_preserves_unrelated_data_and_legacy_presence() -> None:
     assert absent["unrelated_option"] == {"kept": True}
 
 
-def test_options_projection_allows_legacy_selector_and_strips_tuple_injection() -> None:
-    """Uncommitted legacy options stay editable; tuple metadata stays trusted."""
+def test_options_projection_takes_lock_link_only_from_entry_data() -> None:
+    """Options cannot set, change or erase the lock link or its name copy."""
     absent = preserve_committed_association_tuple(
         {"unrelated": "stored"},
         {
-            CONF_LOCK_ENTRY: None,
+            CONF_LOCK_ENTRY: "Back Door",
+            CONF_PENDING_KEYMASTER_ENTRY_ID: "crafted-pending",
             "unrelated": "new",
             CONF_ASSOCIATION_MODE: "verified",
             CONF_VERIFIED_KEYMASTER_ENTRY_ID: "crafted-entry",
@@ -234,18 +232,21 @@ def test_options_projection_allows_legacy_selector_and_strips_tuple_injection() 
             CONF_ASSOCIATION_TRANSACTION_ID: "e" * 32,
         },
     )
-    explicit_none = preserve_committed_association_tuple(
-        {CONF_LOCK_ENTRY: None, "unrelated": "stored"},
+    kept = preserve_committed_association_tuple(
+        {
+            CONF_LOCK_ENTRY: "Front Door",
+            CONF_PENDING_KEYMASTER_ENTRY_ID: "km-a",
+            "unrelated": "stored",
+        },
         {"unrelated": "new"},
     )
 
-    assert absent[CONF_LOCK_ENTRY] is None
-    assert explicit_none[CONF_LOCK_ENTRY] is None
-    assert absent["unrelated"] == explicit_none["unrelated"] == "new"
-    assert CONF_ASSOCIATION_MODE not in absent
-    assert CONF_VERIFIED_KEYMASTER_ENTRY_ID not in absent
-    assert CONF_ASSOCIATION_GENERATION not in absent
-    assert CONF_ASSOCIATION_TRANSACTION_ID not in absent
+    assert absent == {"unrelated": "new"}
+    assert kept == {
+        CONF_LOCK_ENTRY: "Front Door",
+        CONF_PENDING_KEYMASTER_ENTRY_ID: "km-a",
+        "unrelated": "new",
+    }
 
 
 @pytest.mark.parametrize("selector", [123, ["front"], {"lock": "front"}])
@@ -747,37 +748,6 @@ def test_association_sections_reject_duplicate_and_stale_cross_records() -> None
     )
 
 
-class _FakeProtectedStore:
-    """Deterministic acknowledgement boundary for association transactions."""
-
-    def __init__(
-        self,
-        state: ProtectionLoadState = ProtectionLoadState.VALID_V2,
-        *,
-        on_commit=None,
-        transaction_id: str | None = None,
-        generation: int | None = None,
-    ) -> None:
-        """Configure success, ambiguous, or pre-commit outcomes."""
-        self.state = state
-        self.on_commit = on_commit
-        self.transaction_id = transaction_id
-        self.generation = generation
-        self.envelopes: list[dict[str, Any]] = []
-
-    async def async_commit(self, envelope: dict[str, Any]) -> ProtectionLoadResult:
-        """Capture a target envelope and return a sanitized outcome."""
-        self.envelopes.append(envelope)
-        if self.on_commit is not None:
-            self.on_commit()
-        data = envelope["data"]
-        return ProtectionLoadResult(
-            self.state,
-            transaction_id=self.transaction_id or data["transaction_id"],
-            generation=self.generation or data["generation"],
-        )
-
-
 def _rc_entry(
     hass,
     entry_id: str = "rc-1",
@@ -885,31 +855,6 @@ def _durable_v2_envelope() -> dict[str, Any]:
     envelope["data"]["transaction_id"] = _PREVIOUS_TX
     envelope["data"]["generation"] = 1
     return envelope
-
-
-@pytest.mark.parametrize(
-    "state",
-    [
-        ProtectionLoadState.BUSY,
-        ProtectionLoadState.UNAVAILABLE,
-        ProtectionLoadState.PROTECTIVE_UNKNOWN,
-    ],
-)
-async def test_unacknowledged_storage_never_updates_rc_config(hass, state) -> None:
-    """Marker/envelope/finalization uncertainty cannot project a selection."""
-    entry = _rc_entry(hass)
-    store = _FakeProtectedStore(state)
-
-    outcome = await async_commit_association_transaction(
-        hass,
-        store,
-        _base_envelope(),
-        _transaction(),
-    )
-
-    assert outcome is AssociationApplyState.STORAGE_NOT_ACKNOWLEDGED
-    assert AssociationTuple.from_config(entry.data) == _legacy()
-    assert len(store.envelopes) == 1
 
 
 async def test_protected_store_commits_association_only_from_ready_v2(
@@ -2210,94 +2155,6 @@ def test_original_entry_provenance_marks_mixed_known_and_legacy_refs_incomplete(
     assert conflicting_origins.state is OriginalEntryEvidenceState.AMBIGUOUS
 
 
-async def test_config_projection_follows_ack_and_preserves_concurrent_options(
-    hass,
-) -> None:
-    """Only acknowledged envelopes update data; fresh unrelated values survive."""
-    entry = _rc_entry(hass, options={"unrelated_option": "before"})
-    tx = _transaction()
-
-    def concurrent_update() -> None:
-        """Simulate a third-party update while protected I/O is pending."""
-        hass.config_entries.async_update_entry(
-            entry,
-            data={**entry.data, "unrelated": "after"},
-            options={"unrelated_option": "after"},
-        )
-
-    store = _FakeProtectedStore(on_commit=concurrent_update)
-    outcome = await async_commit_association_transaction(
-        hass,
-        store,
-        _base_envelope(),
-        tx,
-    )
-
-    assert outcome is AssociationApplyState.CONFIG_WRITE_SCHEDULED
-    assert entry.data["unrelated"] == "after"
-    assert entry.options["unrelated_option"] == "after"
-    assert AssociationTuple.from_config(entry.data) == tx.changes[0].new
-    assert store.envelopes[0]["data"]["pending_config"] == [tx.to_record()]
-
-
-async def test_entry_disappearing_or_association_change_after_commit_blocks_projection(
-    hass,
-) -> None:
-    """All entries are rechecked after commit, before any multi-entry update."""
-    first = _rc_entry(hass, "rc-1")
-    second = _rc_entry(hass, "rc-2")
-    first_change = _transaction("rc-1", txid=_TX2).changes[0]
-    second_change = _transaction("rc-2", txid=_TX2).changes[0]
-    tx = AssociationTransaction(
-        _TX2,
-        5,
-        _PREVIOUS_TX,
-        (first_change, second_change),
-    )
-
-    def concurrent_association_change() -> None:
-        """Change one association tuple while the protected commit is pending."""
-        hass.config_entries.async_update_entry(
-            second,
-            data={**second.data, CONF_LOCK_ENTRY: "Other Lock"},
-        )
-
-    store = _FakeProtectedStore(on_commit=concurrent_association_change)
-    outcome = await async_commit_association_transaction(
-        hass,
-        store,
-        _base_envelope(),
-        tx,
-    )
-
-    assert outcome is AssociationApplyState.CONFIG_CHANGED
-    assert AssociationTuple.from_config(first.data) == first_change.old
-    assert AssociationTuple.from_config(second.data) != second_change.old
-
-
-async def test_config_update_failure_retains_durable_replay_chain(hass) -> None:
-    """A config update exception leaves the acknowledged tuple chain available."""
-    entry = _rc_entry(hass)
-    tx = _transaction()
-
-    def fail_update(_entry: ConfigEntry, **_kwargs: Any) -> None:
-        """Model a synchronous HA config update failure."""
-        raise OSError("sensitive path and door PIN")
-
-    store = _FakeProtectedStore()
-    outcome = await async_commit_association_transaction(
-        hass,
-        store,
-        _base_envelope(),
-        tx,
-        entry_updater=fail_update,
-    )
-
-    assert outcome is AssociationApplyState.CONFIG_REPLAY_REQUIRED
-    assert AssociationTuple.from_config(entry.data) == tx.changes[0].old
-    assert store.envelopes[0]["data"]["pending_config"] == [tx.to_record()]
-
-
 async def test_restart_replays_only_recorded_prior_tuple_and_keeps_unrelated_options(
     hass,
 ) -> None:
@@ -2323,4 +2180,121 @@ async def test_restart_replays_only_recorded_prior_tuple_and_keeps_unrelated_opt
     assert (
         replay_pending_association_transactions(hass, (tx,))
         is AssociationApplyState.CONFIG_CHANGED
+    )
+
+
+def test_confirm_attestation_must_cover_rekeyed_references() -> None:
+    """A confirm attests the target snapshot's re-keyed references only."""
+    prior = _association_history_data()
+    prior["ledger"]["records"] = [
+        {
+            "encoded_code": encode_code("4729", "legacy-owner-salt"),
+            "encoding_salt_value": "legacy-owner-salt",
+            "owners": [
+                {
+                    "entry_id": "rc-1",
+                    "identity_key": "legacy-owner",
+                    "lockname": "front_door",
+                    "slot": 10,
+                }
+            ],
+        }
+    ]
+    rekeyed = copy.deepcopy(prior)
+    rekeyed["ledger"]["records"][0]["owners"][0]["lockname"] = "km-A"
+    prior_references = association_references_for_snapshot(prior, "rc-1")
+    target_references = association_references_for_snapshot(rekeyed, "rc-1")
+    assert prior_references and target_references
+    assert prior_references != target_references
+
+    stale = _association_history_target(
+        rekeyed, _transaction(affected_references=prior_references)
+    )
+    assert not validate_association_history(prior, stale)
+    current = _association_history_target(
+        rekeyed, _transaction(affected_references=target_references)
+    )
+    assert validate_association_history(prior, current)
+
+
+def test_independent_proof_history_survives_switch_and_confirm() -> None:
+    """Released tombstones keep development-build original-entry proofs."""
+    fence = {
+        "fence_id": "f" * 32,
+        "rc_entry_id": "rc-1",
+        "original_km_entry_id": "km-original",
+        "slot": 10,
+        "owner_ref": "owner-reference",
+        "allocation_ref": "allocation-reference",
+        "created_transaction_id": _PREVIOUS_TX,
+        "created_generation": 4,
+        "fence_type": "allocation",
+    }
+    prior = _association_history_data(pending_fences=[fence])
+    references = association_references_for_snapshot(prior, "rc-1")
+    assert references
+    verified = _verified(_TX2, entry_id="km-original")
+    history = _association_history_target(
+        prior,
+        AssociationTransaction(
+            _TX2,
+            5,
+            _PREVIOUS_TX,
+            (
+                AssociationChange(
+                    "rc-1",
+                    _legacy(),
+                    verified,
+                    references,
+                    "km-original",
+                    references,
+                ),
+            ),
+        ),
+    )
+    assert validate_association_history_evidence(history)
+    original = original_keymaster_entry_for_references(
+        history, "rc-1", references, require_complete_snapshot=False
+    )
+    assert original == "km-original"
+
+    switched = copy.deepcopy(history)
+    switched["pending_fences"] = []
+    switched["tombstones"] = [
+        resolve_fence_to_tombstone(
+            fence,
+            tombstone_id="1" * 32,
+            resolved_transaction_id=_TX3,
+            resolved_generation=6,
+            resolution_kind="association_released",
+            retained_at="2026-11-21T00:00:00+00:00",
+        )
+    ]
+    new = AssociationTuple(True, "Back Door", "km-B", 2, _TX3, AssociationMode.VERIFIED)
+    switched = _association_history_target(
+        switched,
+        AssociationTransaction(
+            _TX3, 6, _TX2, (AssociationChange("rc-1", verified, new),)
+        ),
+    )
+    assert validate_association_history(history, switched)
+    assert validate_association_history_evidence(switched)
+    assert (
+        original_keymaster_entry_for_references(
+            switched, "rc-1", references, require_complete_snapshot=False
+        )
+        == original
+    )
+
+    confirmed = _association_history_target(
+        history,
+        _transaction("rc-2", txid=_TX3, generation=6, predecessor=_TX2),
+    )
+    assert validate_association_history(history, confirmed)
+    assert validate_association_history_evidence(confirmed)
+    assert (
+        original_keymaster_entry_for_references(
+            confirmed, "rc-1", references, require_complete_snapshot=False
+        )
+        == original
     )

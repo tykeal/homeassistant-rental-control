@@ -38,6 +38,7 @@ from custom_components.rental_control.const import COORDINATOR
 from custom_components.rental_control.const import DOMAIN
 from custom_components.rental_control.const import PROTECTED_REGISTRY_STORE
 from custom_components.rental_control.const import STORE_CODE_REGISTRY_KEY
+from custom_components.rental_control.coordinator_helpers import lock_link
 from custom_components.rental_control.keymaster_identity import CapabilityRegistryIndex
 from custom_components.rental_control.keymaster_identity import resolve_capability
 from custom_components.rental_control.keymaster_lifecycle import get_keymaster_lifecycle
@@ -47,6 +48,10 @@ from custom_components.rental_control.keymaster_lifecycle import (
 from custom_components.rental_control.keymaster_lifecycle import (
     stop_keymaster_lifecycle,
 )
+from custom_components.rental_control.keymaster_runtime import (
+    coordinator_code_publication_allowed,
+)
+from custom_components.rental_control.keymaster_runtime import lock_tracking_key
 
 from tests.fixtures import calendar_data
 from tests.integration.helpers import FROZEN_START_OF_DAY
@@ -317,3 +322,68 @@ async def test_lockless_setup_refreshes_calendar_and_generates_codes_with_heartb
     assert coordinator.last_update_success
     assert coordinator.data
     assert heartbeat > 0
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_refresh_with_nothing_pending_skips_the_lock_link_reconcile(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    record_property,
+) -> None:
+    """A routine refresh and code cycle never pays for a lock-link reconcile."""
+    mock_config_entry.add_to_hass(hass)
+    with (
+        aioresponses() as mocked,
+        patch.object(dt_util, "now", return_value=FROZEN_TIME),
+        patch.object(
+            dt_util,
+            "start_of_local_day",
+            return_value=FROZEN_START_OF_DAY,
+        ),
+    ):
+        mocked.get(
+            mock_config_entry.data["url"],
+            status=200,
+            body=calendar_data.AIRBNB_ICS_CALENDAR,
+            repeat=True,
+        )
+        assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+        coordinator = hass.data[DOMAIN][mock_config_entry.entry_id][COORDINATOR]
+        with patch.object(lock_link, "async_reconcile_lock_link") as reconcile:
+            started = perf_counter()
+            await coordinator.async_refresh()
+            elapsed = perf_counter() - started
+    record_property("refresh_cycle_seconds", elapsed)
+    reconcile.assert_not_called()
+    assert coordinator.last_update_success
+    assert coordinator.data
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_linked_lock_key_and_publication_checks_stay_cheap(
+    hass: HomeAssistant, tmp_path, record_property
+) -> None:
+    """ID-keyed lookups and an idle setup reconcile commit and save nothing."""
+    coordinator, store, _entity_ids = await _setup_verified_consumer(
+        hass, tmp_path / ".storage"
+    )
+    allocator = hass.data[DOMAIN][ALLOCATOR]
+    entry = coordinator.config_entry
+    try:
+        started = perf_counter()
+        for _ in range(1000):
+            assert lock_tracking_key(entry.data) == _KM_ENTRY_ID
+            coordinator_code_publication_allowed(coordinator)
+        record_property("lock_key_publication_seconds", perf_counter() - started)
+
+        with (
+            patch.object(store, "async_commit") as commit,
+            patch.object(allocator._store, "async_save") as save,
+        ):
+            result = await lock_link.async_reconcile_lock_link(hass, entry)
+        assert not result.committed and not result.heal_pending
+        commit.assert_not_called()
+        save.assert_not_called()
+    finally:
+        stop_keymaster_lifecycle(hass, entry.entry_id)

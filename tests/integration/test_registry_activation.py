@@ -57,10 +57,9 @@ from custom_components.rental_control.allocator.singleton import get_allocator
 from custom_components.rental_control.allocator.store import code_ref_for
 from custom_components.rental_control.allocator.store import serialize_registry_ledger
 from custom_components.rental_control.config_flow_helpers.association import (
-    apply_association_selection,
+    apply_lock_choice,
 )
 from custom_components.rental_control.const import ALLOCATOR
-from custom_components.rental_control.const import CONF_ASSOCIATION_ATTEST_SAME_LOCK
 from custom_components.rental_control.const import CONF_ASSOCIATION_ENTRY_CHOICE
 from custom_components.rental_control.const import CONF_ASSOCIATION_GENERATION
 from custom_components.rental_control.const import CONF_ASSOCIATION_MODE
@@ -88,6 +87,7 @@ from custom_components.rental_control.keymaster_operations import (
 from tests.integration.test_lockless_end_to_end import _entry as _lockless_entry
 from tests.integration.test_lockless_end_to_end import _setup as _setup_lockless_entry
 from tests.integration.test_verified_consumer_dispatch import _CODE
+from tests.integration.test_verified_consumer_dispatch import _KM_ENTRY_ID
 from tests.integration.test_verified_consumer_dispatch import _OWNER_IDENTITY
 from tests.integration.test_verified_consumer_dispatch import _RC_ENTRY_ID
 from tests.integration.test_verified_consumer_dispatch import _SLOT
@@ -239,7 +239,13 @@ async def test_v1_legacy_owner_is_attested_refenced_before_release_without_repro
 
     Path(hass.config.path(".storage")).mkdir(parents=True, exist_ok=True)
     _clear_registry_fixture(hass)
-    await _write_v1_store(hass, deepcopy(original_allocator._registry))
+    v1_registry = deepcopy(original_allocator._registry)
+    for record in v1_registry.records.values():
+        for owner in record.owners:
+            # v4.0.3 keyed lock records by the slug of the lock name.
+            owner.lockname = "lock_consumer"
+    v1_registry.rebuild_index()
+    await _write_v1_store(hass, v1_registry)
     allocator = DoorCodeAllocator(hass)
     allocator._protection_required = True
     hass.data[DOMAIN][ALLOCATOR] = allocator
@@ -253,11 +259,10 @@ async def test_v1_legacy_owner_is_attested_refenced_before_release_without_repro
     assert migrated.data["pending_fences"] == []
     assert migrated.data["attestations"] == []
 
-    result = await apply_association_selection(
+    result = await apply_lock_choice(
         SimpleNamespace(hass=hass, config_entry=rc_entry),
         {
             CONF_ASSOCIATION_ENTRY_CHOICE: selected_id,
-            CONF_ASSOCIATION_ATTEST_SAME_LOCK: True,
             CONF_LOCK_ENTRY: "lock.consumer",
         },
     )
@@ -282,7 +287,7 @@ async def test_v1_legacy_owner_is_attested_refenced_before_release_without_repro
     await _register_recording_services(hass, store, entity_ids, events)
     observation = CycleObservation(
         entry_id=rc_entry.entry_id,
-        lockname="lock.consumer",
+        lockname=_KM_ENTRY_ID,
         managed_slots=frozenset({_SLOT}),
         observed_codes={_CODE: _SLOT},
         unreadable_slots=frozenset(),
@@ -314,7 +319,7 @@ async def test_v1_legacy_owner_is_attested_refenced_before_release_without_repro
 
     empty_observation = CycleObservation(
         entry_id=rc_entry.entry_id,
-        lockname="lock.consumer",
+        lockname=_KM_ENTRY_ID,
         managed_slots=frozenset({_SLOT}),
         observed_codes={},
         unreadable_slots=frozenset(),
@@ -730,7 +735,7 @@ async def test_noop_protected_cycle_withholds_code_after_authorization_changes(
     monkeypatch.setattr(issuance, "async_commit_staged_registry", revoke_before_commit)
     observation = CycleObservation(
         entry_id=_RC_ENTRY_ID,
-        lockname="lock.consumer",
+        lockname=_KM_ENTRY_ID,
         managed_slots=frozenset({_SLOT}),
         observed_codes={_CODE: _SLOT},
         unreadable_slots=frozenset(),
@@ -742,7 +747,7 @@ async def test_noop_protected_cycle_withholds_code_after_authorization_changes(
         identity_key=_OWNER_IDENTITY,
         preferred_code=_CODE,
         code_length=len(_CODE),
-        lockname="lock.consumer",
+        lockname=_KM_ENTRY_ID,
         slot=_SLOT,
     )
     try:
@@ -1295,7 +1300,7 @@ async def test_v1_activation_write_failures_stay_protective_unknown(
             identity_key=_OWNER_IDENTITY,
             preferred_code=_CODE,
             code_length=len(_CODE),
-            lockname="lock.consumer",
+            lockname=_KM_ENTRY_ID,
             slot=_SLOT,
         )
     )
@@ -1307,7 +1312,7 @@ async def test_v1_activation_write_failures_stay_protective_unknown(
             identity_key="new-activation-reservation",
             preferred_code="9384",
             code_length=4,
-            lockname="lock.consumer",
+            lockname=_KM_ENTRY_ID,
             slot=_SLOT + 1,
         )
     )
@@ -1317,7 +1322,7 @@ async def test_v1_activation_write_failures_stay_protective_unknown(
         CycleRequest(
             observation=CycleObservation(
                 _RC_ENTRY_ID,
-                "lock.consumer",
+                _KM_ENTRY_ID,
                 frozenset({_SLOT}),
                 {},
                 frozenset(),
@@ -1330,14 +1335,14 @@ async def test_v1_activation_write_failures_stay_protective_unknown(
                     identity_key="cycle-activation-reservation",
                     preferred_code="9384",
                     code_length=4,
-                    lockname="lock.consumer",
+                    lockname=_KM_ENTRY_ID,
                     slot=_SLOT,
                 )
             ],
             active_keys={"cycle-activation-reservation"},
             forced_reissues=(
                 ForcedReissueDirective(
-                    _RC_ENTRY_ID, _OWNER_IDENTITY, "lock.consumer", _SLOT
+                    _RC_ENTRY_ID, _OWNER_IDENTITY, _KM_ENTRY_ID, _SLOT
                 ),
             ),
         )
@@ -1413,7 +1418,7 @@ async def test_missing_protection_store_blocks_allocator_and_clear_consumers(
             identity_key="new-reservation",
             preferred_code="9384",
             code_length=4,
-            lockname="lock.consumer",
+            lockname=_KM_ENTRY_ID,
             slot=_SLOT + 1,
         )
     )
@@ -1426,7 +1431,7 @@ async def test_missing_protection_store_blocks_allocator_and_clear_consumers(
             identity_key=_OWNER_IDENTITY,
             preferred_code=_CODE,
             code_length=len(_CODE),
-            lockname="lock.consumer",
+            lockname=_KM_ENTRY_ID,
             slot=_SLOT,
         )
     )
@@ -1438,7 +1443,7 @@ async def test_missing_protection_store_blocks_allocator_and_clear_consumers(
             identity_key=_OWNER_IDENTITY,
             preferred_code="9384",
             code_length=4,
-            lockname="lock.consumer",
+            lockname=_KM_ENTRY_ID,
             slot=_SLOT,
             observed_code=_CODE,
         )
@@ -1449,7 +1454,7 @@ async def test_missing_protection_store_blocks_allocator_and_clear_consumers(
         CycleRequest(
             observation=CycleObservation(
                 _RC_ENTRY_ID,
-                "lock.consumer",
+                _KM_ENTRY_ID,
                 frozenset({_SLOT}),
                 {},
                 frozenset(),
@@ -1462,14 +1467,14 @@ async def test_missing_protection_store_blocks_allocator_and_clear_consumers(
                     identity_key="missing-store-cycle-reservation",
                     preferred_code="9384",
                     code_length=4,
-                    lockname="lock.consumer",
+                    lockname=_KM_ENTRY_ID,
                     slot=_SLOT,
                 )
             ],
             active_keys={"missing-store-cycle-reservation"},
             forced_reissues=(
                 ForcedReissueDirective(
-                    _RC_ENTRY_ID, _OWNER_IDENTITY, "lock.consumer", _SLOT
+                    _RC_ENTRY_ID, _OWNER_IDENTITY, _KM_ENTRY_ID, _SLOT
                 ),
             ),
         )
@@ -1771,7 +1776,7 @@ async def test_failed_v2_commit_restarts_with_owner_hold_and_clear_fence(
             identity_key="post-boundary-new-owner",
             preferred_code="9384",
             code_length=4,
-            lockname="lock.consumer",
+            lockname=_KM_ENTRY_ID,
             slot=_SLOT + 1,
         )
     )
@@ -1781,7 +1786,7 @@ async def test_failed_v2_commit_restarts_with_owner_hold_and_clear_fence(
             identity_key=_OWNER_IDENTITY,
             preferred_code=_CODE,
             code_length=len(_CODE),
-            lockname="lock.consumer",
+            lockname=_KM_ENTRY_ID,
             slot=_SLOT,
         )
     )
@@ -1791,7 +1796,7 @@ async def test_failed_v2_commit_restarts_with_owner_hold_and_clear_fence(
             identity_key="second-new-owner",
             preferred_code="9385",
             code_length=4,
-            lockname="lock.consumer",
+            lockname=_KM_ENTRY_ID,
             slot=_SLOT + 3,
         )
     )
@@ -1810,7 +1815,7 @@ async def test_failed_v2_commit_restarts_with_owner_hold_and_clear_fence(
             identity_key=_OWNER_IDENTITY,
             preferred_code="9384",
             code_length=4,
-            lockname="lock.consumer",
+            lockname=_KM_ENTRY_ID,
             slot=_SLOT,
             observed_code=_CODE,
         )
@@ -1820,7 +1825,7 @@ async def test_failed_v2_commit_restarts_with_owner_hold_and_clear_fence(
         CycleRequest(
             observation=CycleObservation(
                 _RC_ENTRY_ID,
-                "lock.consumer",
+                _KM_ENTRY_ID,
                 frozenset({_SLOT}),
                 {},
                 frozenset(),
@@ -1833,14 +1838,14 @@ async def test_failed_v2_commit_restarts_with_owner_hold_and_clear_fence(
                     identity_key="post-boundary-cycle-owner",
                     preferred_code="9384",
                     code_length=4,
-                    lockname="lock.consumer",
+                    lockname=_KM_ENTRY_ID,
                     slot=_SLOT,
                 )
             ],
             active_keys={"post-boundary-cycle-owner"},
             forced_reissues=(
                 ForcedReissueDirective(
-                    _RC_ENTRY_ID, _OWNER_IDENTITY, "lock.consumer", _SLOT
+                    _RC_ENTRY_ID, _OWNER_IDENTITY, _KM_ENTRY_ID, _SLOT
                 ),
             ),
         )
@@ -1898,3 +1903,39 @@ async def test_failed_v2_commit_restarts_with_owner_hold_and_clear_fence(
         for fence in recovered_data["pending_fences"]
     )
     assert events == []
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_verified_observation_keyed_by_lock_name_is_not_current(
+    hass, tmp_path: Path
+) -> None:
+    """A linked entry's observation must be keyed by its Keymaster entry ID."""
+    from custom_components.rental_control.allocator.registry_mutation import (
+        observation_preflight,
+    )
+
+    await _setup_verified_consumer(hass, tmp_path / ".storage")
+    allocator = get_allocator(hass)
+    assert allocator is not None
+    lifecycle = get_keymaster_lifecycle(hass, _RC_ENTRY_ID)
+    assert lifecycle is not None
+    try:
+
+        def observation(lockname: str) -> CycleObservation:
+            """Build a current observation under the given lock key."""
+            return CycleObservation(
+                entry_id=_RC_ENTRY_ID,
+                lockname=lockname,
+                managed_slots=frozenset({_SLOT}),
+                observed_codes={},
+                unreadable_slots=frozenset(),
+                keymaster_entry_id=lifecycle.keymaster_entry_id,
+                keymaster_generation=lifecycle.generation,
+            )
+
+        assert observation_preflight(allocator, [observation(_KM_ENTRY_ID)]) is None
+        refused = observation_preflight(allocator, [observation("lock_consumer")])
+        assert refused is not None
+        assert refused.state is ProtectionLoadState.UNAVAILABLE
+    finally:
+        stop_keymaster_lifecycle(hass, _RC_ENTRY_ID)

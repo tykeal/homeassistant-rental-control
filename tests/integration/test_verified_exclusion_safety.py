@@ -10,14 +10,9 @@ from types import SimpleNamespace
 from typing import Any
 from typing import cast
 
-from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import ServiceCall
 import pytest
-from pytest_homeassistant.common import MockConfigEntry
 
-from custom_components.rental_control.allocator.association_references import (
-    association_references_for_snapshot,
-)
 from custom_components.rental_control.allocator.exclusion_service import (
     _handle_set_slot_exclusion_call,
 )
@@ -26,12 +21,6 @@ from custom_components.rental_control.allocator.reissue_preview import (
     observe_managed_slots_without_mutation,
 )
 from custom_components.rental_control.allocator.singleton import get_allocator
-from custom_components.rental_control.config_flow_helpers.association import (
-    apply_association_selection,
-)
-from custom_components.rental_control.const import CONF_ASSOCIATION_ATTEST_SAME_LOCK
-from custom_components.rental_control.const import CONF_ASSOCIATION_ENTRY_CHOICE
-from custom_components.rental_control.const import LOCK_MANAGER
 from custom_components.rental_control.coordinator_helpers.cycle_requests import (
     build_cycle_observation,
 )
@@ -219,15 +208,14 @@ async def test_exclusion_is_gate_only_and_preserves_protected_guest_fence(
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
-async def test_exclusion_withdrawal_preserves_rebind_hold_and_adopted_claim(
+async def test_exclusion_withdrawal_preserves_adopted_claim(
     hass, tmp_path: Path
 ) -> None:
-    """Config-only exclusion withdrawal cannot erase cross-entry safety holds."""
+    """Config-only exclusion withdrawal cannot erase protected claim state."""
     coordinator, store, _entity_ids = await _setup_verified_consumer(
         hass, tmp_path / ".storage"
     )
     coordinator.lockname = "lock.consumer"
-    entry = coordinator.config_entry
     excluded_slot = _SLOT + 5
     assert persist_excluded_slots(
         hass, _RC_ENTRY_ID, {excluded_slot: "unreadable before rebind"}
@@ -245,36 +233,9 @@ async def test_exclusion_withdrawal_preserves_rebind_hold_and_adopted_claim(
         ),
     )
     assert allocation is not None
-    baseline = store.loaded_result
-    assert baseline is not None and baseline.data is not None
-    references = association_references_for_snapshot(baseline.data, _RC_ENTRY_ID)
-    assert references
-
-    replacement = MockConfigEntry(
-        domain=LOCK_MANAGER,
-        title="Replacement Front Door",
-        entry_id="replacement-keymaster-exclusion",
-        data={"lock_entity_id": "lock.replacement_front_door"},
-    )
-    replacement.add_to_hass(hass)
-    replacement._async_set_state(hass, ConfigEntryState.LOADED, None)
-    await apply_association_selection(
-        SimpleNamespace(hass=hass, config_entry=entry),
-        {
-            CONF_ASSOCIATION_ENTRY_CHOICE: replacement.entry_id,
-            CONF_ASSOCIATION_ATTEST_SAME_LOCK: False,
-        },
-    )
-
     before_withdrawal = store.loaded_result
     assert before_withdrawal is not None and before_withdrawal.data is not None
     protected_before = deepcopy(before_withdrawal.data)
-    holds = protected_before["holds"]
-    assert len(holds) == 1
-    assert holds[0]["kind"] == "association_rebind"
-    assert holds[0]["original_km_entry_id"] == _KM_ENTRY_ID
-    assert holds[0]["selected_keymaster_entry_id"] == replacement.entry_id
-    assert holds[0]["claim_references"] == list(references)
     assert protected_before["ledger"]["records"][0]["owners"][0]["origin"] == "adopted"
 
     withdrawal = await _handle_set_slot_exclusion_call(

@@ -1,371 +1,203 @@
 # SPDX-FileCopyrightText: 2026 Andrew Grimberg <tykeal@bardicgrove.org>
 # SPDX-License-Identifier: Apache-2.0
-"""Fail-closed config-flow handling for verified Keymaster associations."""
+"""Apply the Keymaster lock choice from the Options and Repair flows."""
 
 from __future__ import annotations
 
 from typing import Any
 
+from homeassistant.components.persistent_notification import async_create
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant
 
-from ..allocator.association_references import has_known_original_safety_record
-from ..allocator.association_references import original_keymaster_entry_for_references
-from ..allocator.association_transactions import AssociationTransaction
 from ..allocator.associations import AssociationMode
 from ..allocator.associations import AssociationTuple
-from ..allocator.models import ProtectionAuthorizationState
+from ..allocator.entry_info import lock_label
+from ..allocator.lock_link_transition import LockLinkKind
+from ..allocator.lock_link_transition import LockLinkTarget
+from ..allocator.lock_link_transition import async_commit_lock_link_transition
+from ..allocator.lock_link_transition import lock_link_kind
 from ..allocator.models import ProtectionLoadResult
-from ..allocator.models import ProtectionLoadState
 from ..allocator.singleton import get_allocator
+from ..const import ASSOCIATION_CHOICE_DECIDE_LATER
 from ..const import ASSOCIATION_CHOICE_LOCKLESS
-from ..const import ASSOCIATION_CHOICE_NO_CHANGE
-from ..const import CONF_ASSOCIATION_ATTEST_SAME_LOCK
 from ..const import CONF_ASSOCIATION_ENTRY_CHOICE
-from ..const import CONF_LOCK_ENTRY
-from ..const import DOMAIN
-from ..const import LOCK_ENTRY_NONE
+from ..const import CONF_PENDING_KEYMASTER_ENTRY_ID
 from ..const import LOCK_MANAGER
-from ..const import PROTECTED_REGISTRY_STORE
-from ..const import STORE_CODE_REGISTRY_KEY
+from ..const import NAME
 from ..coordinator_helpers.config_update import AssociationApplyState
-from ..coordinator_helpers.config_update import async_commit_association_transaction
+from ..coordinator_helpers.config_update import project_lock_link
 from ..coordinator_helpers.config_update import replay_pending_association_transactions
+from ..coordinator_helpers.lock_link import pending_transactions
+from ..coordinator_helpers.lock_link import ready_protected_store
 from ..helpers import configured_lock_entry
 from .association_flow_models import AssociationFlowResult
-from .association_flow_models import AssociationIntent
-from .association_transaction import build_association_transaction
-from .schemas import lock_entry_convert
+
+# aislop-ignore-file ai-slop/hallucinated-import -- Provided by Home Assistant runtime.
+
+PREVIOUS_LOCK_NOTIFICATION_PREFIX = "rental_control_previous_lock_"
 
 
-async def apply_association_selection(
+async def apply_lock_choice(
     flow: Any, user_input: dict[str, Any]
 ) -> AssociationFlowResult:
-    """Acknowledge association state before exposing its options projection."""
-    allocator = get_allocator(flow.hass)
-    if allocator is not None and allocator._protection_required:
-        async with allocator._mutation_lock:
-            return await _apply_association_selection(flow, user_input)
-    return await _apply_association_selection(flow, user_input)
+    """Commit the submitted lock choice before the flow saves anything else.
 
-
-async def _apply_association_selection(
-    flow: Any, user_input: dict[str, Any]
-) -> AssociationFlowResult:
-    """Run validation and durable association transition under its coordinator."""
-    intent_or_result = _build_intent(flow, user_input)
-    if isinstance(intent_or_result, AssociationFlowResult):
-        return intent_or_result
-    intent = intent_or_result
-    if not intent.changes_tuple:
-        return _unchanged_association_result(flow, intent)
-
-    protected = _ready_protected_store(flow)
-    if protected is None:
-        if intent.old.mode is not AssociationMode.LEGACY_UNRESOLVED:
-            return _association_error(
-                user_input,
-                "association_repair_required",
-                field=CONF_LOCK_ENTRY,
-            )
-        return _association_error(user_input, "association_unavailable")
-    protected_store, loaded = protected
-    if not isinstance(loaded.data, dict):
-        return _association_error(user_input, "association_unavailable")
-    replay_state = _replay_pending_projection(flow, loaded)
-    if replay_state not in {
-        None,
-        AssociationApplyState.CONFIG_ALREADY_CURRENT,
-    }:
-        return _association_error(user_input, "association_replay_required")
-
-    reference_reader = getattr(
-        protected_store, "association_references_for_entry", None
-    )
-    if not callable(reference_reader):
-        return _association_error(user_input, "association_unavailable")
-    affected_references = reference_reader(intent.rc_entry_id)
-    if affected_references is None:
-        return _association_error(user_input, "association_unavailable")
-    original_entry, evidence_error = _independent_original_entry(
-        intent,
-        loaded.data,
-        tuple(affected_references),
-    )
-    if evidence_error is not None:
-        return evidence_error
-
-    transaction = build_association_transaction(
-        intent,
-        loaded,
-        tuple(affected_references),
-        independently_proven_original=original_entry,
-    )
-    if isinstance(transaction, AssociationFlowResult):
-        return transaction
-    base_envelope = {
-        "version": 2,
-        "minor_version": 1,
-        "key": STORE_CODE_REGISTRY_KEY,
-        "data": loaded.data,
-    }
-    outcome = await async_commit_association_transaction(
-        flow.hass,
-        protected_store,
-        base_envelope,
-        transaction,
-    )
-    if outcome in {
-        AssociationApplyState.CONFIG_CHANGED,
-        AssociationApplyState.CONFIG_REPLAY_REQUIRED,
-    }:
-        return _association_error(user_input, "association_replay_required")
-    if outcome is not AssociationApplyState.CONFIG_WRITE_SCHEDULED:
-        return _association_error(user_input, "association_unavailable")
-    return AssociationFlowResult(intent.submitted, {})
-
-
-def _unchanged_association_result(
-    flow: Any,
-    intent: AssociationIntent,
-) -> AssociationFlowResult:
-    """Keep unrelated options usable while replaying any known config chain."""
-    protected = _ready_protected_store(flow)
-    if protected is None:
-        return AssociationFlowResult(intent.submitted, {})
-    _protected_store, loaded = protected
-    if not isinstance(loaded.data, dict):
-        return _association_error(intent.form_input, "association_unavailable")
-    replay_state = _replay_pending_projection(flow, loaded)
-    if replay_state not in {
-        None,
-        AssociationApplyState.CONFIG_ALREADY_CURRENT,
-    }:
-        return _association_error(intent.form_input, "association_replay_required")
-    return AssociationFlowResult(intent.submitted, {})
-
-
-def _independent_original_entry(
-    intent: AssociationIntent,
-    data: dict[str, Any],
-    affected_references: tuple[str, ...],
-) -> tuple[str | None, AssociationFlowResult | None]:
-    """Require known history to match all exact references, never retarget it."""
-    if intent.old.mode is AssociationMode.VERIFIED:
-        return None, None
-    known_original = has_known_original_safety_record(data, intent.rc_entry_id)
-    original_entry = original_keymaster_entry_for_references(
-        data, intent.rc_entry_id, affected_references
-    )
-    if known_original is None or (
-        known_original and original_entry != intent.keymaster_entry_id
-    ):
-        return None, _association_error(
-            intent.form_input,
-            "association_conflict",
-        )
-    return original_entry, None
-
-
-def _replay_pending_projection(
-    flow: Any, loaded: ProtectionLoadResult
-) -> AssociationApplyState | None:
-    """Replay only the exact durable transaction chain, if one is present."""
-    if not isinstance(loaded.data, dict):
-        return AssociationApplyState.CONFIG_REPLAY_REQUIRED
-    pending = loaded.data.get("pending_config")
-    if not isinstance(pending, list):
-        return AssociationApplyState.CONFIG_REPLAY_REQUIRED
-    transactions: list[AssociationTransaction] = []
-    for record in pending:
-        transaction = AssociationTransaction.from_record(record)
-        if transaction is None:
-            return AssociationApplyState.CONFIG_REPLAY_REQUIRED
-        transactions.append(transaction)
-    if not transactions:
-        return None
-    return replay_pending_association_transactions(flow.hass, tuple(transactions))
-
-
-def _build_intent(
-    flow: Any, user_input: dict[str, Any]
-) -> AssociationIntent | AssociationFlowResult:
-    """Validate form values and association transition policy."""
+    An unchanged choice or ``decide_later`` keeps the link and lets the
+    rest of the form save. A change is committed to the protected registry
+    first and then written into the entry's data, so a failed commit saves
+    nothing.
+    """
     submitted = dict(user_input)
-    attest_same_lock = submitted.pop(CONF_ASSOCIATION_ATTEST_SAME_LOCK, False)
-    selection = submitted.pop(
-        CONF_ASSOCIATION_ENTRY_CHOICE, ASSOCIATION_CHOICE_NO_CHANGE
-    )
-    if not isinstance(selection, str) or not isinstance(attest_same_lock, bool):
-        return _association_error(user_input, "invalid_association")
-
+    if CONF_ASSOCIATION_ENTRY_CHOICE not in submitted:
+        return AssociationFlowResult(submitted, {})
+    choice = submitted.pop(CONF_ASSOCIATION_ENTRY_CHOICE)
+    if not isinstance(choice, str):
+        return _error(user_input, "invalid_association")
     entry: ConfigEntry = flow.config_entry
     old = AssociationTuple.from_config(entry.data)
     if old is None:
-        return _invalid_association_result(
-            flow, user_input, submitted, selection, attest_same_lock
+        return _error(user_input, "association_invalid_history")
+    if _is_unchanged(entry, old, choice):
+        return _unchanged_result(flow.hass, entry, user_input, submitted)
+    target = _target(flow.hass, choice)
+    if isinstance(target, str):
+        error_field = "base" if target == "keymaster_entry_disabled" else None
+        return _error(user_input, target, field=error_field)
+    return await _commit_change(flow.hass, entry, old, target, user_input, submitted)
+
+
+def _is_unchanged(entry: ConfigEntry, old: AssociationTuple, choice: str) -> bool:
+    """Return whether a choice keeps the entry's current lock link.
+
+    The current lock stays saveable even if it was removed or disabled
+    since, so unrelated options never depend on its state (FR-006a).
+    """
+    if choice == ASSOCIATION_CHOICE_DECIDE_LATER:
+        return True
+    if choice == ASSOCIATION_CHOICE_LOCKLESS:
+        return old.mode is AssociationMode.EXPLICIT_LOCKLESS or (
+            old.mode is AssociationMode.LEGACY_UNRESOLVED
+            and configured_lock_entry(old.legacy_lock_selection_raw) is None
+            and CONF_PENDING_KEYMASTER_ENTRY_ID not in entry.data
         )
-    legacy_selection = _submitted_legacy_selection(flow, user_input, old)
-    if legacy_selection is None:
-        return _association_error(user_input, "invalid_association")
-    legacy_present, legacy_raw = legacy_selection
-    target = _requested_target(flow, selection, old, user_input)
-    if isinstance(target, AssociationFlowResult):
-        return target
-    mode, keymaster_entry_id = target
-    intent = AssociationIntent(
-        entry.entry_id,
-        user_input,
-        submitted,
-        old,
-        mode,
-        keymaster_entry_id,
-        legacy_present,
-        legacy_raw,
-        attest_same_lock,
+    if old.mode is AssociationMode.VERIFIED:
+        return choice == old.verified_keymaster_entry_id
+    return (
+        old.mode is AssociationMode.LEGACY_UNRESOLVED
+        and old.association_generation == 0
+        and entry.data.get(CONF_PENDING_KEYMASTER_ENTRY_ID) == choice
     )
 
-    if mode is AssociationMode.VERIFIED and configured_lock_entry(legacy_raw) is None:
-        return _association_error(
-            user_input,
-            "association_conflict",
-            field=CONF_LOCK_ENTRY,
-        )
 
-    if not intent.changes_tuple:
-        if attest_same_lock:
-            return _field_error(
-                user_input,
-                CONF_ASSOCIATION_ATTEST_SAME_LOCK,
-                "attestation_unused",
-            )
-        return intent
-    return intent
+def _target(hass: HomeAssistant, choice: str) -> LockLinkTarget | str:
+    """Resolve a new choice to a target, or return its error code."""
+    if choice == ASSOCIATION_CHOICE_LOCKLESS:
+        return LockLinkTarget(AssociationMode.EXPLICIT_LOCKLESS, None, None)
+    candidate = hass.config_entries.async_get_entry(choice)
+    if candidate is None or candidate.domain != LOCK_MANAGER:
+        return "invalid_association"
+    if candidate.disabled_by is not None:
+        return "keymaster_entry_disabled"
+    lockname = candidate.data.get("lockname")
+    if not isinstance(lockname, str) or not lockname.strip():
+        return "invalid_association"
+    return LockLinkTarget(AssociationMode.VERIFIED, choice, lockname)
 
 
-def _invalid_association_result(
-    flow: Any,
+def _unchanged_result(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
     user_input: dict[str, Any],
     submitted: dict[str, Any],
-    selection: str,
-    attest_same_lock: bool,
 ) -> AssociationFlowResult:
-    """Keep malformed association evidence while permitting unrelated options."""
-    if selection != ASSOCIATION_CHOICE_NO_CHANGE:
-        return _association_error(user_input, "association_invalid_history")
-    if attest_same_lock:
-        return _field_error(
-            user_input, CONF_ASSOCIATION_ATTEST_SAME_LOCK, "attestation_unused"
-        )
-    raw = flow.config_entry.data.get(CONF_LOCK_ENTRY)
-    if raw is not None and not isinstance(raw, str):
-        return _association_error(
-            user_input, "association_invalid_history", field=CONF_LOCK_ENTRY
-        )
-    if CONF_LOCK_ENTRY in user_input:
-        expected = (
-            LOCK_ENTRY_NONE
-            if raw is None or raw == LOCK_ENTRY_NONE
-            else lock_entry_convert(flow.hass, raw, False)
-            if isinstance(raw, str)
-            else None
-        )
-        if expected is None or user_input[CONF_LOCK_ENTRY] != expected:
-            return _association_error(
-                user_input, "association_invalid_history", field=CONF_LOCK_ENTRY
-            )
+    """Save the other fields after replaying any committed link."""
+    protected = ready_protected_store(hass)
+    if protected is None:
+        return AssociationFlowResult(submitted, {})
+    if not _replay_settled(hass, entry, protected[1]):
+        return _error(user_input, "association_replay_required")
     return AssociationFlowResult(submitted, {})
 
 
-def _requested_target(
-    flow: Any,
-    selection: str,
-    old: AssociationTuple,
-    user_input: dict[str, Any],
-) -> tuple[AssociationMode, str | None] | AssociationFlowResult:
-    """Resolve the selected ID against current Keymaster config entries."""
-    if selection == ASSOCIATION_CHOICE_NO_CHANGE:
-        return old.mode, old.verified_keymaster_entry_id
-    if selection == ASSOCIATION_CHOICE_LOCKLESS:
-        return AssociationMode.EXPLICIT_LOCKLESS, None
-    if (
-        old.mode is AssociationMode.VERIFIED
-        and selection == old.verified_keymaster_entry_id
-    ):
-        # A missing or disabled current association must not block unrelated
-        # options; only a newly selected candidate is validated here.
-        return old.mode, old.verified_keymaster_entry_id
-    candidate = flow.hass.config_entries.async_get_entry(selection)
-    if (
-        candidate is None
-        or candidate.domain != LOCK_MANAGER
-        or candidate.disabled_by is not None
-    ):
-        return _field_error(
-            user_input,
-            CONF_ASSOCIATION_ENTRY_CHOICE,
-            "invalid_candidate",
-        )
-    return AssociationMode.VERIFIED, selection
-
-
-def _ready_protected_store(
-    flow: Any,
-) -> tuple[Any, ProtectionLoadResult] | None:
-    """Return only the current READY v2 store snapshot."""
-    domain_data = flow.hass.data.get(DOMAIN)
-    store = (
-        domain_data.get(PROTECTED_REGISTRY_STORE)
-        if isinstance(domain_data, dict)
-        else None
+def _replay_settled(
+    hass: HomeAssistant, entry: ConfigEntry, loaded: ProtectionLoadResult
+) -> bool:
+    """Return whether this entry's recorded link chain is already projected."""
+    transactions = pending_transactions(loaded)
+    if transactions is None:
+        return False
+    if not transactions:
+        return True
+    state = replay_pending_association_transactions(
+        hass, transactions, entry_ids=frozenset({entry.entry_id})
     )
-    loaded = getattr(store, "loaded_result", None)
-    if (
-        store is None
-        or getattr(store, "authorization_state", None)
-        is not ProtectionAuthorizationState.READY
-        or loaded is None
-        or loaded.state is not ProtectionLoadState.VALID_V2
-        or not isinstance(loaded.transaction_id, str)
-        or not isinstance(loaded.generation, int)
-        or not isinstance(loaded.data, dict)
-    ):
-        return None
-    return store, loaded
+    return state is AssociationApplyState.CONFIG_ALREADY_CURRENT
 
 
-def _submitted_legacy_selection(
-    flow: Any,
+async def _commit_change(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    old: AssociationTuple,
+    target: LockLinkTarget,
     user_input: dict[str, Any],
-    current: AssociationTuple,
-) -> tuple[bool, str | None] | None:
-    """Convert the legacy title selector without inferring Keymaster identity."""
-    if CONF_LOCK_ENTRY not in user_input:
-        return (
-            current.legacy_lock_selection_present,
-            current.legacy_lock_selection_raw,
+    submitted: dict[str, Any],
+) -> AssociationFlowResult:
+    """Commit a confirm, added lock or switch, then project it."""
+    allocator = get_allocator(hass)
+    protected = ready_protected_store(hass)
+    if allocator is None or protected is None:
+        return _error(user_input, "association_unavailable", field="base")
+    if not _replay_settled(hass, entry, protected[1]):
+        return _error(user_input, "association_replay_required")
+    kind = lock_link_kind(old, target)
+    async with allocator._mutation_lock:
+        outcome = await async_commit_lock_link_transition(
+            allocator, entry.entry_id, old, target, kind
         )
-    selected = user_input[CONF_LOCK_ENTRY]
-    if selected is None or selected == LOCK_ENTRY_NONE:
-        if not current.legacy_lock_selection_present and selected == LOCK_ENTRY_NONE:
-            return False, None
-        return True, None
-    if not isinstance(selected, str):
-        return None
-    return True, lock_entry_convert(flow.hass, selected, True)
+        if not outcome.committed or outcome.transaction is None:
+            return _error(user_input, "association_unavailable", field="base")
+        state = project_lock_link(
+            hass, entry.entry_id, old, outcome.transaction.changes[0].new
+        )
+    if state is not AssociationApplyState.CONFIG_WRITE_SCHEDULED:
+        return _error(user_input, "association_replay_required")
+    if kind is LockLinkKind.SWITCH and outcome.had_lock_tracking:
+        _notify_previous_lock(hass, entry, old, target)
+    return AssociationFlowResult(submitted, {})
 
 
-def _association_error(
-    user_input: dict[str, Any],
-    error: str,
-    *,
-    field: str = CONF_ASSOCIATION_ENTRY_CHOICE,
+def _notify_previous_lock(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    old: AssociationTuple,
+    target: LockLinkTarget,
+) -> None:
+    """Tell the user the codes on the previous lock were left in place."""
+    new_lock = (
+        "no lock"
+        if target.keymaster_entry_id is None
+        else lock_label(hass, target.keymaster_entry_id)
+    )
+    previous_lock = old.legacy_lock_selection_raw or "the previous lock"
+    if old.verified_keymaster_entry_id is not None:
+        previous = hass.config_entries.async_get_entry(old.verified_keymaster_entry_id)
+        if previous is not None and previous.domain == LOCK_MANAGER and previous.title:
+            previous_lock = previous.title
+    async_create(
+        hass,
+        f"Rental Control entry **{entry.title}** now manages {new_lock}. "
+        f"Door codes it placed on {previous_lock} were not removed; remove "
+        "them in Keymaster if that lock is still in use.",
+        title=f"{NAME} lock changed",
+        notification_id=f"{PREVIOUS_LOCK_NOTIFICATION_PREFIX}{entry.entry_id}",
+    )
+
+
+def _error(
+    user_input: dict[str, Any], error: str, *, field: str | None = None
 ) -> AssociationFlowResult:
-    """Return a sanitized error while retaining the submitted form values."""
-    return _field_error(user_input, field, error)
-
-
-def _field_error(
-    user_input: dict[str, Any], field: str, error: str
-) -> AssociationFlowResult:
-    """Build one single-field validation result."""
-    return AssociationFlowResult(user_input, {field: error})
+    """Return one error while keeping the submitted form values."""
+    return AssociationFlowResult(
+        user_input, {field or CONF_ASSOCIATION_ENTRY_CHOICE: error}
+    )

@@ -76,6 +76,11 @@ async def async_resolve_codes(
     )
 
 
+def _lock_label(request: CodeResolutionRequest) -> str | None:
+    """Return the lock name notices show, never the allocator's lock key."""
+    return request.lock_label if request.lock_label is not None else request.lockname
+
+
 def _observation_identity(request: CodeResolutionRequest) -> dict[str, Any]:
     """Bind the physical observation to the acknowledged selected lifecycle."""
     identity = cycle_requests.verified_observation_identity(
@@ -94,10 +99,10 @@ def _with_revalidated_exclusions(
 ) -> CodeResolutionRequest:
     """Return the request carrying this cycle's still-justified exclusions."""
     exclusions = slot_exclusions.revalidate_persisted(
-        request.hass, request.entry_id, request.lockname, observation
+        request.hass, request.entry_id, _lock_label(request), observation
     )
     slot_exclusions.report_excluded_slots(
-        request.hass, request.entry_id, request.lockname, exclusions
+        request.hass, request.entry_id, _lock_label(request), exclusions
     )
     return replace(request, excluded_slots=frozenset(exclusions))
 
@@ -152,7 +157,7 @@ def _gated_cycle_request(
         request.suppression,
         excluded=request.excluded_slots,
     )
-    adoption_gate.report(entry_id, lockname, gate_status)
+    adoption_gate.report(entry_id, _lock_label(request), gate_status)
     allocations = (
         cycle_requests.build_allocation_requests(
             entry_id,
@@ -204,7 +209,7 @@ def _record_cycle_outcome(
     unreadable_slots.report_unreadable_slots(
         request.hass,
         entry_id,
-        request.lockname,
+        _lock_label(request),
         sorted(observation.unreadable_slots - request.excluded_slots),
     )
     if cycle_results.apply_allocation_results(

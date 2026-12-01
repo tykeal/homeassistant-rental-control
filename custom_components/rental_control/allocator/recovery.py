@@ -10,12 +10,9 @@ from time import monotonic
 from typing import TYPE_CHECKING
 
 from ..const import CONF_EXCLUDED_SLOTS
-from ..const import CONF_LOCK_ENTRY
 from ..const import CONF_MAX_EVENTS
 from ..const import CONF_START_SLOT
 from ..const import DOMAIN
-from ..helpers import configured_lock_entry
-from ..helpers import configured_lock_slug
 from . import entry_info
 from .exclusions import parse_excluded_slots
 from .models import AllocationOrigin
@@ -37,16 +34,21 @@ def entry_has_lock(data: object) -> bool:
     ``MappingProxyType`` rather than a ``dict``, so this accepts any
     mapping.  Testing for ``dict`` made every real entry look lockless.
     """
-    if not isinstance(data, Mapping):
-        return False
-    return configured_lock_entry(data.get(CONF_LOCK_ENTRY)) is not None
+    return configured_lock_key(data) is not None
 
 
-def configured_lockname(data: object) -> str | None:
-    """Return the slugified lock an entry is currently configured for."""
+def configured_lock_key(data: object) -> str | None:
+    """Return the key of the lock an entry is currently configured for.
+
+    This is the Keymaster entry ID of a linked entry, the slug of the
+    stored lock name of an unlinked upgraded entry, and ``None`` for a
+    lockless entry, matching the key its records are tracked under.
+    """
+    from ..keymaster_runtime import lock_tracking_key
+
     if not isinstance(data, Mapping):
         return None
-    return configured_lock_slug(data.get(CONF_LOCK_ENTRY))
+    return lock_tracking_key(data)
 
 
 def configured_slots(data: object) -> frozenset[int] | None:
@@ -71,7 +73,7 @@ def is_observed(adopted: ObservedLock | None, data: object) -> bool:
     been read: widening or moving the range exposes slots that may hold
     codes the registry never saw (#856). Narrowing it does not.
     """
-    lockname = configured_lockname(data)
+    lockname = configured_lock_key(data)
     slots = configured_slots(data)
     return (
         adopted is not None
@@ -91,7 +93,7 @@ def needs_readoption(allocator: DoorCodeAllocator, entry_id: str, data: object) 
     whether or not a lost registry is still being rebuilt.
     """
     return (
-        configured_lockname(data) is not None
+        configured_lock_key(data) is not None
         and entry_id not in allocator._pending_adoption
         and not is_observed(allocator._adopted_locks.get(entry_id), data)
     )
@@ -396,7 +398,7 @@ __all__ = [
     "ADOPTION_GATE_WARNING_SECONDS",
     "adoption_blocks",
     "continuity_required",
-    "configured_lockname",
+    "configured_lock_key",
     "configured_slots",
     "describe_pending_entry",
     "is_observed",

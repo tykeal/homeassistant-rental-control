@@ -1626,3 +1626,76 @@ def test_exclusion_serializer_preserves_values_and_rejects_malformed_history() -
     )
     with pytest.raises(ValueError, match="invalid exclusion record"):
         serialize_exclusion_snapshots([malformed])
+
+
+async def test_owner_transition_slots_skip_only_unlocked_released_refs(
+    hass,
+) -> None:
+    """Abandoned-lock owners stay unlocked; every other release still locks."""
+    now = "2026-11-21T00:00:00+00:00"
+    registry = AllocationRegistry(code_ref_salt="persisted-code-reference-salt")
+    for code, entry_id, slot in (("1234", "rc-a", 4), ("5678", "rc-b", 6)):
+        registry.records[code] = AllocationRecord(
+            code=code,
+            code_ref=code_ref_for(code, registry.code_ref_salt),
+            encoding_salt_value=entry_id,
+            owners=[
+                AllocationOwner(
+                    entry_id=entry_id,
+                    identity_key=f"{entry_id}-owner",
+                    origin=AllocationOrigin.ADOPTED,
+                    lockname="old_lock",
+                    slot=slot,
+                    first_seen=now,
+                    last_seen=now,
+                )
+            ],
+            created_at=now,
+            updated_at=now,
+        )
+    prior: dict[str, Any] = {
+        "ledger": serialize_registry_ledger(registry),
+        "pending_fences": [],
+    }
+    references: dict[str, str] = {}
+    for index, record in enumerate(prior["ledger"]["records"], start=1):
+        owner = record["owners"][0]
+        reference = ledger_owner_reference(prior, record, owner)
+        assert reference is not None
+        references[owner["entry_id"]] = reference
+        prior["pending_fences"].append(
+            PendingSlotFence(
+                fence_id=str(index) * 32,
+                original_km_entry_id="km-old",
+                slot=owner["slot"],
+                rc_entry_id=owner["entry_id"],
+                owner_ref=reference,
+                allocation_ref=f"allocation-{index}",
+                created_transaction_id="e" * 32,
+                created_generation=1,
+                fence_type="allocation",
+            ).to_record()
+        )
+    target = copy.deepcopy(prior)
+    target["ledger"]["records"] = []
+    allocator = SimpleNamespace(hass=hass)
+
+    assert owner_transition_slots(allocator, prior, target) == [
+        OwnerTransitionLock("rc-a", 4, "km-old"),
+        OwnerTransitionLock("rc-b", 6, "km-old"),
+    ]
+    assert owner_transition_slots(
+        allocator,
+        prior,
+        target,
+        unlocked_released_refs=frozenset({references["rc-a"]}),
+    ) == [OwnerTransitionLock("rc-b", 6, "km-old")]
+    assert (
+        owner_transition_slots(
+            allocator,
+            prior,
+            target,
+            unlocked_released_refs=frozenset(references.values()),
+        )
+        == []
+    )

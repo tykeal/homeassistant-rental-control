@@ -11,6 +11,7 @@ from typing import Any
 
 _STORAGE_FAILURE_CODES = frozenset(
     {
+        "association_unavailable",
         "async_lock_failed",
         "authorization_required",
         "allocator_lock_mismatch",

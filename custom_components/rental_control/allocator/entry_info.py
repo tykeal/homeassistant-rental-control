@@ -25,6 +25,7 @@ from ..const import CODE_GENERATOR_LAST_FOUR
 from ..const import CONF_CODE_GENERATION
 from ..const import CONF_CODE_LENGTH
 from ..const import DEFAULT_CODE_LENGTH
+from ..const import LOCK_MANAGER
 
 _LAST_FOUR_CODE_LENGTH = 4
 
@@ -37,6 +38,7 @@ __all__ = [
     "describe_slot",
     "entry_config",
     "entry_name",
+    "lock_label",
     "retention_phrase",
     "uses_last_four",
 ]
@@ -160,7 +162,24 @@ def describe_slot(
     name = entry_name(hass, entry_id)
     if lockname is None or slot is None:
         return name
-    return f"{name} on {lockname} slot {slot}"
+    return f"{name} on {lock_label(hass, lockname)} slot {slot}"
+
+
+def lock_label(hass: Any, lock_key: str) -> str:
+    """Return a user-facing name for a lock tracking key.
+
+    A linked entry tracks its lock by Keymaster entry ID, which means
+    nothing to a user, so it is shown as that Keymaster entry's title. A
+    removed Keymaster entry, or the lock-name key of an unlinked entry, is
+    shown as the key itself.
+    """
+    entry = config_entry(hass, lock_key)
+    if entry is None or getattr(entry, "domain", None) != LOCK_MANAGER:
+        return lock_key
+    title = getattr(entry, "title", None)
+    if isinstance(title, str) and title.strip():
+        return title.strip()
+    return lock_key
 
 
 def describe_owner(hass: Any, owner: Any) -> str:

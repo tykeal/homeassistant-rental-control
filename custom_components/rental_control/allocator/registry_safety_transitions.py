@@ -11,6 +11,7 @@ from .association_references import ledger_owner_reference
 from .registry import is_observed_alias
 from .registry_association_transitions import same_slot_alias_transfer_is_safe
 from .registry_association_transitions import validate_association_history
+from .registry_lock_link_rules import authorized_lock_link_entries
 from .registry_safety_models import validate_snapshot_structure
 
 
@@ -244,7 +245,9 @@ def _validate_ledger_transition(
     changes may evolve. A prior owner may not disappear or move unless its
     allocation fence is resolved by an exact ``owner_released`` tombstone in
     this target transaction. Association rebind history separately retains
-    known-original-entry claims in immutable holds.
+    known-original-entry claims in immutable holds. An entry whose newly
+    appended lock-link change passes ``registry_lock_link_rules`` may release
+    or re-key its own lock-bound owners without that proof.
     """
     prior_ledger = prior_data["ledger"]
     target_ledger = target_data["ledger"]
@@ -263,6 +266,8 @@ def _validate_ledger_transition(
     ):
         return False
 
+    lock_link_entries: frozenset[str] | None = None
+
     # Existing owner references retain their immutable provenance. Runtime
     # observation timestamps and observed-state flags may be refreshed.
     for reference, (prior_record, prior_owner) in prior_owners.items():
@@ -280,6 +285,10 @@ def _validate_ledger_transition(
                 )
             ):
                 return False
+            continue
+        if lock_link_entries is None:
+            lock_link_entries = authorized_lock_link_entries(prior_data, target_data)
+        if prior_owner["entry_id"] in lock_link_entries:
             continue
         if not _owner_release_is_proven(
             prior_data,

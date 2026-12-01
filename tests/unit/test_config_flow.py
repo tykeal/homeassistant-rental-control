@@ -19,8 +19,6 @@ import probatio
 import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
-from custom_components.rental_control.config_flow import _normalize_lock_entry
-from custom_components.rental_control.const import ASSOCIATION_CHOICE_NO_CHANGE
 from custom_components.rental_control.const import CONF_ASSOCIATION_ENTRY_CHOICE
 from custom_components.rental_control.const import CONF_ASSOCIATION_GENERATION
 from custom_components.rental_control.const import CONF_ASSOCIATION_MODE
@@ -44,6 +42,7 @@ from custom_components.rental_control.const import CONF_SHOULD_UPDATE_CODE
 from custom_components.rental_control.const import CONF_START_SLOT
 from custom_components.rental_control.const import CONF_TIMEZONE
 from custom_components.rental_control.const import CONF_VERIFIED_KEYMASTER_ENTRY_ID
+from custom_components.rental_control.const import COORDINATOR
 from custom_components.rental_control.const import DEFAULT_CHECKIN
 from custom_components.rental_control.const import DEFAULT_CHECKOUT
 from custom_components.rental_control.const import DEFAULT_CODE_LENGTH
@@ -689,9 +688,10 @@ async def test_options_flow_update(hass: HomeAssistant) -> None:
                 CONF_CODE_LENGTH: DEFAULT_CODE_LENGTH,
                 CONF_CODE_GENERATION: "Start/End Date",
                 CONF_SHOULD_UPDATE_CODE: True,
-                CONF_ASSOCIATION_ENTRY_CHOICE: ASSOCIATION_CHOICE_NO_CHANGE,
+                CONF_ASSOCIATION_ENTRY_CHOICE: "lock-entry",
             },
         )
+        await hass.async_block_till_done()
 
     assert result["type"] == FlowResultType.CREATE_ENTRY
     # Verify the entry was updated
@@ -703,8 +703,10 @@ async def test_options_flow_update(hass: HomeAssistant) -> None:
     assert updated_entry.data[CONF_MAX_EVENTS] == 10
     assert updated_entry.data[CONF_LOCK_ENTRY] == "lock.front_door"
     assert CONF_EXCLUDED_SLOTS not in updated_entry.data
-    assert updated_entry.data[CONF_ASSOCIATION_MODE] == "legacy_unresolved"
-    assert updated_entry.data.get(CONF_VERIFIED_KEYMASTER_ENTRY_ID) is None
+    assert updated_entry.data[CONF_ASSOCIATION_MODE] == "verified"
+    assert updated_entry.data[CONF_VERIFIED_KEYMASTER_ENTRY_ID] == "lock-entry"
+    rebuilt = hass.data[DOMAIN][entry.entry_id][COORDINATOR]
+    assert rebuilt.lock_link_at_setup.verified_keymaster_entry_id == "lock-entry"
     assert updated_entry.data[CONF_ASSOCIATION_GENERATION] >= 1
     assert isinstance(updated_entry.data[CONF_ASSOCIATION_TRANSACTION_ID], str)
 
@@ -1314,36 +1316,10 @@ async def test_keymaster_event_diagnostics_options_only(hass: HomeAssistant) -> 
     assert updated_entry.data[CONF_ENABLE_KEYMASTER_EVENT_DIAGNOSTICS] is True
 
 
-@pytest.mark.parametrize(
-    ("input_val", "expected"),
-    [
-        (None, "(none)"),
-        ("", "(none)"),
-        ("  ", "(none)"),
-        ("(none)", "(none)"),
-        ("Front Door", "Front Door"),
-    ],
-)
-def test_normalize_lock_entry(input_val: str | None, expected: str) -> None:
-    """Test _normalize_lock_entry maps empty values to (none).
-
-    Verifies that:
-    - None, empty string, and whitespace map to '(none)'
-    - Valid lock names pass through unchanged
-    - The explicit '(none)' sentinel passes through
-    """
-    assert _normalize_lock_entry(input_val) == expected
-
-
 async def test_config_flow_lock_entry_none_normalized(
     hass: HomeAssistant,
 ) -> None:
-    """Test selecting '(none)' stores None lock entry.
-
-    When the user selects '(none)' from the lock manager dropdown
-    to disconnect a lock, the config flow converts the sentinel to
-    None before saving the entry.
-    """
+    """A calendar-only entry stores no lock even with a stale lock value."""
     with aioresponses() as mock_aiohttp:
         test_url = "https://example.com/calendar.ics"
         mock_aiohttp.get(
@@ -1380,9 +1356,9 @@ async def test_config_flow_lock_entry_none_normalized(
 
     assert config_result["type"] == FlowResultType.CREATE_ENTRY
     entry = config_result["result"]
-    assert entry.data[CONF_LOCK_ENTRY] is None
+    assert CONF_LOCK_ENTRY not in entry.data
 
-    # Select '(none)' from the dropdown to disconnect lock
+    # A stale lock-name value cannot attach a lock
     with aioresponses() as mock_aiohttp:
         mock_aiohttp.get(
             test_url,
@@ -1419,29 +1395,7 @@ async def test_config_flow_lock_entry_none_normalized(
 
     assert result["type"] == FlowResultType.CREATE_ENTRY
     updated_entry = _get_entry(hass, entry.entry_id)
-    assert updated_entry.data[CONF_LOCK_ENTRY] is None
-
-
-async def test_config_flow_lock_entry_empty_string_normalized(
-    hass: HomeAssistant,
-) -> None:
-    """Test _normalize_lock_entry converts empty string to sentinel.
-
-    Verify the normalizer utility itself handles empty strings,
-    even though the SelectSelector dropdown sends '(none)' directly.
-    """
-    from custom_components.rental_control.config_flow import _normalize_lock_entry
-
-    assert _normalize_lock_entry("") == "(none)"
-    assert _normalize_lock_entry("  ") == "(none)"
-    assert _normalize_lock_entry(None) == "(none)"
-    assert _normalize_lock_entry("Lock1") == "Lock1"
-    assert _normalize_lock_entry("(none)") == "(none)"
-
-
-# ---------------------------------------------------------------------------
-# Trim name config flow tests
-# ---------------------------------------------------------------------------
+    assert updated_entry.data.get(CONF_LOCK_ENTRY) is None
 
 
 async def test_config_flow_trim_fields_in_schema(hass: HomeAssistant) -> None:
@@ -1729,7 +1683,6 @@ async def test_config_flow_decomposition_import_surface(hass: HomeAssistant) -> 
     assert hasattr(config_flow.RentalControlOptionsFlow, "async_step_init")
     for name in (
         "gen_uuid",
-        "_normalize_lock_entry",
         "_get_schema",
         "_show_config_form",
         "_start_config_flow",
@@ -1770,7 +1723,6 @@ async def test_config_flow_decomposition_direct_helpers(hass: HomeAssistant) -> 
         ),
     )
 
-    assert config_flow._normalize_lock_entry(None) == "(none)"
     assert CONF_NAME in {str(key.schema) for key in schema.schema}
     assert result["step_id"] == "user"
     assert result["errors"] == {}

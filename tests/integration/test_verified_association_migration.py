@@ -12,6 +12,9 @@ from typing import cast
 
 from aioresponses import aioresponses
 from homeassistant.config_entries import ConfigEntryState
+from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers.issue_registry import async_get as async_get_issue_registry
+from homeassistant.setup import async_setup_component
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.rental_control.allocator.allocator import DoorCodeAllocator
@@ -28,7 +31,6 @@ from custom_components.rental_control.allocator.models import CycleRequest
 from custom_components.rental_control.allocator.models import (
     ProtectionAuthorizationState,
 )
-from custom_components.rental_control.allocator.models import ProtectionLoadResult
 from custom_components.rental_control.allocator.models import ProtectionLoadState
 from custom_components.rental_control.allocator.models import ReissuePreviewRequest
 from custom_components.rental_control.allocator.protected_store import (
@@ -39,10 +41,9 @@ from custom_components.rental_control.allocator.registry_snapshot import (
     serialize_exclusion_snapshots,
 )
 from custom_components.rental_control.config_flow_helpers.association import (
-    apply_association_selection,
+    apply_lock_choice,
 )
 from custom_components.rental_control.const import ALLOCATOR
-from custom_components.rental_control.const import CONF_ASSOCIATION_ATTEST_SAME_LOCK
 from custom_components.rental_control.const import CONF_ASSOCIATION_ENTRY_CHOICE
 from custom_components.rental_control.const import CONF_EXCLUDED_SLOTS
 from custom_components.rental_control.const import CONF_LOCK_ENTRY
@@ -51,56 +52,15 @@ from custom_components.rental_control.const import DOMAIN
 from custom_components.rental_control.const import LOCK_MANAGER
 from custom_components.rental_control.const import PROTECTED_REGISTRY_STORE
 from custom_components.rental_control.const import STORE_CODE_REGISTRY_KEY
+from custom_components.rental_control.coordinator_helpers import keymaster_version_issue
 from custom_components.rental_control.migrations import async_migrate_entry
 
 from tests.fixtures import calendar_data
+from tests.integration.test_lock_link_transition import _LEGACY_FRONT
+from tests.integration.test_lock_link_transition import E
+from tests.integration.test_lock_link_transition import _owner
+from tests.integration.test_lock_link_transition import _seed
 from tests.integration.test_verified_consumer_dispatch import _setup_verified_consumer
-
-
-class _ProtectedStore:
-    """Keep acknowledged configuration and protective state explicit."""
-
-    def __init__(
-        self,
-        *,
-        data: dict[str, Any],
-        association: AssociationTuple | None = None,
-        references: tuple[str, ...] = ("owner-reference",),
-    ) -> None:
-        """Create a valid v2 test snapshot."""
-        self.authorization_state = ProtectionAuthorizationState.READY
-        self.data = data
-        self.association = association
-        self.references = references
-        self.envelopes: list[dict[str, Any]] = []
-        self.loaded_result = ProtectionLoadResult(
-            ProtectionLoadState.VALID_V2,
-            transaction_id=data["transaction_id"],
-            generation=data["generation"],
-            data=data,
-        )
-
-    def association_for_entry(self, entry_id: str) -> AssociationTuple | None:
-        """Return the committed tuple only for its RC owner."""
-        return self.association if entry_id == "migration-rc" else None
-
-    def association_references_for_entry(self, _entry_id: str) -> tuple[str, ...]:
-        """Return the opaque references attached to this fixture."""
-        return self.references
-
-    async def async_commit(self, envelope: dict[str, Any]) -> ProtectionLoadResult:
-        """Acknowledge the exact transaction built by the association flow."""
-        self.envelopes.append(envelope)
-        committed = envelope["data"]
-        result = ProtectionLoadResult(
-            ProtectionLoadState.VALID_V2,
-            transaction_id=committed["transaction_id"],
-            generation=committed["generation"],
-            data=committed,
-        )
-        self.loaded_result = result
-        self.data = committed
-        return result
 
 
 class _UnknownStore:
@@ -113,28 +73,6 @@ class _UnknownStore:
     def operation_snapshot_ready(self) -> bool:
         """Keep allocation paths fail-closed."""
         return False
-
-
-def _empty_v2_data() -> dict[str, Any]:
-    """Build the complete empty version-2 protected payload."""
-    return {
-        "schema_version": 1,
-        "transaction_id": "a" * 32,
-        "generation": 1,
-        "ledger": {
-            "schema_version": 1,
-            "updated_at": "2026-11-21T00:00:00+00:00",
-            "code_ref_salt": "migration-test-salt",
-            "records": [],
-            "announced_conflicts": {},
-        },
-        "associations": [],
-        "attestations": [],
-        "pending_fences": [],
-        "holds": [],
-        "tombstones": [],
-        "pending_config": [],
-    }
 
 
 async def test_v10_upgrade_preserves_legacy_choices_and_unrelated_settings(
@@ -176,10 +114,10 @@ async def test_v10_upgrade_preserves_legacy_choices_and_unrelated_settings(
     assert dict(entry.data) == original
 
 
-async def test_migration_restart_preserves_active_claim_holds_and_exclusions(
+async def test_migration_restart_preserves_claims_and_exclusions(
     hass, tmp_path
 ) -> None:
-    """Migration and uncertain restart retain acknowledged safety evidence."""
+    """Migration and uncertain restart retain acknowledged registry state."""
     storage = tmp_path / ".storage"
     coordinator, store, _entity_ids = await _setup_verified_consumer(hass, storage)
     entry = coordinator.config_entry
@@ -214,50 +152,13 @@ async def test_migration_restart_preserves_active_claim_holds_and_exclusions(
     )
     assert exclusion_commit.state is ProtectionLoadState.VALID_V2
 
-    replacement = MockConfigEntry(
-        domain=LOCK_MANAGER,
-        title="Replacement Front Door",
-        entry_id="replacement-keymaster",
-        data={
-            "lock_entity_id": "lock.replacement_front_door",
-            "lockname": "Replacement Front Door",
-        },
-    )
-    replacement.add_to_hass(hass)
-    replacement._async_set_state(hass, ConfigEntryState.LOADED, None)
-    await apply_association_selection(
-        SimpleNamespace(hass=hass, config_entry=entry),
-        {
-            CONF_ASSOCIATION_ENTRY_CHOICE: replacement.entry_id,
-            CONF_ASSOCIATION_ATTEST_SAME_LOCK: False,
-        },
-    )
-
     committed = store.loaded_result
     assert committed is not None and committed.data is not None
     protected_data = deepcopy(committed.data)
-    holds = protected_data["holds"]
-    assert len(holds) == 1
-    hold = holds[0]
-    assert hold["kind"] == "association_rebind"
-    assert hold["rc_entry_id"] == entry.entry_id
-    assert hold["original_km_entry_id"] == association.verified_keymaster_entry_id
-    assert hold["selected_keymaster_entry_id"] == replacement.entry_id
-    assert hold["claim_references"] == list(references)
     assert protected_data["exclusions"] == serialize_exclusion_snapshots([entry])
     assert protected_data["ledger"]["records"][0]["owners"][0]["entry_id"] == (
         entry.entry_id
     )
-    assert set(hold) == {
-        "kind",
-        "hold_id",
-        "rc_entry_id",
-        "original_km_entry_id",
-        "selected_keymaster_entry_id",
-        "claim_references",
-        "transaction_id",
-        "generation",
-    }
 
     legacy_data = {
         CONF_LOCK_ENTRY: "Front Door",
@@ -306,17 +207,17 @@ async def test_migration_restart_preserves_active_claim_holds_and_exclusions(
     assert uncertain_restart.loaded_result is None
 
 
-async def test_same_name_recreated_entry_requires_explicit_same_lock_claim(
-    hass,
+async def test_same_name_recreated_entry_is_linked_as_a_new_lock(
+    hass, tmp_path
 ) -> None:
-    """A recreated config-entry ID is attested explicitly, not name-inferred."""
-    entry = MockConfigEntry(
-        domain=DOMAIN,
-        title="Rental",
-        entry_id="migration-rc",
-        data={CONF_LOCK_ENTRY: "Front Door"},
+    """A recreated same-name Keymaster entry links with no attestation step."""
+    allocator, store = await _seed(
+        hass,
+        tmp_path,
+        {E: _LEGACY_FRONT},
+        [("1111", _owner(E, "booking", "front_door", 3))],
     )
-    entry.add_to_hass(hass)
+    hass.data[DOMAIN][ALLOCATOR] = allocator
     candidate = MockConfigEntry(
         domain=LOCK_MANAGER,
         title="Front Door",
@@ -324,37 +225,30 @@ async def test_same_name_recreated_entry_requires_explicit_same_lock_claim(
         data={"lockname": "Front Door", "lock_entity_id": "lock.front_door"},
     )
     candidate.add_to_hass(hass)
-    data = _empty_v2_data()
-    store = _ProtectedStore(data=data)
-    hass.data.setdefault(DOMAIN, {})[PROTECTED_REGISTRY_STORE] = store
-    flow = SimpleNamespace(hass=hass, config_entry=entry)
+    entry = hass.config_entries.async_get_entry(E)
+    assert entry is not None
 
-    refused = await apply_association_selection(
-        flow,
+    result = await apply_lock_choice(
+        SimpleNamespace(hass=hass, config_entry=entry),
         {
             CONF_ASSOCIATION_ENTRY_CHOICE: candidate.entry_id,
-            CONF_ASSOCIATION_ATTEST_SAME_LOCK: False,
             CONF_LOCK_ENTRY: "Front Door",
         },
     )
-    assert refused.errors == {CONF_ASSOCIATION_ATTEST_SAME_LOCK: "attestation_required"}
-    assert not store.envelopes
 
-    accepted = await apply_association_selection(
-        flow,
-        {
-            CONF_ASSOCIATION_ENTRY_CHOICE: candidate.entry_id,
-            CONF_ASSOCIATION_ATTEST_SAME_LOCK: True,
-            CONF_LOCK_ENTRY: "Front Door",
-        },
-    )
-    assert not accepted.errors
-    assert store.envelopes
-    assert (
-        store.envelopes[-1]["data"]["attestations"][0]["selected_keymaster_entry_id"]
-        == candidate.entry_id
-    )
-    assert store.envelopes[-1]["data"]["pending_config"]
+    assert not result.errors
+    linked = AssociationTuple.from_config(entry.data)
+    assert linked is not None
+    assert linked.mode is AssociationMode.VERIFIED
+    assert linked.verified_keymaster_entry_id == candidate.entry_id
+    assert {
+        owner.identity_key: owner.lockname
+        for record in allocator._registry.records.values()
+        for owner in record.owners
+    } == {"booking": candidate.entry_id}
+    loaded = store.loaded_result
+    assert loaded is not None and loaded.data is not None
+    assert loaded.data["pending_config"]
 
 
 async def test_protective_unknown_blocks_lockless_issue_and_existing_code_reuse(
@@ -514,3 +408,59 @@ async def test_protective_unknown_allows_lockless_setup_and_calendar_display(has
     coordinator = hass.data[DOMAIN][entry.entry_id][COORDINATOR]
     assert coordinator.data is not None
     assert not allocator._registry.records
+
+
+async def test_repair_fix_flow_links_the_selected_lock_and_clears_issue(
+    hass, tmp_path
+) -> None:
+    """The Repair Fix links a legacy entry and records move to the lock ID."""
+    allocator, store = await _seed(
+        hass,
+        tmp_path,
+        {E: _LEGACY_FRONT},
+        [("1111", _owner(E, "booking", "front_door", 3))],
+    )
+    hass.data[DOMAIN][ALLOCATOR] = allocator
+    MockConfigEntry(
+        domain=LOCK_MANAGER,
+        title="Front Door",
+        entry_id="km-front",
+        data={"lockname": "Front Door", "lock_entity_id": "lock.front_door"},
+    ).add_to_hass(hass)
+    entry = hass.config_entries.async_get_entry(E)
+    assert entry is not None
+    entry._async_set_state(hass, ConfigEntryState.LOADED, None)
+    issue_id = f"{keymaster_version_issue.ASSOCIATION_ISSUE_PREFIX}{E}"
+    keymaster_version_issue._report_entry_repairs(
+        hass,
+        keymaster_version_issue.ASSOCIATION_ISSUE_PREFIX,
+        "keymaster_association_repair",
+        {E},
+    )
+    try:
+        assert await async_setup_component(hass, "repairs", {})
+        hass.config.components.add(DOMAIN)
+        manager = hass.data["repairs"]["flow_manager"]
+        result = await manager.async_init(DOMAIN, context={"issue_id": issue_id})
+        assert result["type"] is FlowResultType.FORM
+        assert result["step_id"] == "associate"
+
+        result = await manager.async_configure(
+            result["flow_id"], {CONF_ASSOCIATION_ENTRY_CHOICE: "km-front"}
+        )
+
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        linked = AssociationTuple.from_config(entry.data)
+        assert linked is not None
+        assert linked.mode is AssociationMode.VERIFIED
+        assert linked.verified_keymaster_entry_id == "km-front"
+        assert [
+            owner.lockname
+            for record in allocator._registry.records.values()
+            for owner in record.owners
+        ] == ["km-front"]
+        assert async_get_issue_registry(hass).async_get_issue(DOMAIN, issue_id) is None
+        loaded = store.loaded_result
+        assert loaded is not None and loaded.data is not None
+    finally:
+        entry._async_set_state(hass, ConfigEntryState.NOT_LOADED, None)

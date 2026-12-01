@@ -15,6 +15,8 @@ import uuid
 from homeassistant.components.calendar import CalendarEvent
 from homeassistant.util import dt
 
+from ..keymaster_runtime import coordinator_code_publication_allowed
+from ..keymaster_runtime import coordinator_lock_key
 from ..keymaster_runtime import protected_legacy_unresolved
 from ..reconciliation import Reservation as _Reservation
 from ..reconciliation.desired import select_eligible_reservations
@@ -43,7 +45,9 @@ class CoordinatorAllocationMixin:
         here; nothing else would ever clear it. Failures of this cycle
         are surfaced through ``allocation_failure`` as their own kind.
         """
-        if protected_legacy_unresolved(self):
+        if protected_legacy_unresolved(
+            self
+        ) or not coordinator_code_publication_allowed(self):
             return
         allocation_failure.forget(
             self.hass, self._entry_id, allocation_failure.LOCKLESS
@@ -61,7 +65,7 @@ class CoordinatorAllocationMixin:
                 reissue.CodeResolutionRequest(
                     hass=self.hass,
                     entry_id=self._entry_id,
-                    lockname=self.lockname,
+                    lockname=coordinator_lock_key(self),
                     code_length=self.code_length,
                     managed_slots=observed_slots,
                     reservations=reservations,
@@ -69,6 +73,7 @@ class CoordinatorAllocationMixin:
                     forced_reissues=reissue.forced_reissue_directives(
                         self, reservations
                     ),
+                    lock_label=self.lockname,
                 )
             )
             reissue.consume_cycle_result(self, result)

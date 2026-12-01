@@ -13,6 +13,7 @@ from typing import Any
 from ..allocator.models import AdoptionRequest
 from ..allocator.models import ForcedReissueDirective
 from ..allocator.models import ReissueOutcome
+from ..keymaster_runtime import coordinator_lock_key
 
 if TYPE_CHECKING:
     from ..reconciliation import Reservation
@@ -76,6 +77,7 @@ class ReissueTarget:
     target_key: str
     checked_in: bool
     observed_code: str | None = None
+    display_name: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +93,7 @@ class CodeResolutionRequest:
     suppression: ReissueSuppression = ReissueSuppression()
     forced_reissues: tuple[ForcedReissueDirective, ...] = ()
     excluded_slots: frozenset[int] = frozenset()
+    lock_label: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -237,7 +240,7 @@ def remove_pending_ghost_targets(
         for item in pending_reissues(coordinator).values()
         if item.suppress_pending
         and item.identity_key is None
-        and item.lockname == coordinator.lockname
+        and item.lockname == coordinator_lock_key(coordinator)
         and item.slot is not None
     }
     for identity_key in identity_keys:

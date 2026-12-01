@@ -14,7 +14,7 @@ import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.rental_control import _entry_has_lock
-from custom_components.rental_control.allocator.recovery import configured_lockname
+from custom_components.rental_control.allocator.recovery import configured_lock_key
 from custom_components.rental_control.allocator.recovery import entry_has_lock
 from custom_components.rental_control.const import CONF_LOCK_ENTRY
 from custom_components.rental_control.coordinator import RentalControlCoordinator
@@ -36,7 +36,7 @@ def test_lockless_values_agree_everywhere(value: object) -> None:
     assert configured_lock_entry(value) is None
     assert configured_lock_slug(value) is None
     assert entry_has_lock(data) is False
-    assert configured_lockname(data) is None
+    assert configured_lock_key(data) is None
     assert _entry_has_lock(entry) is False
 
 
@@ -48,7 +48,7 @@ def test_real_lock_values_agree_everywhere() -> None:
     assert configured_lock_entry("Front Door") == "Front Door"
     assert configured_lock_slug("Front Door") == "front_door"
     assert entry_has_lock(data) is True
-    assert configured_lockname(data) == "front_door"
+    assert configured_lock_key(data) == "front_door"
     assert _entry_has_lock(entry) is True
 
 

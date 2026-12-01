@@ -165,18 +165,18 @@ def _forced_release_holds(allocator: DoorCodeAllocator) -> list[dict[str, Any]]:
 def _collect_observations(allocator: DoorCodeAllocator) -> list[Any]:
     """Return current coordinator observations for diagnostics."""
     from ..coordinator_helpers.cycle_requests import build_cycle_observation
+    from ..keymaster_runtime import coordinator_lock_key
 
     observations = []
     for entry_id, entry_data in allocator.hass.data.get(DOMAIN, {}).items():
         if not isinstance(entry_id, str) or not isinstance(entry_data, dict):
             continue
         coordinator = entry_data.get(COORDINATOR)
-        if coordinator is None or getattr(coordinator, "lockname", None) is None:
+        lock_key = coordinator_lock_key(coordinator)
+        if coordinator is None or lock_key is None:
             continue
         observe = getattr(coordinator, "_observe_managed_slots", None)
         if not callable(observe):
             continue
-        observations.append(
-            build_cycle_observation(entry_id, coordinator.lockname, observe())
-        )
+        observations.append(build_cycle_observation(entry_id, lock_key, observe()))
     return observations

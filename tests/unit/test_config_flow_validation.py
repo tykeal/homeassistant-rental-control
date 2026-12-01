@@ -18,22 +18,17 @@ from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.rental_control.allocator.allocator import DoorCodeAllocator
 from custom_components.rental_control.allocator.models import AllocationRequest
-from custom_components.rental_control.allocator.models import (
-    ProtectionAuthorizationState,
-)
-from custom_components.rental_control.allocator.models import ProtectionLoadResult
-from custom_components.rental_control.allocator.models import ProtectionLoadState
 from custom_components.rental_control.config_flow import RentalControlOptionsFlow
 from custom_components.rental_control.config_flow import _handle_association_selection
 from custom_components.rental_control.config_flow import _start_config_flow
+from custom_components.rental_control.config_flow_helpers.association_flow_models import (
+    AssociationFlowResult,
+)
 from custom_components.rental_control.config_flow_helpers.models import (
     ConfigFormContext,
 )
 from custom_components.rental_control.config_flow_helpers.validation import (
     apply_successful_conversions,
-)
-from custom_components.rental_control.config_flow_helpers.validation import (
-    normalize_lock_entry,
 )
 from custom_components.rental_control.config_flow_helpers.validation import (
     validate_code_length_change,
@@ -52,7 +47,7 @@ from custom_components.rental_control.config_flow_helpers.validation import (
 )
 from custom_components.rental_control.config_flow_helpers.validation import validate_url
 from custom_components.rental_control.const import ALLOCATOR
-from custom_components.rental_control.const import CONF_ASSOCIATION_ATTEST_SAME_LOCK
+from custom_components.rental_control.const import ASSOCIATION_CHOICE_LOCKLESS
 from custom_components.rental_control.const import CONF_ASSOCIATION_ENTRY_CHOICE
 from custom_components.rental_control.const import CONF_ASSOCIATION_GENERATION
 from custom_components.rental_control.const import CONF_ASSOCIATION_MODE
@@ -74,6 +69,7 @@ from custom_components.rental_control.const import CONF_START_SLOT
 from custom_components.rental_control.const import CONF_TIMEZONE
 from custom_components.rental_control.const import CONF_TRIM_NAMES
 from custom_components.rental_control.const import CONF_VERIFIED_KEYMASTER_ENTRY_ID
+from custom_components.rental_control.const import COORDINATOR
 from custom_components.rental_control.const import DEFAULT_CHECKIN
 from custom_components.rental_control.const import DEFAULT_CHECKOUT
 from custom_components.rental_control.const import DEFAULT_CODE_LENGTH
@@ -84,7 +80,6 @@ from custom_components.rental_control.const import DEFAULT_START_SLOT
 from custom_components.rental_control.const import DOMAIN
 from custom_components.rental_control.const import LOCK_MANAGER
 from custom_components.rental_control.const import MIN_NAME_LENGTH
-from custom_components.rental_control.const import PROTECTED_REGISTRY_STORE
 
 from tests.fixtures import calendar_data
 
@@ -118,61 +113,12 @@ class _OptionsFlow(_Flow):
         self.config_entry: Any = None
 
 
-class _AcknowledgedAssociationStore:
-    """Minimal durable-acknowledgement fake for options-flow ordering tests."""
-
-    authorization_state = ProtectionAuthorizationState.READY
-
-    def __init__(self) -> None:
-        """Initialize an empty, current v2 snapshot."""
-        self.envelopes: list[dict[str, Any]] = []
-        self.loaded_result = ProtectionLoadResult(
-            ProtectionLoadState.VALID_V2,
-            transaction_id="a" * 32,
-            generation=1,
-            data={
-                "transaction_id": "a" * 32,
-                "generation": 1,
-                "schema_version": 1,
-                "ledger": {
-                    "schema_version": 1,
-                    "updated_at": "2026-11-21T00:00:00+00:00",
-                    "code_ref_salt": "persisted-test-salt",
-                    "records": [],
-                    "announced_conflicts": {},
-                },
-                "associations": [],
-                "attestations": [],
-                "pending_fences": [],
-                "holds": [],
-                "tombstones": [],
-                "pending_config": [],
-            },
-        )
-
-    def association_references_for_entry(self, _entry_id: str) -> tuple[str, ...]:
-        """Report no legacy owners for this isolated first-association test."""
-        return ()
-
-    async def async_commit(self, envelope: dict[str, Any]) -> ProtectionLoadResult:
-        """Record the acknowledged target and return its exact transaction."""
-        self.envelopes.append(envelope)
-        data = envelope["data"]
-        return ProtectionLoadResult(
-            ProtectionLoadState.VALID_V2,
-            transaction_id=data["transaction_id"],
-            generation=data["generation"],
-            data=data,
-        )
-
-
 def _valid_input(url: str = "https://example.com/calendar.ics") -> dict[str, Any]:
     """Return a complete valid config-flow input."""
     return {
         CONF_NAME: "Test Rental",
         CONF_URL: url,
         CONF_VERIFY_SSL: True,
-        CONF_LOCK_ENTRY: "(none)",
         CONF_REFRESH_FREQUENCY: DEFAULT_REFRESH_FREQUENCY,
         CONF_TIMEZONE: "UTC",
         CONF_EVENT_PREFIX: "",
@@ -196,14 +142,6 @@ def _add_lock_manager(hass: "HomeAssistant") -> None:
         data={"lockname": "lock.front_door"},
         entry_id="lock-entry",
     ).add_to_hass(hass)
-
-
-def test_lock_normalization_values() -> None:
-    """Test lock-entry normalization keeps current edge cases."""
-    assert normalize_lock_entry(None) == "(none)"
-    assert normalize_lock_entry("") == "(none)"
-    assert normalize_lock_entry("  ") == "(none)"
-    assert normalize_lock_entry("Front Door") == "Front Door"
 
 
 async def test_url_validation_error_parity(hass: "HomeAssistant") -> None:
@@ -398,8 +336,7 @@ def test_registry_loss_blocks_code_length_change(
 async def test_successful_lock_and_metadata_conversion(
     hass: "HomeAssistant",
 ) -> None:
-    """Test successful lock conversion, generation flag, and creation metadata."""
-    _add_lock_manager(hass)
+    """A stored lock-name copy requests package generation; none does not."""
     with aioresponses() as mock_aiohttp:
         url = "https://example.com/calendar.ics"
         mock_aiohttp.get(
@@ -407,17 +344,21 @@ async def test_successful_lock_and_metadata_conversion(
             status=200,
             body=calendar_data.AIRBNB_ICS_CALENDAR,
             headers={"content-type": "text/calendar"},
+            repeat=True,
         )
-        user_input = _valid_input(url)
-        user_input[CONF_LOCK_ENTRY] = "Front Door"
         flow = _Flow(hass)
-        result = await validate_submitted_data(flow, user_input)
+        locked = await validate_submitted_data(
+            flow, {**_valid_input(url), CONF_LOCK_ENTRY: "lock.front_door"}
+        )
+        lockless = await validate_submitted_data(flow, _valid_input(url))
 
-    assert result.errors == {}
-    apply_successful_conversions(flow, result.user_input)
-    assert result.user_input[CONF_LOCK_ENTRY] == "lock.front_door"
-    assert result.user_input[CONF_CREATION_DATETIME] == flow.created
-    assert result.user_input[CONF_GENERATE] is True
+    assert locked.errors == {}
+    apply_successful_conversions(flow, locked.user_input)
+    apply_successful_conversions(flow, lockless.user_input)
+    assert locked.user_input[CONF_LOCK_ENTRY] == "lock.front_door"
+    assert locked.user_input[CONF_CREATION_DATETIME] == flow.created
+    assert locked.user_input[CONF_GENERATE] is True
+    assert CONF_GENERATE not in lockless.user_input
 
 
 async def test_start_config_flow_initial_context(
@@ -491,7 +432,7 @@ async def test_start_config_flow_create_entry(hass: "HomeAssistant") -> None:
 
     assert result["type"] == FlowResultType.CREATE_ENTRY
     assert result["title"] == "Test Rental"
-    assert result["data"][CONF_LOCK_ENTRY] is None
+    assert CONF_LOCK_ENTRY not in result["data"]
     assert result["data"][CONF_CREATION_DATETIME] == "2026-06-29T00:00:00+00:00"
 
 
@@ -514,12 +455,33 @@ async def test_start_config_flow_options_create_entry(hass: "HomeAssistant") -> 
     assert result["data"][CONF_CODE_GENERATION] == "date_based"
 
 
-async def test_options_association_waits_for_validation_and_strips_ui_fields(
+def _route_options_handler(monkeypatch: Any) -> None:
+    """Make the Options step call its validated-input handler directly."""
+
+    async def dispatch_handler(
+        target_flow,
+        _step_id,
+        _title,
+        user_input,
+        _defaults,
+        _entry_id,
+        *,
+        validated_input_handler,
+    ):
+        """Exercise the actual options-flow handler selection."""
+        assert validated_input_handler is not None
+        return await validated_input_handler(target_flow, user_input)
+
+    monkeypatch.setattr(
+        "custom_components.rental_control.config_flow._start_config_flow",
+        dispatch_handler,
+    )
+
+
+async def test_options_lock_change_waits_for_valid_options(
     hass: "HomeAssistant", monkeypatch: Any
 ) -> None:
-    """Only valid options reach the association commit; selectors are UI-only."""
-    from custom_components.rental_control.const import CONF_VERIFIED_KEYMASTER_ENTRY_ID
-
+    """Invalid options leave the lock link untouched; the field is UI-only."""
     lock_entry = MockConfigEntry(
         domain=LOCK_MANAGER,
         title="Front Door",
@@ -536,8 +498,6 @@ async def test_options_association_waits_for_validation_and_strips_ui_fields(
     entry.add_to_hass(hass)
     flow = _OptionsFlow(hass)
     flow.config_entry = entry
-    store = _AcknowledgedAssociationStore()
-    hass.data.setdefault(DOMAIN, {})[PROTECTED_REGISTRY_STORE] = store
 
     def render_form(_flow: Any, context: ConfigFormContext) -> dict[str, Any]:
         """Return validation errors without requiring a frontend."""
@@ -546,15 +506,18 @@ async def test_options_association_waits_for_validation_and_strips_ui_fields(
     monkeypatch.setattr(
         "custom_components.rental_control.config_flow._show_config_form", render_form
     )
-    invalid_input = _valid_input()
-    invalid_input.update(
-        {
-            CONF_LOCK_ENTRY: "Front Door",
-            CONF_ASSOCIATION_ENTRY_CHOICE: lock_entry.entry_id,
-            CONF_ASSOCIATION_ATTEST_SAME_LOCK: False,
-            CONF_DAYS: 0,
-        }
+    choices: list[Any] = []
+
+    async def apply(_flow: Any, user_input: dict[str, Any]) -> AssociationFlowResult:
+        """Record the lock choice the flow asks to apply."""
+        submitted = dict(user_input)
+        choices.append(submitted.pop(CONF_ASSOCIATION_ENTRY_CHOICE))
+        return AssociationFlowResult(submitted, {})
+
+    monkeypatch.setattr(
+        "custom_components.rental_control.config_flow.apply_lock_choice", apply
     )
+    chosen = {CONF_ASSOCIATION_ENTRY_CHOICE: lock_entry.entry_id}
     with aioresponses() as mock_aiohttp:
         mock_aiohttp.get(
             "https://example.com/calendar.ics",
@@ -567,172 +530,105 @@ async def test_options_association_waits_for_validation_and_strips_ui_fields(
             flow,
             "init",
             "",
-            invalid_input,
+            {**_valid_input(), **chosen, CONF_DAYS: 0},
             {},
             entry.entry_id,
             validated_input_handler=_handle_association_selection,
         )
         assert invalid_result["type"] == FlowResultType.FORM
-        assert not store.envelopes
+        assert not choices
 
-        valid_input = _valid_input()
-        valid_input.update(
-            {
-                CONF_LOCK_ENTRY: "Front Door",
-                CONF_ASSOCIATION_ENTRY_CHOICE: lock_entry.entry_id,
-                CONF_ASSOCIATION_ATTEST_SAME_LOCK: False,
-            }
-        )
         result = await _start_config_flow(
             flow,
             "init",
             "",
-            valid_input,
+            {**_valid_input(), **chosen},
             {},
             entry.entry_id,
             validated_input_handler=_handle_association_selection,
         )
 
     assert result["type"] == FlowResultType.CREATE_ENTRY
-    assert len(store.envelopes) == 1
+    assert choices == [lock_entry.entry_id]
     assert CONF_ASSOCIATION_ENTRY_CHOICE not in result["data"]
-    assert CONF_ASSOCIATION_ATTEST_SAME_LOCK not in result["data"]
     assert CONF_VERIFIED_KEYMASTER_ENTRY_ID not in result["data"]
-    assert result["data"][CONF_LOCK_ENTRY] == "lock.front_door"
 
 
-async def test_committed_selector_edit_requires_protected_repair(hass, monkeypatch):
-    """A missing backend cannot silently ignore edits to a committed tuple."""
+async def test_lock_change_without_registry_is_refused(hass, monkeypatch):
+    """A lock change needs the protected registry; keeping the lock does not."""
     from custom_components.rental_control.allocator.associations import AssociationMode
 
-    front = MockConfigEntry(
-        domain=LOCK_MANAGER,
-        title="Front Door",
-        data={"lockname": "lock.front_door"},
-        entry_id="km-front",
-    )
-    back = MockConfigEntry(
-        domain=LOCK_MANAGER,
-        title="Back Door",
-        data={"lockname": "lock.back_door"},
-        entry_id="km-back",
-    )
-    front.add_to_hass(hass)
-    back.add_to_hass(hass)
+    for entry_id, title in (("km-front", "Front Door"), ("km-back", "Back Door")):
+        MockConfigEntry(
+            domain=LOCK_MANAGER,
+            title=title,
+            data={"lockname": title},
+            entry_id=entry_id,
+        ).add_to_hass(hass)
+    committed = {
+        CONF_LOCK_ENTRY: "Front Door",
+        CONF_VERIFIED_KEYMASTER_ENTRY_ID: "km-front",
+        CONF_ASSOCIATION_GENERATION: 3,
+        CONF_ASSOCIATION_TRANSACTION_ID: "c" * 32,
+        CONF_ASSOCIATION_MODE: AssociationMode.VERIFIED.value,
+    }
     entry = MockConfigEntry(
         domain=DOMAIN,
         title="Rental",
         entry_id="rc-committed-association",
-        data={
-            CONF_LOCK_ENTRY: "lock.front_door",
-            CONF_VERIFIED_KEYMASTER_ENTRY_ID: front.entry_id,
-            CONF_ASSOCIATION_GENERATION: 3,
-            CONF_ASSOCIATION_TRANSACTION_ID: "c" * 32,
-            CONF_ASSOCIATION_MODE: AssociationMode.VERIFIED.value,
-        },
+        data=committed,
     )
     entry.add_to_hass(hass)
     flow = _OptionsFlow(hass)
     flow.config_entry = entry
-
-    async def dispatch_handler(
-        target_flow,
-        _step_id,
-        _title,
-        user_input,
-        _defaults,
-        _entry_id,
-        *,
-        validated_input_handler,
-    ):
-        """Exercise the actual options-flow handler selection."""
-        assert validated_input_handler is not None
-        return await validated_input_handler(target_flow, user_input)
-
-    monkeypatch.setattr(
-        "custom_components.rental_control.config_flow._start_config_flow",
-        dispatch_handler,
-    )
+    _route_options_handler(monkeypatch)
 
     changed = await RentalControlOptionsFlow.async_step_init(
-        flow,
-        {
-            **_valid_input(),
-            CONF_LOCK_ENTRY: "Back Door",
-        },
+        flow, {**_valid_input(), CONF_ASSOCIATION_ENTRY_CHOICE: "km-back"}
     )
-    assert changed == (
-        {
-            **_valid_input(),
-            CONF_LOCK_ENTRY: "Back Door",
-        },
-        {CONF_LOCK_ENTRY: "association_repair_required"},
-    )
-    assert entry.data[CONF_LOCK_ENTRY] == "lock.front_door"
+    assert changed[1] == {"base": "association_unavailable"}
+    assert dict(entry.data) == committed
 
     unchanged = await RentalControlOptionsFlow.async_step_init(
-        flow,
-        {
-            **_valid_input(),
-            CONF_LOCK_ENTRY: "Front Door",
-        },
+        flow, {**_valid_input(), CONF_ASSOCIATION_ENTRY_CHOICE: "km-front"}
     )
     assert unchanged[1] == {}
+    assert CONF_ASSOCIATION_ENTRY_CHOICE not in unchanged[0]
 
 
-async def test_partial_association_without_backend_still_rejects_selector_edits(
-    hass, monkeypatch
-) -> None:
-    """Any partial tuple metadata prevents silent edits even without a store."""
+async def test_partial_lock_link_refuses_lock_changes(hass, monkeypatch) -> None:
+    """Damaged lock-link metadata cannot be overwritten from Options."""
     _add_lock_manager(hass)
+    damaged = {CONF_LOCK_ENTRY: "lock.front_door", CONF_ASSOCIATION_GENERATION: 3}
     entry = MockConfigEntry(
         domain=DOMAIN,
         title="Rental",
         entry_id="rc-partial-association",
-        data={CONF_LOCK_ENTRY: "lock.front_door", CONF_ASSOCIATION_GENERATION: 3},
+        data=damaged,
     )
     entry.add_to_hass(hass)
     flow: Any = _OptionsFlow(hass)
     flow.config_entry = entry
+    _route_options_handler(monkeypatch)
 
-    async def dispatch_handler(
-        target_flow,
-        _step_id,
-        _title,
-        user_input,
-        _defaults,
-        _entry_id,
-        *,
-        validated_input_handler,
-    ):
-        """Exercise the actual options-flow handler selection."""
-        assert validated_input_handler is not None
-        return await validated_input_handler(target_flow, user_input)
-
-    monkeypatch.setattr(
-        "custom_components.rental_control.config_flow._start_config_flow",
-        dispatch_handler,
-    )
-    unchanged = await RentalControlOptionsFlow.async_step_init(
-        flow, {**_valid_input(), CONF_LOCK_ENTRY: "Front Door"}
-    )
+    unchanged = await RentalControlOptionsFlow.async_step_init(flow, _valid_input())
     assert unchanged[1] == {}
 
-    changed = await RentalControlOptionsFlow.async_step_init(
-        flow, {**_valid_input(), CONF_LOCK_ENTRY: "(none)"}
-    )
-    assert changed[1] == {CONF_LOCK_ENTRY: "association_invalid_history"}
-    assert dict(entry.data) == {
-        CONF_LOCK_ENTRY: "lock.front_door",
-        CONF_ASSOCIATION_GENERATION: 3,
-    }
+    for choice in (ASSOCIATION_CHOICE_LOCKLESS, "lock-entry"):
+        changed = await RentalControlOptionsFlow.async_step_init(
+            flow, {**_valid_input(), CONF_ASSOCIATION_ENTRY_CHOICE: choice}
+        )
+        assert changed[1] == {
+            CONF_ASSOCIATION_ENTRY_CHOICE: "association_invalid_history"
+        }
+    assert dict(entry.data) == damaged
 
 
 @pytest.mark.parametrize("selector", [123, ["front"], {"lock": "front"}])
-async def test_malformed_legacy_selector_options_preserve_invalid_evidence(
+async def test_malformed_legacy_selector_keeps_its_value(
     hass, monkeypatch, selector: object
 ) -> None:
-    """Omitting or replacing an invalid selector cannot silently make it lockless."""
+    """A damaged stored lock value is kept, not silently made lockless."""
     entry = MockConfigEntry(
         domain=DOMAIN,
         title="Rental",
@@ -742,26 +638,47 @@ async def test_malformed_legacy_selector_options_preserve_invalid_evidence(
     entry.add_to_hass(hass)
     flow: Any = _OptionsFlow(hass)
     flow.config_entry = entry
+    _route_options_handler(monkeypatch)
 
-    async def dispatch_handler(
-        target_flow,
-        _step_id,
-        _title,
-        user_input,
-        _defaults,
-        _entry_id,
-        *,
-        validated_input_handler,
-    ):
-        """Exercise handler routing without a protected backend."""
-        assert validated_input_handler is not None
-        return await validated_input_handler(target_flow, user_input)
+    result = await RentalControlOptionsFlow.async_step_init(flow, {})
+    assert result[1] == {}
+    changed = await RentalControlOptionsFlow.async_step_init(
+        flow, {CONF_ASSOCIATION_ENTRY_CHOICE: ASSOCIATION_CHOICE_LOCKLESS}
+    )
+    assert changed[1] == {CONF_ASSOCIATION_ENTRY_CHOICE: "association_invalid_history"}
+    assert dict(entry.data) == {CONF_LOCK_ENTRY: selector}
+
+
+async def test_failed_lock_choice_releases_the_options_hold(hass, monkeypatch):
+    """An unexpected failure stops deferring the rebind and rebinds once."""
+    from types import SimpleNamespace
+
+    entry = MockConfigEntry(domain=DOMAIN, entry_id="rc-hold", data={})
+    entry.add_to_hass(hass)
+    coordinator = SimpleNamespace(lock_link_options_pending=False)
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {COORDINATOR: coordinator}
+    rebinds: list[str] = []
+
+    async def fail(_flow: Any, _user_input: dict[str, Any]) -> Any:
+        """Fail while the Options hold is in place."""
+        assert coordinator.lock_link_options_pending is True
+        raise RuntimeError("boom")
+
+    async def listener(_hass: Any, config_entry: Any) -> None:
+        """Record each rebind."""
+        rebinds.append(config_entry.entry_id)
 
     monkeypatch.setattr(
-        "custom_components.rental_control.config_flow._start_config_flow",
-        dispatch_handler,
+        "custom_components.rental_control.config_flow.apply_lock_choice", fail
     )
-    for submitted in ({}, {CONF_LOCK_ENTRY: "(none)"}):
-        result = await RentalControlOptionsFlow.async_step_init(flow, submitted)
-        assert result[1] == {CONF_LOCK_ENTRY: "association_invalid_history"}
-    assert dict(entry.data) == {CONF_LOCK_ENTRY: selector}
+    monkeypatch.setattr(
+        "custom_components.rental_control.config_flow.update_listener", listener
+    )
+
+    with pytest.raises(RuntimeError):
+        await _handle_association_selection(
+            SimpleNamespace(hass=hass, config_entry=entry), {}
+        )
+
+    assert coordinator.lock_link_options_pending is False
+    assert rebinds == [entry.entry_id]

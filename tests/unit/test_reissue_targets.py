@@ -9,10 +9,12 @@ from types import SimpleNamespace
 
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.rental_control.const import CHECKIN_SENSOR
 from custom_components.rental_control.const import COORDINATOR
 from custom_components.rental_control.const import DOMAIN
+from custom_components.rental_control.const import LOCK_MANAGER
 from custom_components.rental_control.coordinator_helpers import reissue
 from custom_components.rental_control.reconciliation import make_reservation_fingerprint
 
@@ -81,6 +83,40 @@ def test_slot_claimed_by_two_entries_is_ambiguous(hass: HomeAssistant) -> None:
         "entry-a": {COORDINATOR: _coordinator(entry_id="entry-a")},
         "entry-b": {COORDINATOR: _coordinator(entry_id="entry-b")},
     }
+
+    target, reason = reissue.resolve_slot_target(hass, "front", 10)
+
+    assert target is None
+    assert reason == "ambiguous_lock"
+
+
+def test_one_name_on_two_keymaster_locks_is_ambiguous(hass: HomeAssistant) -> None:
+    """A lock name shared by entries linked to different locks is refused."""
+    first = _coordinator(entry_id="entry-a")
+    first.lock_key = "km-one"
+    second = _coordinator(entry_id="entry-b")
+    second.start_slot = 20
+    second.lock_key = "km-two"
+    hass.data[DOMAIN] = {
+        "entry-a": {COORDINATOR: first},
+        "entry-b": {COORDINATOR: second},
+    }
+
+    target, reason = reissue.resolve_slot_target(hass, "front", 10)
+
+    assert target is None
+    assert reason == "ambiguous_lock"
+
+
+def test_name_on_two_configured_keymaster_locks_is_ambiguous(
+    hass: HomeAssistant,
+) -> None:
+    """A name two Keymaster entries share is refused with one consumer loaded."""
+    for entry_id in ("km-one", "km-two"):
+        MockConfigEntry(
+            domain=LOCK_MANAGER, entry_id=entry_id, data={"lockname": "front"}
+        ).add_to_hass(hass)
+    hass.data[DOMAIN] = {"entry-a": {COORDINATOR: _coordinator(entry_id="entry-a")}}
 
     target, reason = reissue.resolve_slot_target(hass, "front", 10)
 

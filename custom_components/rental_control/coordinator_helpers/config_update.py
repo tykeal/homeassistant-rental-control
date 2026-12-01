@@ -20,17 +20,18 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
-from ..allocator.association_commit import add_association_transaction_to_envelope
 from ..allocator.association_transactions import AssociationReplayState
 from ..allocator.association_transactions import AssociationTransaction
 from ..allocator.association_transactions import replay_association_chain
+from ..allocator.associations import AssociationChange
 from ..allocator.associations import AssociationTuple
-from ..allocator.models import ProtectionLoadResult
-from ..allocator.models import ProtectionLoadState
+from ..allocator.lock_link_transition import is_lock_switch
 from ..const import CONF_ASSOCIATION_GENERATION
 from ..const import CONF_ASSOCIATION_MODE
 from ..const import CONF_ASSOCIATION_TRANSACTION_ID
+from ..const import CONF_EXCLUDED_SLOTS
 from ..const import CONF_LOCK_ENTRY
+from ..const import CONF_PENDING_KEYMASTER_ENTRY_ID
 from ..const import CONF_VERIFIED_KEYMASTER_ENTRY_ID
 from ..helpers import shift_datetime_by_elapsed
 
@@ -53,97 +54,79 @@ ConfigEntryUpdater = Callable[..., None]
 def preserve_committed_association_tuple(
     config_data: Mapping[str, Any], option_data: Mapping[str, Any]
 ) -> dict[str, Any]:
-    """Keep tuple metadata out of options unless copied from entry data.
+    """Merge saved options while keeping the lock link from entry data.
 
-    The legacy lock selector remains an ordinary option until a protected
-    association tuple has been durably acknowledged. Once any tuple metadata
-    exists, or the stored selector is malformed, the tuple and its selector
-    are copied only from config-entry data.
+    The lock link, its lock-name copy and a pending first-load link are
+    written only by the flows and the lock-link reconcile, never as
+    ordinary options, so they are copied from config-entry data.
     """
     merged = dict(option_data)
-    tuple_keys = (
+    for key in (
         CONF_VERIFIED_KEYMASTER_ENTRY_ID,
         CONF_ASSOCIATION_GENERATION,
         CONF_ASSOCIATION_TRANSACTION_ID,
         CONF_ASSOCIATION_MODE,
-    )
-    for key in tuple_keys:
-        merged.pop(key, None)
-
-    if AssociationTuple.from_config(config_data) is None or any(
-        key in config_data for key in tuple_keys
+        CONF_LOCK_ENTRY,
+        CONF_PENDING_KEYMASTER_ENTRY_ID,
     ):
-        for key in (*tuple_keys, CONF_LOCK_ENTRY):
-            if key in config_data:
-                merged[key] = config_data[key]
-            else:
-                merged.pop(key, None)
-    else:
-        if CONF_LOCK_ENTRY not in merged and CONF_LOCK_ENTRY in config_data:
-            merged[CONF_LOCK_ENTRY] = config_data[CONF_LOCK_ENTRY]
+        if key in config_data:
+            merged[key] = config_data[key]
+        else:
+            merged.pop(key, None)
     return merged
 
 
-async def async_commit_association_transaction(
+def lock_link_projection(
+    current: Mapping[str, Any], new: AssociationTuple, *, switch: bool
+) -> dict[str, Any]:
+    """Return entry data carrying a committed tuple.
+
+    Any committed lock choice settles a pending first-load link. A switch
+    leaves the old lock behind, so its slot exclusions go in the same
+    update.
+    """
+    merged = new.merge_into_config(current)
+    merged.pop(CONF_PENDING_KEYMASTER_ENTRY_ID, None)
+    if switch:
+        merged.pop(CONF_EXCLUDED_SLOTS, None)
+    return merged
+
+
+def project_lock_link(
     hass: HomeAssistant,
-    protected_store: Any,
-    base_envelope: dict[str, Any],
-    transaction: AssociationTransaction,
+    rc_entry_id: str,
+    old: AssociationTuple,
+    new: AssociationTuple,
     *,
     entry_updater: ConfigEntryUpdater | None = None,
 ) -> AssociationApplyState:
-    """Acknowledge shared state before changing any RC config entry.
-
-    The protected transaction and HA config-entry update have separate
-    durability boundaries. The recorded tuple chain is retained even after
-    the config update is scheduled because HA exposes no durable-save
-    acknowledgement or writer barrier.
-    """
-    entries: list[tuple[ConfigEntry, AssociationTuple, AssociationTuple]] = []
-    for change in transaction.changes:
-        entry = hass.config_entries.async_get_entry(change.rc_entry_id)
-        if entry is None:
-            return AssociationApplyState.CONFIG_MISSING
-        current = AssociationTuple.from_config(entry.data)
-        if current != change.old:
-            return AssociationApplyState.CONFIG_CHANGED
-        entries.append((entry, change.old, change.new))
-
-    target_envelope = add_association_transaction_to_envelope(
-        base_envelope, transaction
-    )
-    if target_envelope is None:
-        return AssociationApplyState.INVALID_TARGET
-
-    result: ProtectionLoadResult = await protected_store.async_commit(target_envelope)
-    if (
-        result.state is not ProtectionLoadState.VALID_V2
-        or result.transaction_id != transaction.transaction_id
-        or result.generation != transaction.generation
-    ):
-        return AssociationApplyState.STORAGE_NOT_ACKNOWLEDGED
-
-    for entry, old, _new in entries:
-        current_entry = hass.config_entries.async_get_entry(entry.entry_id)
-        if (
-            current_entry is None
-            or AssociationTuple.from_config(current_entry.data) != old
-        ):
-            return AssociationApplyState.CONFIG_CHANGED
-
+    """Write one acknowledged lock-link tuple into its config entry."""
+    entry = hass.config_entries.async_get_entry(rc_entry_id)
+    if entry is None:
+        return AssociationApplyState.CONFIG_REPLAY_REQUIRED
+    if AssociationTuple.from_config(entry.data) != old:
+        return AssociationApplyState.CONFIG_CHANGED
     updater = entry_updater or hass.config_entries.async_update_entry
     try:
-        for entry, _old, new in entries:
-            current_entry = hass.config_entries.async_get_entry(entry.entry_id)
-            if current_entry is None:
-                return AssociationApplyState.CONFIG_REPLAY_REQUIRED
-            updater(
-                current_entry,
-                data=new.merge_into_config(current_entry.data),
-            )
+        updater(
+            entry,
+            data=lock_link_projection(entry.data, new, switch=is_lock_switch(old, new)),
+        )
     except Exception:
         return AssociationApplyState.CONFIG_REPLAY_REQUIRED
     return AssociationApplyState.CONFIG_WRITE_SCHEDULED
+
+
+def _replay_is_switch(
+    current: AssociationTuple | None, changes: list[AssociationChange]
+) -> bool:
+    """Return whether any not-yet-projected change in a chain is a switch."""
+    applied = -1 if current is None else current.association_generation
+    return any(
+        is_lock_switch(change.old, change.new)
+        for change in changes
+        if change.new.association_generation > applied
+    )
 
 
 def replay_pending_association_transactions(
@@ -151,12 +134,17 @@ def replay_pending_association_transactions(
     transactions: tuple[AssociationTransaction, ...],
     *,
     entry_updater: ConfigEntryUpdater | None = None,
+    entry_ids: frozenset[str] | None = None,
 ) -> AssociationApplyState:
     """Replay exact recorded prior tuples without pretending to re-acknowledge.
 
     All affected entries are validated before any update. A tuple that is
     absent from the durable chain remains unresolved; unrelated config data
     and options are merged from the current in-memory entry.
+
+    ``entry_ids`` limits the projection to those entries while generation
+    order is still checked over the whole chain, so a deleted entry named
+    elsewhere in the append-only chain cannot block another entry's replay.
     """
     changes_by_entry: dict[str, list[Any]] = {}
     seen_transactions: set[str] = set()
@@ -170,9 +158,11 @@ def replay_pending_association_transactions(
         seen_transactions.add(transaction.transaction_id)
         previous_generation = transaction.generation
         for change in transaction.changes:
+            if entry_ids is not None and change.rc_entry_id not in entry_ids:
+                continue
             changes_by_entry.setdefault(change.rc_entry_id, []).append(change)
 
-    replay: list[tuple[ConfigEntry, AssociationTuple]] = []
+    replay: list[tuple[ConfigEntry, AssociationTuple, bool]] = []
     changed = False
     for entry_id, changes in changes_by_entry.items():
         entry = hass.config_entries.async_get_entry(entry_id)
@@ -184,19 +174,19 @@ def replay_pending_association_transactions(
             return AssociationApplyState.CONFIG_CHANGED
         if state is AssociationReplayState.REPLAY_PRIOR:
             changed = True
-            replay.append((entry, target))
+            replay.append((entry, target, _replay_is_switch(current, changes)))
     if not changed:
         return AssociationApplyState.CONFIG_ALREADY_CURRENT
 
     updater = entry_updater or hass.config_entries.async_update_entry
     try:
-        for entry, target in replay:
+        for entry, target, switch in replay:
             current_entry = hass.config_entries.async_get_entry(entry.entry_id)
             if current_entry is None:
                 return AssociationApplyState.CONFIG_REPLAY_REQUIRED
             updater(
                 current_entry,
-                data=target.merge_into_config(current_entry.data),
+                data=lock_link_projection(current_entry.data, target, switch=switch),
             )
     except Exception:
         return AssociationApplyState.CONFIG_REPLAY_REQUIRED

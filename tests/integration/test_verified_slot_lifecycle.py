@@ -20,6 +20,8 @@ from unittest.mock import patch
 from homeassistant import loader
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.issue_registry import IssueSeverity
+from homeassistant.helpers.issue_registry import async_create_issue
 from homeassistant.helpers.issue_registry import async_get as async_get_issue_registry
 from homeassistant.util import slugify
 import pytest
@@ -61,9 +63,6 @@ from custom_components.rental_control.const import DOMAIN
 from custom_components.rental_control.const import LOCK_ENTRY_NONE
 from custom_components.rental_control.const import PROTECTED_REGISTRY_STORE
 from custom_components.rental_control.coordinator_helpers import keymaster_version_issue
-from custom_components.rental_control.coordinator_helpers.coordinator_setup_shell import (
-    CoordinatorSetupMixin,
-)
 from custom_components.rental_control.keymaster_identity import CapabilityStatus
 from custom_components.rental_control.keymaster_identity import (
     build_capability_identity,
@@ -86,6 +85,8 @@ from custom_components.rental_control.keymaster_operations import (
 from custom_components.rental_control.keymaster_operations import (
     create_verified_operation_intent,
 )
+from custom_components.rental_control.keymaster_runtime import keymaster_runtime_enabled
+from custom_components.rental_control.keymaster_runtime import lock_tracking_key
 from custom_components.rental_control.keymaster_version import (
     diagnose_keymaster_version,
 )
@@ -300,7 +301,10 @@ async def test_selected_entry_routes_overlapping_slots_by_upstream_identity(
                 domain="keymaster",
                 title=f"Lock {index}",
                 entry_id=km_id,
-                data={"lock_entity_id": f"lock.physical_{index}"},
+                data={
+                    "lock_entity_id": f"lock.physical_{index}",
+                    "lockname": associations[rc_ids[index]].legacy_lock_selection_raw,
+                },
             )
             for index, km_id in enumerate(km_ids)
         ),
@@ -814,15 +818,6 @@ async def test_setup_unload_entry_tracks_selected_keymaster_version_issue(
         ("keymaster_association_repair", {CONF_LOCK_ENTRY: "lock.legacy"}),
         ("keymaster_association_invalid", {CONF_ASSOCIATION_GENERATION: 1}),
         (
-            "keymaster_selector_repair",
-            {
-                CONF_ASSOCIATION_MODE: AssociationMode.VERIFIED,
-                CONF_ASSOCIATION_GENERATION: 1,
-                CONF_ASSOCIATION_TRANSACTION_ID: _TX,
-                CONF_VERIFIED_KEYMASTER_ENTRY_ID: "selected-keymaster",
-            },
-        ),
-        (
             "keymaster_selected_entry_removed",
             {
                 CONF_LOCK_ENTRY: "lock.removed",
@@ -866,7 +861,10 @@ async def test_entry_repairs_identify_each_entry_and_follow_renames(
             assert issue.translation_key == translation_key
             assert issue.translation_placeholders == {"entry_name": entry.title}
             assert issue.is_persistent
-            fixable = translation_key == "keymaster_association_repair"
+            fixable = translation_key in (
+                "keymaster_association_repair",
+                "keymaster_selected_entry_removed",
+            )
             assert issue.is_fixable is fixable
             assert issue.data == ({"entry_id": entry.entry_id} if fixable else None)
             for filename in (
@@ -1070,11 +1068,11 @@ async def test_invalid_association_repair_preserves_history_until_cleared(
 
 
 @pytest.mark.asyncio
-async def test_verified_association_without_legacy_selector_is_calendar_only_and_reported(
+async def test_verified_association_without_lock_name_copy_stays_linked(
     hass,
     tmp_path: Path,
 ) -> None:
-    """A missing selector preserves calendar runtime but blocks Keymaster paths."""
+    """A linked entry needs only its Keymaster ID; the retired Repair is removed."""
     coordinator, _store, _entity_ids = await _setup_verified_consumer(
         hass, tmp_path / ".storage", "v0.6.1"
     )
@@ -1082,7 +1080,7 @@ async def test_verified_association_without_legacy_selector_is_calendar_only_and
     entry._async_set_state(hass, ConfigEntryState.LOADED, None)
     verified = AssociationTuple.from_config(entry.data)
     assert verified is not None
-    missing_selector = AssociationTuple(
+    missing_copy = AssociationTuple(
         legacy_lock_selection_present=True,
         legacy_lock_selection_raw=None,
         verified_keymaster_entry_id=verified.verified_keymaster_entry_id,
@@ -1090,41 +1088,23 @@ async def test_verified_association_without_legacy_selector_is_calendar_only_and
         association_transaction_id=verified.association_transaction_id,
         mode=AssociationMode.VERIFIED,
     )
-    coordinator_event_overrides = coordinator.event_overrides
-    repaired_data = missing_selector.merge_into_config(entry.data)
-    hass.config_entries.async_update_entry(entry, data=repaired_data)
-    coordinator.keymaster_runtime_enabled = False
-    coordinator._child_locknames = set()
-    start_keymaster_lifecycle(hass, entry, coordinator)
+    data = missing_copy.merge_into_config(entry.data)
+    hass.config_entries.async_update_entry(entry, data=data)
+    assert keymaster_runtime_enabled(data)
+    assert lock_tracking_key(data) == verified.verified_keymaster_entry_id
 
     issue_registry = async_get_issue_registry(hass)
     issue_id = f"keymaster_selector_repair_{entry.entry_id}"
+    async_create_issue(
+        hass,
+        DOMAIN,
+        issue_id,
+        is_fixable=False,
+        severity=IssueSeverity.ERROR,
+        translation_key="keymaster_selector_repair",
+    )
     keymaster_version_issue.register_keymaster_version_tracking(hass, entry.entry_id)
     try:
-        issue = issue_registry.async_get_issue(DOMAIN, issue_id)
-        assert issue is not None
-        assert issue.translation_key == "keymaster_selector_repair"
-        assert not coordinator.keymaster_runtime_enabled
-        assert get_keymaster_lifecycle(hass, entry.entry_id) is None
-        coordinator.monitored_locknames = frozenset()
-        assert coordinator.monitored_locknames == frozenset()
-        assert coordinator.event_overrides is coordinator_event_overrides
-
-        await CoordinatorSetupMixin._async_setup_keymaster_overrides_impl(coordinator)
-        assert coordinator.event_overrides is coordinator_event_overrides
-        with patch(
-            "custom_components.rental_control.coordinator_helpers."
-            "coordinator_setup_shell.get_keymaster_lifecycle",
-            return_value=object(),
-        ) as stale_lifecycle:
-            snapshot = CoordinatorSetupMixin._read_slot_snapshot(coordinator, 21)
-        assert snapshot.name_state is None
-        assert snapshot.pin_state is None
-        stale_lifecycle.assert_not_called()
-
-        hass.config_entries.async_update_entry(
-            entry, data=verified.merge_into_config(repaired_data)
-        )
         await hass.async_block_till_done()
         assert issue_registry.async_get_issue(DOMAIN, issue_id) is None
     finally:
@@ -1305,7 +1285,8 @@ async def test_removed_selected_keymaster_entry_raises_clearable_repair(
         assert issue is not None
         assert issue.translation_key == "keymaster_selected_entry_removed"
         assert issue.config_entry_id == rc_entry.entry_id
-        assert not issue.is_fixable
+        assert issue.is_fixable
+        assert issue.data == {"entry_id": rc_entry.entry_id}
         assert issue.is_persistent
         assert coordinator.async_update_listeners.call_count == 1
 

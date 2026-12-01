@@ -22,16 +22,18 @@ from homeassistant.helpers.issue_registry import async_get as async_get_issue_re
 from ..allocator.associations import AssociationMode
 from ..allocator.associations import AssociationTuple
 from ..allocator.entry_info import entry_name
+from ..const import CONF_PENDING_KEYMASTER_ENTRY_ID
 from ..const import COORDINATOR
 from ..const import DOMAIN
 from ..const import LOCK_ENTRY_NONE
 from ..const import LOCK_MANAGER
 from ..const import PROTECTED_REGISTRY_STORE
-from ..helpers import configured_lock_entry
 from ..keymaster_operations import protected_registry_active
 from ..keymaster_version import KeymasterVersionDiagnosis
 from ..keymaster_version import KeymasterVersionStatus
 from ..keymaster_version import diagnose_keymaster_version
+from .keymaster_rename import recheck_loaded_lock_name
+from .keymaster_rename import reload_renamed_lock_consumers
 
 _LOGGER = logging.getLogger(__name__)
 _TRACKER_KEY: Final = "_keymaster_version_issue_tracker"
@@ -39,7 +41,7 @@ _ISSUE_PREFIX: Final = "keymaster_version_"
 ASSOCIATION_ISSUE_PREFIX: Final = "keymaster_association_repair_"
 _INVALID_ASSOCIATION_ISSUE_PREFIX: Final = "keymaster_association_invalid_"
 _SELECTOR_ISSUE_PREFIX: Final = "keymaster_selector_repair_"
-_REMOVED_ENTRY_ISSUE_PREFIX: Final = "keymaster_selected_entry_removed_"
+REMOVED_ENTRY_ISSUE_PREFIX: Final = "keymaster_selected_entry_removed_"
 
 
 def _report_entry_repairs(
@@ -47,9 +49,9 @@ def _report_entry_repairs(
 ) -> None:
     """Create one persistent issue for each affected entry.
 
-    Only the legacy-unresolved association issue has a fix flow.
+    The unlinked-upgrade and removed-lock issues share the lock Fix flow.
     """
-    fixable = prefix == ASSOCIATION_ISSUE_PREFIX
+    fixable = prefix in (ASSOCIATION_ISSUE_PREFIX, REMOVED_ENTRY_ISSUE_PREFIX)
     for entry_id in sorted(entry_ids):
         if hass.config_entries.async_get_entry(entry_id) is None:
             continue
@@ -145,6 +147,8 @@ class KeymasterVersionIssueTracker:
         self._hass = hass
         self._rc_entry_ids: set[str] = set()
         self._removed_selection_entry_ids: set[str] = set()
+        self._rename_reloads: dict[str, str] = {}
+        self._loaded_rc_entry_ids: set[str] = set()
         self._last_diagnoses: dict[
             str, tuple[KeymasterVersionStatus, str | None, str]
         ] = {}
@@ -171,10 +175,34 @@ class KeymasterVersionIssueTracker:
 
     @callback
     def _handle_config_entry_change(
-        self, _change: ConfigEntryChange, _entry: ConfigEntry
+        self, change: ConfigEntryChange, entry: ConfigEntry
     ) -> None:
         """Reconcile on setup/load/unload and association data changes."""
+        if (
+            change is ConfigEntryChange.UPDATED
+            and getattr(entry, "domain", None) == LOCK_MANAGER
+        ):
+            reload_renamed_lock_consumers(
+                self._hass, entry, self._rc_entry_ids, self._rename_reloads
+            )
+        elif getattr(entry, "domain", None) == DOMAIN:
+            self._recheck_on_load(change, entry)
         self.reconcile()
+
+    def _recheck_on_load(self, change: ConfigEntryChange, entry: ConfigEntry) -> None:
+        """Recheck a consumer's lock name only as it becomes loaded."""
+        if (
+            change is ConfigEntryChange.REMOVED
+            or entry.state is not ConfigEntryState.LOADED
+        ):
+            self._loaded_rc_entry_ids.discard(entry.entry_id)
+            return
+        if entry.entry_id in self._loaded_rc_entry_ids:
+            return
+        self._loaded_rc_entry_ids.add(entry.entry_id)
+        recheck_loaded_lock_name(
+            self._hass, entry, self._rc_entry_ids, self._rename_reloads
+        )
 
     def reconcile(self) -> None:
         """Diagnose only loaded Keymaster entries selected by loaded RC entries."""
@@ -185,7 +213,6 @@ class KeymasterVersionIssueTracker:
         (
             selected_entry_ids,
             association_repair_entry_ids,
-            selector_repair_entry_ids,
             invalid_association_entry_ids,
             removed_entry_ids,
         ) = self._collect_entry_issues(domain_data)
@@ -194,22 +221,21 @@ class KeymasterVersionIssueTracker:
                 "keymaster_association_repair",
                 association_repair_entry_ids,
             ),
-            _SELECTOR_ISSUE_PREFIX: (
-                "keymaster_selector_repair",
-                selector_repair_entry_ids,
-            ),
             _INVALID_ASSOCIATION_ISSUE_PREFIX: (
                 "keymaster_association_invalid",
                 invalid_association_entry_ids,
             ),
-            _REMOVED_ENTRY_ISSUE_PREFIX: (
+            REMOVED_ENTRY_ISSUE_PREFIX: (
                 "keymaster_selected_entry_removed",
                 removed_entry_ids,
             ),
         }
-        current_ids = {_ISSUE_PREFIX: selected_entry_ids} | {
-            prefix: entry_ids for prefix, (_key, entry_ids) in entry_repairs.items()
-        }
+        # The selector Repair is retired: a linked entry reads its lock name
+        # from Keymaster, so any issue left by an earlier version is deleted.
+        current_ids = {
+            _ISSUE_PREFIX: selected_entry_ids,
+            _SELECTOR_ISSUE_PREFIX: set(),
+        } | {prefix: entry_ids for prefix, (_key, entry_ids) in entry_repairs.items()}
         issue_registry = async_get_issue_registry(self._hass)
         for issue_domain, issue_id in tuple(issue_registry.issues):
             if issue_domain == DOMAIN and any(
@@ -255,11 +281,10 @@ class KeymasterVersionIssueTracker:
 
     def _collect_entry_issues(
         self, domain_data: dict[str, object]
-    ) -> tuple[set[str], set[str], set[str], set[str], set[str]]:
+    ) -> tuple[set[str], set[str], set[str], set[str]]:
         """Gather current selections and association issues for loaded entries."""
         selected_entry_ids: set[str] = set()
         association_repair_entry_ids: set[str] = set()
-        selector_repair_entry_ids: set[str] = set()
         invalid_association_entry_ids: set[str] = set()
         removed_entry_ids: set[str] = set()
         for rc_entry_id in tuple(self._rc_entry_ids):
@@ -277,12 +302,6 @@ class KeymasterVersionIssueTracker:
             if (
                 association is not None
                 and association.mode is AssociationMode.VERIFIED
-                and configured_lock_entry(association.legacy_lock_selection_raw) is None
-            ):
-                selector_repair_entry_ids.add(rc_entry_id)
-            if (
-                association is not None
-                and association.mode is AssociationMode.VERIFIED
                 and association.verified_keymaster_entry_id is not None
                 and self._hass.config_entries.async_get_entry(
                     association.verified_keymaster_entry_id
@@ -295,6 +314,8 @@ class KeymasterVersionIssueTracker:
                 and association.mode is AssociationMode.LEGACY_UNRESOLVED
                 and association.legacy_lock_selection_present
                 and association.legacy_lock_selection_raw not in (None, LOCK_ENTRY_NONE)
+                # A new entry links itself on load; it is not an upgrade.
+                and CONF_PENDING_KEYMASTER_ENTRY_ID not in rc_entry.data
                 and protected_registry_active(self._hass)
             ):
                 association_repair_entry_ids.add(rc_entry_id)
@@ -304,7 +325,6 @@ class KeymasterVersionIssueTracker:
         return (
             selected_entry_ids,
             association_repair_entry_ids,
-            selector_repair_entry_ids,
             invalid_association_entry_ids,
             removed_entry_ids,
         )

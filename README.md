@@ -274,34 +274,28 @@ or completing an adoption scan does not clear protective-unknown status.
 
 ### Protected Registry Recovery and Downgrades
 
-#### Repairing a legacy Keymaster association
+#### Linking an upgraded entry to its Keymaster lock
 
-After an upgrade, an existing Keymaster-backed Rental Control entry may remain
-unresolved even when its old selector names a lock. Rental Control does not
-infer the Keymaster configuration from a display name, entity ID, or that old
-selector. Rental Control withholds code adoption, issuance, setting, and
-clearing until you repair the association; calendar tracking remains available.
-A Home Assistant
-repair issue points to the entry's Options, where you must select the intended
-Keymaster configuration. Entries are not automatically associated.
+Each entry has one **Keymaster lock** setting. Rental Control remembers the
+chosen Keymaster entry rather than its lock name, so renaming the lock in
+Keymaster needs no action.
 
-If a verified association has no lock selector, a separate repair asks you to
-restore the selector in Options. Calendar display remains available, but
-Keymaster monitoring and lock operations stay disabled until you restore it.
-The verified Keymaster configuration, not the selector name, remains the
-authority for the physical target.
+After an upgrade, you link each existing Keymaster-backed entry to its
+Keymaster lock once. A Home Assistant Repair names the entry, and Rental
+Control pauses its door codes until then; calendar tracking keeps working.
+Select **Fix** on the Repair (or open the entry's Options): the **Keymaster
+lock** field already shows the lock that matches the entry's old setting, so
+submitting it confirms the link and keeps the codes already on that lock.
+Choose **Decide later** to leave the entry unlinked for now.
 
-If the protected registry contains legacy allocations and no independent
-evidence ties every affected allocation to a Keymaster entry, selection alone
-does not resolve the association: the options flow asks you to attest that the
-selected configuration controls the same original physical lock. This is an
-operator assertion, not machine proof. A v1 ledger owner without an allocation
-fence remains legacy-unknown, so expect this assertion when such an
-owner exists. Independently verified evidence for the same original entry
-does not need an assertion. Rental Control will not transfer work known to
-belong to another entry. A verified selection with no protected allocations also needs no
-historical assertion. Rental Control records the selection and any required
-assertion in the protected registry before updating the config.
+If you delete the linked Keymaster entry, a Repair asks you to choose another
+lock or calendar only. Door codes stay paused until you do, or until you
+restore that Keymaster lock. Rental Control never picks a replacement lock for
+you, even one with the same name.
+
+Switching an entry to another lock, or to no lock, stops tracking the codes it
+placed on the old lock but does not remove them. A one-time notice reminds you
+to remove them in Keymaster if that lock is still in use.
 
 The shared registry protects code ownership, pending operations, and clear
 fences. If Rental Control reports that it cannot verify this history:
@@ -328,12 +322,11 @@ fences. If Rental Control reports that it cannot verify this history:
 Do not infer whether an unverified code is present, absent, visible, or
 reusable. Pending holds and clear work remain until operators can verify the
 exact original entry, physical lock, slot, owner, and required fresh evidence.
-Legacy-unknown association history requires an explicit, auditable assertion
-that the selected entry remains bound to the same original physical lock,
-including after an operator deletes and recreates a Keymaster entry. That
-assertion does not provide machine proof or confirm a clear or hold release.
-The integration never transfers known work from one Keymaster entry to
-another, even if an operator says both entries use the same physical lock.
+Confirming an upgraded entry's pre-selected lock records in the protected
+registry that the entry's existing codes belong to that lock. That record does
+not confirm a clear or hold release. The integration never transfers known
+work from one Keymaster entry to another; switching locks releases the entry's
+tracking instead.
 
 The integration keeps resolved fence history to preserve evidence that rejects
 unsafe owner reuse. Diagnostics report only its count and oldest age; the
@@ -759,9 +752,9 @@ integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https:
   stays in the `checked_out` state after a guest departs before transitioning
   to `no_reservation` or `awaiting_checkin` for the next guest. You can set
   this from 0.5 to 48 hours
-- For configuration managing a Keymaster controlled lock, make sure that you
-  have defined the lock during initial setup and that you have the starting
-  slot set for the integration.
+- For configuration managing a Keymaster controlled lock, choose it in the
+  **Keymaster lock** field during initial setup (or later in Options) and set
+  the starting slot for the integration.
 
     - Make sure you have Keymaster fully working before trying to use the slot
       management component of Rental Control.

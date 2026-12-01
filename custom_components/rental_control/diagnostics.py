@@ -153,7 +153,7 @@ async def async_get_config_entry_diagnostics(
         ),
         "slots": _slot_diagnostics(coordinator, set(exclusions)),
         "reservations": _reservation_diagnostics(coordinator),
-        "keymaster_status": keymaster_status_diagnostics(hass, entry),
+        "keymaster_status": keymaster_status_diagnostics(hass, entry, coordinator),
         "allocation_failure": allocation_failure.diagnostics(entry.entry_id),
         "reconciliation_failure": allocation_failure.diagnostics(
             entry.entry_id, allocation_failure.RECONCILIATION

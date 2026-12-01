@@ -8,9 +8,11 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from datetime import datetime
 from datetime import timedelta
 import logging
+from typing import Any
 
 from homeassistant.components.calendar import CalendarEvent
 from homeassistant.core import HomeAssistant
@@ -20,13 +22,29 @@ from homeassistant.util import dt
 from icalendar import Calendar
 import x_wr_timezone
 
+from ..allocator.associations import AssociationMode
+from ..allocator.associations import AssociationTuple
 from ..const import REQUEST_TIMEOUT
 from ..keymaster_runtime import coordinator_keymaster_runtime_enabled
 from ..keymaster_runtime import lockless_allocation_allowed
 from . import calendar_parsing
+from . import lock_link
 from .coordinator_allocation_shell import CoordinatorAllocationMixin
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _verified_link(coordinator: Any) -> bool:
+    """Return whether the entry links a Keymaster lock by entry ID.
+
+    A verified entry without event overrides has no usable lock name, so
+    it must withhold codes rather than fall back to lockless allocation.
+    """
+    data = getattr(getattr(coordinator, "config_entry", None), "data", None)
+    association = (
+        AssociationTuple.from_config(data) if isinstance(data, Mapping) else None
+    )
+    return association is not None and association.mode is AssociationMode.VERIFIED
 
 
 class CoordinatorRefreshMixin(CoordinatorAllocationMixin):
@@ -92,6 +110,11 @@ class CoordinatorRefreshMixin(CoordinatorAllocationMixin):
         """Fetch and parse calendar data."""
         _LOGGER.debug("Running Rental Control calendar update")
 
+        if lock_link.lock_link_reconcile_needed(self):
+            await lock_link.async_reconcile_lock_link(
+                self.hass, self.config_entry, self
+            )
+
         is_fresh_data = True
 
         try:
@@ -145,9 +168,10 @@ class CoordinatorRefreshMixin(CoordinatorAllocationMixin):
         try:
             if self.event_overrides and coordinator_keymaster_runtime_enabled(self):
                 await self._run_reconciliation(reconciliation_calendar)
-            elif coordinator_keymaster_runtime_enabled(
-                self
-            ) or lockless_allocation_allowed(self.hass, self.config_entry):
+            elif not _verified_link(self) and (
+                coordinator_keymaster_runtime_enabled(self)
+                or lockless_allocation_allowed(self.hass, self.config_entry)
+            ):
                 await self._run_lockless_allocation(reconciliation_calendar)
         finally:
             self._advance_calendar_misses = False

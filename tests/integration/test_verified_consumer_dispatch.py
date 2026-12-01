@@ -807,7 +807,10 @@ async def _setup_verified_consumer(
             entry_id=second_rc_entry_id,
             data=second_association.merge_into_config({}),
         )
-    km_data = {"lock_entity_id": "lock.selected_physical_lock"}
+    km_data = {
+        "lock_entity_id": "lock.selected_physical_lock",
+        "lockname": association.legacy_lock_selection_raw,
+    }
     if parented:
         parent_entry = MockConfigEntry(
             domain="keymaster",
@@ -836,7 +839,7 @@ async def _setup_verified_consumer(
         entry_id=_RC_ENTRY_ID,
         identity_key=_OWNER_IDENTITY,
         origin=AllocationOrigin.ADOPTED,
-        lockname="lock.consumer",
+        lockname=_KM_ENTRY_ID,
         slot=_SLOT,
         lock_observed=True,
         first_seen="2026-11-21T00:00:00+00:00",
@@ -858,7 +861,7 @@ async def _setup_verified_consumer(
                 entry_id=second_rc_entry_id,
                 identity_key="consumer-second-active-owner",
                 origin=AllocationOrigin.ADOPTED,
-                lockname="lock.consumer",
+                lockname=_KM_ENTRY_ID,
                 slot=_SLOT + 2,
                 lock_observed=True,
                 first_seen="2026-11-21T00:00:00+00:00",
@@ -871,7 +874,7 @@ async def _setup_verified_consumer(
                 entry_id=_RC_ENTRY_ID,
                 identity_key="consumer-reservation-adopted",
                 origin=AllocationOrigin.ADOPTED,
-                lockname="lock.consumer",
+                lockname=_KM_ENTRY_ID,
                 slot=_SLOT + 1,
                 lock_observed=True,
                 first_seen="2026-11-21T00:00:00+00:00",
@@ -939,7 +942,8 @@ async def _setup_verified_consumer(
         start_slot=_SLOT,
         max_events=1,
         event_overrides=overrides,
-        lockname=None,
+        lockname="lock_consumer",
+        lock_key=_KM_ENTRY_ID,
         event_prefix=None,
         trim_names=False,
         max_name_length=32,
@@ -1374,7 +1378,7 @@ async def test_real_set_and_clear_consumers_acknowledge_before_exact_dispatch(
                 identity_key=next_owner,
                 preferred_code=next_code,
                 code_length=len(next_code),
-                lockname="lock.consumer",
+                lockname=_KM_ENTRY_ID,
                 slot=_SLOT,
             ),
             next_code,
@@ -1613,7 +1617,9 @@ async def test_keymaster_diagnostics_separate_identity_capability_and_version(
     assert keymaster_status["version"]["status"] == "unknown"
     assert keymaster_status["version"]["informational_only"] is True
     assert keymaster_status["protection"]["status"] == "ready"
-    assert _KM_ENTRY_ID not in repr(keymaster_status)
+    # FR-019: only the lock-link report names the linked Keymaster entry.
+    assert keymaster_status["lock_link"]["keymaster_entry_id"] == _KM_ENTRY_ID
+    assert _KM_ENTRY_ID not in repr(dict(keymaster_status, lock_link={}))
     assert all(
         entity_id not in repr(keymaster_status) for entity_id in entity_ids.values()
     )

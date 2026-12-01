@@ -12,11 +12,15 @@ one of the codes read from it.
 from __future__ import annotations
 
 from types import MappingProxyType
+from types import SimpleNamespace
 
 import pytest
 
 from custom_components.rental_control.allocator.allocator import DoorCodeAllocator
+from custom_components.rental_control.allocator.associations import AssociationMode
+from custom_components.rental_control.allocator.associations import AssociationTuple
 from custom_components.rental_control.allocator.models import ReissuePreviewRequest
+from custom_components.rental_control.allocator.recovery import gate_entries
 from custom_components.rental_control.const import CONF_EXCLUDED_SLOTS
 from custom_components.rental_control.coordinator_helpers import slot_exclusions
 from custom_components.rental_control.reconciliation import ManagedSlot
@@ -160,3 +164,26 @@ async def test_lost_registry_keeps_the_gate_global() -> None:
     await _cycle(allocator, reservations, entry_id="entry-free")
 
     assert reservations[0].slot_code is None
+
+
+def test_lockless_entry_with_a_leftover_copy_is_not_gated() -> None:
+    """A lockless entry's stale lock name never makes it wait for a lock."""
+
+    def entry(entry_id: str, mode: AssociationMode, km: str | None) -> object:
+        """Build a config entry carrying the Front Door copy."""
+        tuple_ = AssociationTuple(True, "Front Door", km, 1, "a" * 32, mode)
+        return SimpleNamespace(
+            entry_id=entry_id,
+            disabled_by=None,
+            data=tuple_.merge_into_config({}),
+        )
+
+    entries = [
+        entry("lockless", AssociationMode.EXPLICIT_LOCKLESS, None),
+        entry("linked", AssociationMode.VERIFIED, "km-front"),
+    ]
+    hass = SimpleNamespace(
+        config_entries=SimpleNamespace(async_entries=lambda _domain: entries)
+    )
+
+    assert gate_entries(hass, include_disabled=True) == {"linked"}

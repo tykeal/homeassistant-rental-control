@@ -156,10 +156,11 @@ def _hass(entries: list[Any]) -> Any:
     """Build a Home Assistant stand-in exposing config entries."""
     by_id = {entry.entry_id: entry for entry in entries}
     return SimpleNamespace(
+        data={},
         config_entries=SimpleNamespace(
             async_get_entry=by_id.get,
             async_entries=lambda _domain=None: list(entries),
-        )
+        ),
     )
 
 

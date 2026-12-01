@@ -358,7 +358,7 @@ def _accepted_response(
         "dry_run": False,
         "entry_id": target.entry_id,
         "identity_key": target.identity_key,
-        "lockname": target.lockname,
+        "lockname": _display_name(target),
         "slot": target.slot,
         "forced_checked_in_override": forced,
         "replaced_code_ref": outcome.replaced_code_ref,
@@ -380,7 +380,7 @@ def _preview_response(
         "dry_run": True,
         "entry_id": target.entry_id,
         "identity_key": target.identity_key,
-        "lockname": target.lockname,
+        "lockname": _display_name(target),
         "slot": target.slot,
         "forced_checked_in_override": forced,
         "replaced_code_ref": preview.replaced_code_ref,
@@ -401,7 +401,12 @@ def _target_label(target: coordinator_reissue.ReissueTarget) -> str:
     """Return an audit-safe target label without raw codes."""
     if target.identity_key is not None:
         return f"identity:{target.identity_key}"
-    return f"slot:{target.lockname}:{target.slot}"
+    return f"slot:{_display_name(target)}:{target.slot}"
+
+
+def _display_name(target: coordinator_reissue.ReissueTarget) -> str | None:
+    """Return the lock name shown to callers instead of the lock key."""
+    return target.display_name if target.display_name is not None else target.lockname
 
 
 __all__ = [
