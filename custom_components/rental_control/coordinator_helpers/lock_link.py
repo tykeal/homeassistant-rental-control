@@ -313,14 +313,22 @@ def _schedule_rebind(hass: HomeAssistant, entry: ConfigEntry, coordinator: Any) 
 async def async_rebind_slot_cache(
     coordinator: Any, store: Any, config: Mapping[str, Any]
 ) -> None:
-    """Keep the slot cache for a same-lock confirm; drop it otherwise."""
+    """Keep the slot cache for a same-lock confirm; drop it otherwise.
+
+    A same-lock cache that cannot be saved under its new key is left as it
+    is: the reload migrates the legacy-keyed cache from the committed
+    confirm, so its pending clears and grace counts are never lost.
+    """
     confirmed = _confirmed_lock_key(coordinator, config)
     if confirmed is not None:
         try:
             await coordinator.async_rekey_slot_store(store, confirmed)
-            return
         except Exception:
-            _LOGGER.warning("Failed to keep the Rental Control slot cache")
+            _LOGGER.warning(
+                "Failed to save the Rental Control slot cache for its "
+                "confirmed lock; the reload keeps it"
+            )
+        return
     try:
         await store.async_remove()
     except Exception:

@@ -8,11 +8,14 @@ import asyncio
 import copy
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
+from unittest.mock import MagicMock
 
 from homeassistant.config_entries import ConfigEntryDisabler
 import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
+from custom_components.rental_control import update_listener
 from custom_components.rental_control.allocator import activation
 from custom_components.rental_control.allocator.allocator import DoorCodeAllocator
 from custom_components.rental_control.allocator.association_commit import (
@@ -69,8 +72,10 @@ from custom_components.rental_control.allocator.registry_snapshot import (
 )
 from custom_components.rental_control.const import CONF_CREATION_DATETIME
 from custom_components.rental_control.const import CONF_EXCLUDED_SLOTS
+from custom_components.rental_control.const import COORDINATOR
 from custom_components.rental_control.const import DOMAIN
 from custom_components.rental_control.const import PROTECTED_REGISTRY_STORE
+from custom_components.rental_control.const import UNSUB_LISTENERS
 from custom_components.rental_control.coordinator import RentalControlCoordinator
 from custom_components.rental_control.coordinator_helpers.config_update import (
     AssociationApplyState,
@@ -95,6 +100,24 @@ VERIFIED = AssociationMode.VERIFIED
 LEGACY = AssociationMode.LEGACY_UNRESOLVED
 LOCKLESS = AssociationMode.EXPLICIT_LOCKLESS
 _LEGACY_FRONT = AssociationTuple(True, "Front Door", None, 0, None, LEGACY)
+_COORDINATOR_BASE = {
+    "name": "Rental",
+    "url": "https://example.com/calendar.ics",
+    "timezone": "UTC",
+    "checkin": "16:00",
+    "checkout": "11:00",
+    "start_slot": 10,
+    "max_events": 2,
+    "days": 90,
+    "verify_ssl": True,
+    CONF_CREATION_DATETIME: "2026-01-01T00:00:00+00:00",
+}
+_PENDING_CLEAR = {
+    "slot": 10,
+    "status": "occupied",
+    "missing_count": 3,
+    "missing_stay_pending_clear": True,
+}
 
 
 def _verified(km: str, name: str = "Front Door") -> AssociationTuple:
@@ -601,28 +624,12 @@ async def test_unloaded_confirm_keeps_the_pending_clear(
     """A confirm made while the entry is unloaded keeps its slot cache."""
     allocator, _store = await _seed(hass, tmp_path, {E: _LEGACY_FRONT}, [])
     entry = hass.config_entries.async_get_entry(E)
-    base = {
-        "name": "Rental",
-        "url": "https://example.com/calendar.ics",
-        "timezone": "UTC",
-        "checkin": "16:00",
-        "checkout": "11:00",
-        "start_slot": 10,
-        "max_events": 2,
-        "days": 90,
-        "verify_ssl": True,
-        CONF_CREATION_DATETIME: "2026-01-01T00:00:00+00:00",
-    }
+    base = _COORDINATOR_BASE
     cached = AssociationTuple(True, cache_lock, None, 0, None, LEGACY)
     hass.config_entries.async_update_entry(entry, data=cached.merge_into_config(base))
     coordinator = RentalControlCoordinator(hass, entry)
     await coordinator.async_load_slot_store()
-    coordinator._slot_mappings["mappings"]["cancelled"] = {
-        "slot": 10,
-        "status": "occupied",
-        "missing_count": 3,
-        "missing_stay_pending_clear": True,
-    }
+    coordinator._slot_mappings["mappings"]["cancelled"] = _PENDING_CLEAR
     await coordinator._async_save_slot_store_impl()
 
     kind = lock_link_kind(_LEGACY_FRONT, target)
@@ -647,6 +654,46 @@ async def test_unloaded_confirm_keeps_the_pending_clear(
     assert reloaded._store is not None
     raw = await reloaded._store.async_load()
     assert raw is not None and raw["lock_key"] == "km-k"
+
+
+async def test_confirm_keeps_the_slot_cache_when_rekeying_fails(
+    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed rekey of a same-lock cache never removes it."""
+    allocator, _store = await _seed(hass, tmp_path, {E: _LEGACY_FRONT}, [])
+    entry = hass.config_entries.async_get_entry(E)
+    hass.config_entries.async_update_entry(
+        entry, data=_LEGACY_FRONT.merge_into_config(_COORDINATOR_BASE)
+    )
+    coordinator = RentalControlCoordinator(hass, entry)
+    await coordinator.async_load_slot_store()
+    coordinator._slot_mappings["mappings"]["cancelled"] = _PENDING_CLEAR
+    await coordinator._async_save_slot_store_impl()
+
+    target = LockLinkTarget(VERIFIED, "km-k", "Front Door")
+    outcome = await async_commit_lock_link_transition(
+        allocator, E, _LEGACY_FRONT, target, LockLinkKind.CONFIRM
+    )
+    assert outcome.committed and outcome.transaction is not None
+    new = outcome.transaction.changes[0].new
+    hass.config_entries.async_update_entry(
+        entry, data=new.merge_into_config(_COORDINATOR_BASE)
+    )
+    store = coordinator._store
+    assert store is not None
+    monkeypatch.setattr(store, "async_save", AsyncMock(side_effect=OSError("disk")))
+    remove = AsyncMock()
+    monkeypatch.setattr(store, "async_remove", remove)
+    hass.data[DOMAIN][E] = {COORDINATOR: coordinator, UNSUB_LISTENERS: []}
+    monkeypatch.setattr(hass.config_entries, "async_schedule_reload", MagicMock())
+
+    await update_listener(hass, entry)
+
+    remove.assert_not_awaited()
+    reloaded = RentalControlCoordinator(hass, entry)
+    await reloaded.async_load_slot_store()
+    kept = reloaded._slot_mappings["mappings"]["cancelled"]
+    assert {key: kept[key] for key in _PENDING_CLEAR} == _PENDING_CLEAR
 
 
 async def test_unavailable_store_or_fenced_confirm_changes_nothing(
