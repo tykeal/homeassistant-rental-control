@@ -32,7 +32,7 @@ from .allocator import get_allocator
 from .allocator import recovery
 from .allocator.associations import AssociationTuple
 from .allocator.barrier_repairs import dismiss_barrier_repairs
-from .allocator.barrier_repairs import sync_barrier_repairs
+from .allocator.barrier_repairs import unload_barrier_repairs
 from .const import CONF_CREATION_DATETIME
 from .const import CONF_GENERATE
 from .const import COORDINATOR
@@ -252,7 +252,7 @@ async def async_unload_entry(hass: HomeAssistant, config_entry: ConfigEntry):
         ):
             await allocator.async_unregister_entry(config_entry.entry_id)
         if allocator is not None:
-            sync_barrier_repairs(allocator)
+            unload_barrier_repairs(allocator, config_entry.entry_id)
 
         dismiss_unreadable_slots(hass, config_entry.entry_id)
         dismiss_excluded_slots(hass, config_entry.entry_id)

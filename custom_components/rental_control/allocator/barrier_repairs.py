@@ -24,6 +24,7 @@ import logging
 from typing import Any
 from typing import Final
 
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import CALLBACK_TYPE
 from homeassistant.core import Event
@@ -81,14 +82,37 @@ def dismiss_barrier_repairs(hass: HomeAssistant, rc_entry_id: str) -> None:
         for issue_id, issue in _barrier_issues(hass).items():
             if issue.data and issue.data.get("entry_id") == rc_entry_id:
                 async_delete_issue(hass, DOMAIN, issue_id)
-        timers = hass.data.get(_TIMERS_KEY)
-        if not isinstance(timers, _GraceTimers):
-            return
-        prefix = barrier_issue_id(rc_entry_id, "")
-        for issue_id in [i for i in timers.pending if i.startswith(prefix)]:
-            timers.pending.pop(issue_id)()
+        _cancel_entry_timers(hass, rc_entry_id)
     except Exception:
         _LOGGER.warning("Failed to clear Rental Control door code Repairs")
+
+
+def unload_barrier_repairs(allocator: Any, rc_entry_id: str) -> None:
+    """Report a disabled entry's barrier at once; drop an unloaded one's timer.
+
+    The barrier itself stays: an unloaded entry's codes are still on its lock.
+    """
+    hass: Any = getattr(allocator, "hass", None)
+    if not isinstance(getattr(hass, "data", None), dict):
+        return
+    entry = hass.config_entries.async_get_entry(rc_entry_id)
+    if entry is not None and entry.disabled_by is not None:
+        sync_barrier_repairs(allocator)
+        return
+    try:
+        _cancel_entry_timers(hass, rc_entry_id)
+    except Exception:
+        _LOGGER.warning("Failed to update Rental Control door code Repairs")
+
+
+def _cancel_entry_timers(hass: HomeAssistant, rc_entry_id: str) -> None:
+    """Cancel the pending delayed Repairs of one entry."""
+    timers = hass.data.get(_TIMERS_KEY)
+    if not isinstance(timers, _GraceTimers):
+        return
+    prefix = barrier_issue_id(rc_entry_id, "")
+    for issue_id in [i for i in timers.pending if i.startswith(prefix)]:
+        timers.pending.pop(issue_id)()
 
 
 def _timers(hass: HomeAssistant) -> _GraceTimers:
@@ -167,10 +191,13 @@ def _grace_expired(
         from .singleton import get_allocator
 
         allocator = get_allocator(hass)
+        entry = hass.config_entries.async_get_entry(rc_entry_id)
         if (
             allocator is not None
             and allocator._readoption_barriers.get(rc_entry_id) == lock_key
-            and hass.config_entries.async_get_entry(rc_entry_id) is not None
+            and entry is not None
+            and entry.disabled_by is None
+            and entry.state is ConfigEntryState.LOADED
         ):
             _create(hass, issue_id, rc_entry_id, lock_key)
 
@@ -204,4 +231,5 @@ __all__ = [
     "barrier_issue_id",
     "dismiss_barrier_repairs",
     "sync_barrier_repairs",
+    "unload_barrier_repairs",
 ]

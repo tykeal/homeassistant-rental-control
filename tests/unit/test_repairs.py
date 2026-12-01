@@ -10,6 +10,7 @@ from typing import Any
 from unittest.mock import patch
 
 from homeassistant.config_entries import ConfigEntryDisabler
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers.issue_registry import async_delete_issue
 from homeassistant.helpers.issue_registry import async_get as async_get_issue_registry
@@ -18,6 +19,8 @@ from homeassistant.util import dt as dt_util
 import pytest
 from pytest_homeassistant.common import async_fire_time_changed
 
+import custom_components.rental_control as integration
+from custom_components.rental_control import async_unload_entry
 from custom_components.rental_control.allocator.allocator import DoorCodeAllocator
 from custom_components.rental_control.allocator.associations import AssociationMode
 from custom_components.rental_control.allocator.associations import AssociationTuple
@@ -46,6 +49,7 @@ from custom_components.rental_control.const import ASSOCIATION_CHOICE_DECIDE_LAT
 from custom_components.rental_control.const import ASSOCIATION_CHOICE_LOCKLESS
 from custom_components.rental_control.const import CONF_ASSOCIATION_ENTRY_CHOICE
 from custom_components.rental_control.const import DOMAIN
+from custom_components.rental_control.const import UNSUB_LISTENERS
 from custom_components.rental_control.coordinator_helpers import (
     keymaster_version_issue as issues,
 )
@@ -236,6 +240,7 @@ async def _switched_to_back(
     hass.config_entries.async_update_entry(
         entry, data=moved.transaction.changes[0].new.merge_into_config(entry.data)
     )
+    entry.mock_state(hass, ConfigEntryState.LOADED)
     return allocator, entry, moved.transaction.changes[0].new
 
 
@@ -445,5 +450,49 @@ async def test_removing_an_entry_dismisses_its_barrier_repair(
     assert _barrier_issues(hass)
 
     dismiss_barrier_repairs(hass, E)
+
+    assert _barrier_issues(hass) == {}
+
+
+@pytest.mark.parametrize("disabled", [False, True])
+async def test_unloading_the_entry_settles_its_pending_repair(
+    hass: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, disabled: bool
+) -> None:
+    """An unload keeps the barrier; only a disabled entry reports it."""
+    allocator, entry, _back = await _switched_to_back(hass, tmp_path)
+    hass.data[DOMAIN][E] = {UNSUB_LISTENERS: []}
+
+    async def _unloaded(*_args: Any) -> bool:
+        """Report the entry's platforms as unloaded."""
+        return True
+
+    async def _noop(*_args: Any) -> None:
+        """Skip package platform reloads."""
+
+    monkeypatch.setattr(hass.config_entries, "async_unload_platforms", _unloaded)
+    monkeypatch.setattr(integration, "async_reload_package_platforms", _noop)
+    monkeypatch.setattr(integration, "delete_rc_and_base_folder", lambda *_a: None)
+    if disabled:
+        object.__setattr__(entry, "disabled_by", ConfigEntryDisabler.USER)
+
+    assert await async_unload_entry(hass, entry)
+    entry.mock_state(hass, ConfigEntryState.NOT_LOADED)
+
+    assert allocator._readoption_barriers == {E: "km-back"}
+    assert _grace_timers(hass) == {}
+    expected = {barrier_issue_id(E, "km-back")} if disabled else set()
+    assert set(_barrier_issues(hass)) == expected
+    await _after(hass, BARRIER_REPAIR_GRACE_SECONDS + 1)
+    assert set(_barrier_issues(hass)) == expected
+
+
+async def test_grace_expiry_skips_an_entry_that_is_not_loaded(
+    hass: Any, tmp_path: Path
+) -> None:
+    """A Repair is only raised for a loaded, enabled entry after grace."""
+    _allocator, entry, _back = await _switched_to_back(hass, tmp_path)
+    entry.mock_state(hass, ConfigEntryState.NOT_LOADED)
+
+    await _after(hass, BARRIER_REPAIR_GRACE_SECONDS + 1)
 
     assert _barrier_issues(hass) == {}
