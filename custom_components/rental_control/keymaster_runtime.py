@@ -42,7 +42,6 @@ def keymaster_runtime_enabled(
     Explicit locklessness and malformed or incomplete committed associations
     are calendar-only, even when a historical lock selector remains stored.
     """
-    lockname = configured_lock_slug(config.get(CONF_LOCK_ENTRY))
     association = AssociationTuple.from_config(config)
     if association is None:
         return False
@@ -51,8 +50,16 @@ def keymaster_runtime_enabled(
         # update_config may be projecting a just-submitted selector before HA
         # replaces ConfigEntry.data; only this pre-commit mode may use the
         # coordinator's already-normalized runtime selector.
-        return lockname is not None or legacy_runtime_lockname is not None
-    return association.mode is AssociationMode.VERIFIED and lockname is not None
+        return (
+            configured_lock_slug(config.get(CONF_LOCK_ENTRY)) is not None
+            or legacy_runtime_lockname is not None
+        )
+    # A linked entry needs only its Keymaster entry ID; the lock name is
+    # read from that entry, so a missing stored copy never disables it.
+    return (
+        association.mode is AssociationMode.VERIFIED
+        and association.verified_keymaster_entry_id is not None
+    )
 
 
 def derived_lock_name(hass: Any, config: Mapping[str, Any]) -> str | None:
@@ -82,9 +89,19 @@ def derived_lock_name(hass: Any, config: Mapping[str, Any]) -> str | None:
 
 
 def lock_tracking_key(config: Mapping[str, Any]) -> str | None:
-    """Return the key the allocator tracks this entry's lock records under."""
-    if explicitly_lockless(config):
-        return None
+    """Return the key the allocator tracks this entry's lock records under.
+
+    A linked entry's records are keyed by its Keymaster entry ID, so a
+    Keymaster rename never moves them. An unlinked upgraded entry keeps
+    its records parked under the slug of its stored lock name until it is
+    linked; a lockless entry has no lock records.
+    """
+    association = AssociationTuple.from_config(config)
+    if association is not None:
+        if association.mode is AssociationMode.EXPLICIT_LOCKLESS:
+            return None
+        if association.mode is AssociationMode.VERIFIED:
+            return association.verified_keymaster_entry_id
     return configured_lock_slug(config.get(CONF_LOCK_ENTRY))
 
 

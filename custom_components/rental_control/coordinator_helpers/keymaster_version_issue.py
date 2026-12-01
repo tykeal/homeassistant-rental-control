@@ -29,7 +29,6 @@ from ..const import DOMAIN
 from ..const import LOCK_ENTRY_NONE
 from ..const import LOCK_MANAGER
 from ..const import PROTECTED_REGISTRY_STORE
-from ..helpers import configured_lock_entry
 from ..keymaster_operations import protected_registry_active
 from ..keymaster_version import KeymasterVersionDiagnosis
 from ..keymaster_version import KeymasterVersionStatus
@@ -239,7 +238,6 @@ class KeymasterVersionIssueTracker:
         (
             selected_entry_ids,
             association_repair_entry_ids,
-            selector_repair_entry_ids,
             invalid_association_entry_ids,
             removed_entry_ids,
         ) = self._collect_entry_issues(domain_data)
@@ -247,10 +245,6 @@ class KeymasterVersionIssueTracker:
             ASSOCIATION_ISSUE_PREFIX: (
                 "keymaster_association_repair",
                 association_repair_entry_ids,
-            ),
-            _SELECTOR_ISSUE_PREFIX: (
-                "keymaster_selector_repair",
-                selector_repair_entry_ids,
             ),
             _INVALID_ASSOCIATION_ISSUE_PREFIX: (
                 "keymaster_association_invalid",
@@ -261,9 +255,12 @@ class KeymasterVersionIssueTracker:
                 removed_entry_ids,
             ),
         }
-        current_ids = {_ISSUE_PREFIX: selected_entry_ids} | {
-            prefix: entry_ids for prefix, (_key, entry_ids) in entry_repairs.items()
-        }
+        # The selector Repair is retired: a linked entry reads its lock name
+        # from Keymaster, so any issue left by an earlier version is deleted.
+        current_ids = {
+            _ISSUE_PREFIX: selected_entry_ids,
+            _SELECTOR_ISSUE_PREFIX: set(),
+        } | {prefix: entry_ids for prefix, (_key, entry_ids) in entry_repairs.items()}
         issue_registry = async_get_issue_registry(self._hass)
         for issue_domain, issue_id in tuple(issue_registry.issues):
             if issue_domain == DOMAIN and any(
@@ -309,11 +306,10 @@ class KeymasterVersionIssueTracker:
 
     def _collect_entry_issues(
         self, domain_data: dict[str, object]
-    ) -> tuple[set[str], set[str], set[str], set[str], set[str]]:
+    ) -> tuple[set[str], set[str], set[str], set[str]]:
         """Gather current selections and association issues for loaded entries."""
         selected_entry_ids: set[str] = set()
         association_repair_entry_ids: set[str] = set()
-        selector_repair_entry_ids: set[str] = set()
         invalid_association_entry_ids: set[str] = set()
         removed_entry_ids: set[str] = set()
         for rc_entry_id in tuple(self._rc_entry_ids):
@@ -328,12 +324,6 @@ class KeymasterVersionIssueTracker:
             association = AssociationTuple.from_config(rc_entry.data)
             if association is None:
                 invalid_association_entry_ids.add(rc_entry_id)
-            if (
-                association is not None
-                and association.mode is AssociationMode.VERIFIED
-                and configured_lock_entry(association.legacy_lock_selection_raw) is None
-            ):
-                selector_repair_entry_ids.add(rc_entry_id)
             if (
                 association is not None
                 and association.mode is AssociationMode.VERIFIED
@@ -358,7 +348,6 @@ class KeymasterVersionIssueTracker:
         return (
             selected_entry_ids,
             association_repair_entry_ids,
-            selector_repair_entry_ids,
             invalid_association_entry_ids,
             removed_entry_ids,
         )

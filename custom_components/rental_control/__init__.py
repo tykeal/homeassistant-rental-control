@@ -33,7 +33,6 @@ from .allocator import recovery
 from .allocator.associations import AssociationTuple
 from .const import CONF_CREATION_DATETIME
 from .const import CONF_GENERATE
-from .const import CONF_LOCK_ENTRY
 from .const import COORDINATOR
 from .const import DOMAIN
 from .const import NAME
@@ -53,7 +52,6 @@ from .coordinator_helpers.keymaster_version_issue import (
 from .coordinator_helpers.lock_link import async_reconcile_lock_link
 from .coordinator_helpers.slot_exclusions import dismiss_excluded_slots
 from .coordinator_helpers.unreadable_slots import dismiss_unreadable_slots
-from .helpers import configured_lock_entry
 from .keymaster_feedback_listener import async_start_listener as async_start_listener
 from .keymaster_feedback_listener import (
     lifecycle_listener_callback as _lifecycle_listener_callback,
@@ -61,8 +59,8 @@ from .keymaster_feedback_listener import (
 from .keymaster_lifecycle import start_keymaster_lifecycle
 from .keymaster_lifecycle import stop_keymaster_lifecycle
 from .keymaster_runtime import coordinator_keymaster_runtime_enabled
-from .keymaster_runtime import explicitly_lockless
 from .keymaster_runtime import lock_link_changed
+from .keymaster_runtime import lock_tracking_key
 from .listeners import (
     async_register_keymaster_listener as async_register_keymaster_listener,
 )
@@ -420,7 +418,4 @@ async def _async_rebind_lock_link(
 
 def _entry_has_lock(config_entry: ConfigEntry) -> bool:
     """Return whether a config entry should participate in code adoption."""
-    return (
-        not explicitly_lockless(config_entry.data)
-        and configured_lock_entry(config_entry.data.get(CONF_LOCK_ENTRY)) is not None
-    )
+    return lock_tracking_key(config_entry.data) is not None

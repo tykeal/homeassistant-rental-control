@@ -26,6 +26,9 @@ from custom_components.rental_control.allocator.models import ProtectionLoadStat
 from custom_components.rental_control.config_flow import RentalControlOptionsFlow
 from custom_components.rental_control.config_flow import _handle_association_selection
 from custom_components.rental_control.config_flow import _start_config_flow
+from custom_components.rental_control.config_flow_helpers.association_flow_models import (
+    AssociationFlowResult,
+)
 from custom_components.rental_control.config_flow_helpers.models import (
     ConfigFormContext,
 )
@@ -546,6 +549,18 @@ async def test_options_association_waits_for_validation_and_strips_ui_fields(
     monkeypatch.setattr(
         "custom_components.rental_control.config_flow._show_config_form", render_form
     )
+    links: list[Any] = []
+
+    async def link(_flow: Any, intent: Any) -> AssociationFlowResult:
+        """Record the lock-link commit the flow asks for."""
+        links.append(intent)
+        return AssociationFlowResult(intent.submitted, {})
+
+    monkeypatch.setattr(
+        "custom_components.rental_control.config_flow_helpers.association."
+        "_apply_lock_link",
+        link,
+    )
     invalid_input = _valid_input()
     invalid_input.update(
         {
@@ -573,7 +588,7 @@ async def test_options_association_waits_for_validation_and_strips_ui_fields(
             validated_input_handler=_handle_association_selection,
         )
         assert invalid_result["type"] == FlowResultType.FORM
-        assert not store.envelopes
+        assert not links
 
         valid_input = _valid_input()
         valid_input.update(
@@ -594,7 +609,7 @@ async def test_options_association_waits_for_validation_and_strips_ui_fields(
         )
 
     assert result["type"] == FlowResultType.CREATE_ENTRY
-    assert len(store.envelopes) == 1
+    assert [intent.keymaster_entry_id for intent in links] == [lock_entry.entry_id]
     assert CONF_ASSOCIATION_ENTRY_CHOICE not in result["data"]
     assert CONF_ASSOCIATION_ATTEST_SAME_LOCK not in result["data"]
     assert CONF_VERIFIED_KEYMASTER_ENTRY_ID not in result["data"]

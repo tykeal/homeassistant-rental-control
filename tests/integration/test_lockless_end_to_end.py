@@ -560,10 +560,10 @@ async def test_options_preserve_invalid_association_without_authorizing_hardware
     assert allocator._registry == before_registry
 
 
-async def test_verified_without_selector_preserves_calendar_and_opens_repair(
+async def test_verified_without_copy_and_removed_lock_withholds_codes(
     hass: HomeAssistant,
 ) -> None:
-    """A contradictory saved tuple does not become an active lockless issuer."""
+    """A linked entry whose Keymaster entry is gone never issues lockless codes."""
     entry = _entry("verified_missing_selector")
     association = AssociationTuple(
         legacy_lock_selection_present=True,
@@ -580,14 +580,19 @@ async def test_verified_without_selector_preserves_calendar_and_opens_repair(
     await _setup(hass, entry)
 
     coordinator = hass.data[DOMAIN][entry.entry_id][COORDINATOR]
-    issue = async_get_issue_registry(hass).async_get_issue(
-        DOMAIN, f"keymaster_selector_repair_{entry.entry_id}"
+    issues = async_get_issue_registry(hass)
+    assert (
+        issues.async_get_issue(DOMAIN, f"keymaster_selector_repair_{entry.entry_id}")
+        is None
     )
-    assert issue is not None
+    assert (
+        issues.async_get_issue(
+            DOMAIN, f"keymaster_selected_entry_removed_{entry.entry_id}"
+        )
+        is not None
+    )
     assert coordinator.last_update_success
     assert coordinator.data
-    assert not coordinator.keymaster_runtime_enabled
-    assert not coordinator.monitored_locknames
     assert _event_sensor_code(hass, entry) is None
 
 

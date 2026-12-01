@@ -55,9 +55,9 @@ def test_verified_runtime_uses_verified_association_not_selector_identity() -> N
     )
 
 
-def test_verified_without_selector_fails_closed() -> None:
-    """A persisted verified association without its selector is non-operational."""
-    assert not keymaster_runtime_enabled(_association(AssociationMode.VERIFIED, None))
+def test_verified_without_copy_uses_its_keymaster_entry() -> None:
+    """A linked entry needs only its Keymaster entry ID, not a stored name."""
+    assert keymaster_runtime_enabled(_association(AssociationMode.VERIFIED, None))
 
 
 def test_malformed_association_metadata_fails_closed() -> None:
@@ -210,17 +210,16 @@ def test_derived_lock_name_uses_copy_for_legacy_and_none_for_lockless() -> None:
 @pytest.mark.parametrize(
     "mode",
     (
-        AssociationMode.VERIFIED,
         AssociationMode.LEGACY_UNRESOLVED,
         AssociationMode.DISABLED,
         AssociationMode.MISSING,
         AssociationMode.AMBIGUOUS,
     ),
 )
-def test_lock_tracking_key_is_the_copy_slug_for_modes_with_a_lock(
+def test_lock_tracking_key_is_the_copy_slug_when_not_linked(
     mode: AssociationMode,
 ) -> None:
-    """Records stay keyed by the copy's slug until they move to the ID."""
+    """Entries that are not linked keep records under the copy's slug."""
     config = AssociationTuple(
         legacy_lock_selection_present=True,
         legacy_lock_selection_raw="Front Door",
@@ -233,6 +232,15 @@ def test_lock_tracking_key_is_the_copy_slug_for_modes_with_a_lock(
     ).merge_into_config({CONF_LOCK_ENTRY: "Front Door"})
 
     assert lock_tracking_key(config) == "front_door"
+
+
+def test_lock_tracking_key_is_the_keymaster_entry_id_when_linked() -> None:
+    """A linked entry's records follow its Keymaster entry, not its name."""
+    config = _association(AssociationMode.VERIFIED, "Front Door")
+
+    assert lock_tracking_key(config) == "keymaster-entry"
+    config[CONF_LOCK_ENTRY] = "Renamed Door"
+    assert lock_tracking_key(config) == "keymaster-entry"
 
 
 def test_lock_tracking_key_is_none_when_lockless() -> None:

@@ -208,7 +208,11 @@ def observation_preflight(
     allocator: AllocatorState,
     observations: list[CycleObservation],
 ) -> ProtectionLoadResult | None:
-    """Reject locked observations that lost their selected lifecycle epoch."""
+    """Reject locked observations that lost their selected lifecycle epoch.
+
+    A verified entry's records are keyed by its Keymaster entry ID, so an
+    observation keyed by anything else (a lock name) is never current.
+    """
     from ..coordinator_helpers.cycle_requests import verified_observation_identity
 
     for observation in observations:
@@ -217,6 +221,7 @@ def observation_preflight(
         current = verified_observation_identity(allocator.hass, observation.entry_id)
         if (
             current is None
+            or observation.lockname != current[0]
             or observation.keymaster_entry_id != current[0]
             or observation.keymaster_generation != current[1]
         ):

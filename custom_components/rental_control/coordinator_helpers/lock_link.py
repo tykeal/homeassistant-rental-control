@@ -23,14 +23,21 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 
 from ..allocator.association_transactions import AssociationTransaction
+from ..allocator.associations import AssociationMode
 from ..allocator.associations import AssociationTuple
+from ..allocator.lock_link_transition import LockLinkKind
+from ..allocator.lock_link_transition import LockLinkTarget
+from ..allocator.lock_link_transition import async_commit_lock_link_transition
 from ..allocator.models import ProtectionAuthorizationState
 from ..allocator.models import ProtectionLoadResult
 from ..allocator.models import ProtectionLoadState
+from ..allocator.singleton import get_allocator
+from ..const import ALLOCATOR
 from ..const import CONF_PENDING_KEYMASTER_ENTRY_ID
 from ..const import DOMAIN
 from ..const import PROTECTED_REGISTRY_STORE
 from .config_update import AssociationApplyState
+from .config_update import project_lock_link
 from .config_update import replay_pending_association_transactions
 
 _LOGGER = logging.getLogger(__name__)
@@ -112,7 +119,10 @@ async def async_reconcile_lock_link(
     entry through a reload and the pending heal flag is updated in place.
     """
     committed = _replay_committed_tuple(hass, entry)
-    result = LockLinkReconcileResult(committed=committed)
+    heal_committed, heal_pending = await _async_heal_lock_records(hass, entry)
+    result = LockLinkReconcileResult(
+        committed=committed or heal_committed, heal_pending=heal_pending
+    )
     if coordinator is not None:
         coordinator.lock_link_heal_pending = result.heal_pending
         if result.committed:
@@ -149,6 +159,86 @@ def _replay_committed_tuple(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
         return False
     return True
+
+
+def _protection_required(hass: HomeAssistant) -> bool:
+    """Return whether this installation keeps a protected registry."""
+    domain_data = hass.data.get(DOMAIN)
+    if not isinstance(domain_data, dict):
+        return False
+    allocator = domain_data.get(ALLOCATOR)
+    return PROTECTED_REGISTRY_STORE in domain_data or (
+        getattr(allocator, "_protection_required", False) is True
+    )
+
+
+def _has_misplaced_lock_owner(allocator: Any, rc_entry_id: str, key: str) -> bool:
+    """Return whether the entry owns a lock-bound record not keyed by ``key``."""
+    registry = getattr(allocator, "_registry", None)
+    records = getattr(registry, "records", None)
+    if not isinstance(records, Mapping):
+        return False
+    return any(
+        owner.entry_id == rc_entry_id
+        and owner.lockname is not None
+        and owner.lockname != key
+        for record in records.values()
+        for owner in record.owners
+    )
+
+
+async def _async_heal_lock_records(
+    hass: HomeAssistant, entry: ConfigEntry
+) -> tuple[bool, bool]:
+    """Release a linked entry's records that are not keyed by its lock.
+
+    Development builds keyed linked entries' records by lock name. Those
+    records are released without contacting the lock, and adoption reads
+    the slots again under the Keymaster entry ID (FR-015a). Returns
+    whether a heal committed and whether one is still pending.
+    """
+    association = AssociationTuple.from_config(entry.data)
+    if (
+        association is None
+        or association.mode is not AssociationMode.VERIFIED
+        or association.verified_keymaster_entry_id is None
+    ):
+        return False, False
+    key = association.verified_keymaster_entry_id
+    allocator = get_allocator(hass)
+    if ready_protected_store(hass) is None or allocator is None:
+        return False, _protection_required(hass)
+    async with allocator._mutation_lock:
+        if not _has_misplaced_lock_owner(allocator, entry.entry_id, key):
+            return False, False
+        target = LockLinkTarget(
+            AssociationMode.VERIFIED, key, association.legacy_lock_selection_raw
+        )
+        outcome = await async_commit_lock_link_transition(
+            allocator, entry.entry_id, association, target, LockLinkKind.HEAL
+        )
+        if not outcome.committed or outcome.transaction is None:
+            _LOGGER.warning(
+                "Rental Control entry %s could not release lock records "
+                "kept under an old key; door codes stay withheld until "
+                "it succeeds",
+                entry.entry_id,
+            )
+            return False, True
+        state = project_lock_link(
+            hass,
+            entry.entry_id,
+            association,
+            outcome.transaction.changes[0].new,
+        )
+    if state is not AssociationApplyState.CONFIG_WRITE_SCHEDULED:
+        _LOGGER.warning(
+            "Rental Control entry %s healed its lock records but could not "
+            "update its settings (%s); the next load replays it",
+            entry.entry_id,
+            state.value,
+        )
+    return True, False
 
 
 def _schedule_rebind(hass: HomeAssistant, entry: ConfigEntry, coordinator: Any) -> None:

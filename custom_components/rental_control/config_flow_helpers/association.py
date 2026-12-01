@@ -12,6 +12,9 @@ from ..allocator.association_references import has_known_original_safety_record
 from ..allocator.association_references import original_keymaster_entry_for_references
 from ..allocator.associations import AssociationMode
 from ..allocator.associations import AssociationTuple
+from ..allocator.lock_link_transition import LockLinkTarget
+from ..allocator.lock_link_transition import async_commit_lock_link_transition
+from ..allocator.lock_link_transition import lock_link_kind
 from ..allocator.models import ProtectionLoadResult
 from ..allocator.singleton import get_allocator
 from ..const import ASSOCIATION_CHOICE_LOCKLESS
@@ -24,6 +27,7 @@ from ..const import LOCK_MANAGER
 from ..const import STORE_CODE_REGISTRY_KEY
 from ..coordinator_helpers.config_update import AssociationApplyState
 from ..coordinator_helpers.config_update import async_commit_association_transaction
+from ..coordinator_helpers.config_update import project_lock_link
 from ..coordinator_helpers.config_update import replay_pending_association_transactions
 from ..coordinator_helpers.lock_link import pending_transactions
 from ..coordinator_helpers.lock_link import ready_protected_store
@@ -75,6 +79,12 @@ async def _apply_association_selection(
     }:
         return _association_error(user_input, "association_replay_required")
 
+    if (
+        intent.old.mode is AssociationMode.LEGACY_UNRESOLVED
+        and intent.mode is AssociationMode.VERIFIED
+    ):
+        return await _apply_lock_link(flow, intent)
+
     reference_reader = getattr(
         protected_store, "association_references_for_entry", None
     )
@@ -118,6 +128,40 @@ async def _apply_association_selection(
         return _association_error(user_input, "association_replay_required")
     if outcome is not AssociationApplyState.CONFIG_WRITE_SCHEDULED:
         return _association_error(user_input, "association_unavailable")
+    return AssociationFlowResult(intent.submitted, {})
+
+
+async def _apply_lock_link(
+    flow: Any, intent: AssociationIntent
+) -> AssociationFlowResult:
+    """Link an unresolved entry so its records are keyed by the Keymaster ID.
+
+    The transition re-keys records parked under the legacy lock name, so
+    no commit leaves a verified entry with name-keyed records (FR-008).
+    """
+    allocator = get_allocator(flow.hass)
+    if allocator is None:
+        return _association_error(intent.form_input, "association_unavailable")
+    target = LockLinkTarget(
+        AssociationMode.VERIFIED, intent.keymaster_entry_id, intent.legacy_raw
+    )
+    outcome = await async_commit_lock_link_transition(
+        allocator,
+        intent.rc_entry_id,
+        intent.old,
+        target,
+        lock_link_kind(intent.old, target),
+    )
+    if not outcome.committed or outcome.transaction is None:
+        return _association_error(intent.form_input, "association_unavailable")
+    state = project_lock_link(
+        flow.hass,
+        intent.rc_entry_id,
+        intent.old,
+        outcome.transaction.changes[0].new,
+    )
+    if state is not AssociationApplyState.CONFIG_WRITE_SCHEDULED:
+        return _association_error(intent.form_input, "association_replay_required")
     return AssociationFlowResult(intent.submitted, {})
 
 
