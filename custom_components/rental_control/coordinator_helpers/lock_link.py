@@ -28,6 +28,7 @@ from ..allocator.associations import AssociationTuple
 from ..allocator.lock_link_transition import LockLinkKind
 from ..allocator.lock_link_transition import LockLinkTarget
 from ..allocator.lock_link_transition import async_commit_lock_link_transition
+from ..allocator.lock_link_transition import is_lock_switch
 from ..allocator.models import ProtectionAuthorizationState
 from ..allocator.models import ProtectionLoadResult
 from ..allocator.models import ProtectionLoadState
@@ -308,8 +309,41 @@ def _schedule_rebind(hass: HomeAssistant, entry: ConfigEntry, coordinator: Any) 
     coordinator.lock_link_reload_pending = True
 
 
+async def async_rebind_slot_cache(
+    coordinator: Any, store: Any, config: Mapping[str, Any]
+) -> None:
+    """Keep the slot cache for a same-lock confirm; drop it otherwise."""
+    confirmed = _confirmed_lock_key(coordinator, config)
+    if confirmed is not None:
+        try:
+            await coordinator.async_rekey_slot_store(store, confirmed)
+            return
+        except Exception:
+            _LOGGER.warning("Failed to keep the Rental Control slot cache")
+    try:
+        await store.async_remove()
+    except Exception:
+        _LOGGER.warning("Failed to remove the Rental Control slot cache")
+
+
+def _confirmed_lock_key(coordinator: Any, config: Mapping[str, Any]) -> str | None:
+    """Return the Keymaster entry ID a same-lock confirm links, if it is one."""
+    at_setup = getattr(coordinator, "lock_link_at_setup", None)
+    association = AssociationTuple.from_config(config)
+    if (
+        not isinstance(at_setup, AssociationTuple)
+        or at_setup.mode is not AssociationMode.LEGACY_UNRESOLVED
+        or association is None
+        or association.mode is not AssociationMode.VERIFIED
+        or is_lock_switch(at_setup, association)
+    ):
+        return None
+    return association.verified_keymaster_entry_id
+
+
 __all__ = [
     "LockLinkReconcileResult",
+    "async_rebind_slot_cache",
     "async_reconcile_lock_link",
     "lock_link_reconcile_needed",
     "pending_transactions",

@@ -49,6 +49,7 @@ from .coordinator_helpers.keymaster_version_issue import (
 from .coordinator_helpers.keymaster_version_issue import (
     unregister_keymaster_version_tracking,
 )
+from .coordinator_helpers.lock_link import async_rebind_slot_cache
 from .coordinator_helpers.lock_link import async_reconcile_lock_link
 from .coordinator_helpers.slot_exclusions import dismiss_excluded_slots
 from .coordinator_helpers.unreadable_slots import dismiss_unreadable_slots
@@ -404,7 +405,10 @@ async def _async_rebind_lock_link(
 
     The coordinator, event overrides and listeners were built for the
     previous lock, so they are replaced by a reload. The slot cache only
-    describes the previous lock and is dropped first.
+    describes the previous lock and is dropped first. Confirming the lock
+    a legacy entry already used is not a switch: its slots, pending
+    clears and grace counts still hold, so the cache is kept and saved
+    under the lock's Keymaster entry ID, which the reload loads it by.
     """
     if getattr(coordinator, "lock_link_rebind_scheduled", False) is True:
         return
@@ -412,10 +416,7 @@ async def _async_rebind_lock_link(
     store = getattr(coordinator, "_store", None)
     coordinator._store = None
     if store is not None:
-        try:
-            await store.async_remove()
-        except Exception:
-            _LOGGER.warning("Failed to remove the Rental Control slot cache")
+        await async_rebind_slot_cache(coordinator, store, config_entry.data)
     hass.config_entries.async_schedule_reload(config_entry.entry_id)
 
 

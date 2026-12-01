@@ -153,6 +153,12 @@ class CoordinatorStoreMixin:
         except Exception:
             _LOGGER.warning("Failed to save Rental Control slot cache")
 
+    async def async_rekey_slot_store(self, store: Any, lock_key: str) -> None:
+        """Save the slot cache to ``store`` under another key for its lock."""
+        data = store_sync.build_save_payload(self._slot_mappings, self._store_meta())
+        data["lock_key"] = lock_key
+        await store.async_save(data)
+
     def _adopt_observed_coded_slots(self, managed_slots: list[_ManagedSlot]) -> None:
         """Adopt readable coded slots that have no persisted mapping yet.
 
