@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
@@ -21,6 +22,7 @@ import pytest
 from pytest_homeassistant.common import async_fire_time_changed
 
 import custom_components.rental_control as integration
+from custom_components.rental_control import async_setup_entry
 from custom_components.rental_control import async_unload_entry
 from custom_components.rental_control.allocator.allocator import DoorCodeAllocator
 from custom_components.rental_control.allocator.associations import AssociationMode
@@ -455,12 +457,8 @@ async def test_removing_an_entry_dismisses_its_barrier_repair(
     assert _barrier_issues(hass) == {}
 
 
-@pytest.mark.parametrize("disabled", [False, True])
-async def test_unloading_the_entry_settles_its_pending_repair(
-    hass: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, disabled: bool
-) -> None:
-    """An unload keeps the barrier; only a disabled entry reports it."""
-    allocator, entry, _back = await _switched_to_back(hass, tmp_path)
+async def _unload(hass: Any, entry: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run the integration's unload without its platforms or packages."""
     hass.data[DOMAIN][E] = {UNSUB_LISTENERS: []}
 
     async def _unloaded(*_args: Any) -> bool:
@@ -473,11 +471,21 @@ async def test_unloading_the_entry_settles_its_pending_repair(
     monkeypatch.setattr(hass.config_entries, "async_unload_platforms", _unloaded)
     monkeypatch.setattr(integration, "async_reload_package_platforms", _noop)
     monkeypatch.setattr(integration, "delete_rc_and_base_folder", lambda *_a: None)
+    assert await async_unload_entry(hass, entry)
+    hass.data[DOMAIN].pop(E, None)
+    entry.mock_state(hass, ConfigEntryState.NOT_LOADED)
+
+
+@pytest.mark.parametrize("disabled", [False, True])
+async def test_unloading_the_entry_settles_its_pending_repair(
+    hass: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, disabled: bool
+) -> None:
+    """An unload keeps the barrier; only a disabled entry reports it."""
+    allocator, entry, _back = await _switched_to_back(hass, tmp_path)
     if disabled:
         object.__setattr__(entry, "disabled_by", ConfigEntryDisabler.USER)
 
-    assert await async_unload_entry(hass, entry)
-    entry.mock_state(hass, ConfigEntryState.NOT_LOADED)
+    await _unload(hass, entry, monkeypatch)
 
     assert allocator._readoption_barriers == {E: "km-back"}
     assert _grace_timers(hass) == {}
@@ -561,3 +569,41 @@ async def test_restored_inactive_repair_waits_out_grace(
     assert set(_grace_timers(hass)) == {issue_id}
     await _after(hass, BARRIER_REPAIR_GRACE_SECONDS + 1)
     assert registry.issues[(DOMAIN, issue_id)].active
+
+
+async def test_reload_rearms_the_repair_of_an_unread_lock(
+    hass: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reload whose first refresh cannot read the lock reports it later."""
+    allocator, entry, _back = await _switched_to_back(hass, tmp_path)
+    await _unload(hass, entry, monkeypatch)
+    assert _grace_timers(hass) == {}
+
+    async def _reconciled(*_args: Any) -> Any:
+        """Report a lock link that needs no heal."""
+        return SimpleNamespace(heal_pending=False)
+
+    async def _prepared(*_args: Any) -> Any:
+        """Return a coordinator whose lock stays unreadable."""
+        return SimpleNamespace()
+
+    async def _started(*_args: Any) -> None:
+        """Skip the first refresh, which cannot read the lock."""
+
+    monkeypatch.setattr(integration, "async_reconcile_lock_link", _reconciled)
+    monkeypatch.setattr(integration, "_async_prepare_coordinator", _prepared)
+    monkeypatch.setattr(integration, "_async_start_coordinator", _started)
+    monkeypatch.setattr(
+        integration, "register_keymaster_version_tracking", lambda *_a: None
+    )
+    assert await async_setup_entry(hass, entry)
+    entry.mock_state(hass, ConfigEntryState.LOADED)
+    timer = _grace_timers(hass)
+    assert set(timer) == {barrier_issue_id(E, "km-back")}
+    sync_barrier_repairs(allocator)
+    assert _grace_timers(hass) == timer
+
+    await _after(hass, BARRIER_REPAIR_GRACE_SECONDS + 1)
+
+    issue = _barrier_issues(hass)[barrier_issue_id(E, "km-back")]
+    assert issue.active and not async_get_issue_registry(hass).async_is_hidden(issue)

@@ -32,6 +32,7 @@ from .allocator import get_allocator
 from .allocator import recovery
 from .allocator.associations import AssociationTuple
 from .allocator.barrier_repairs import dismiss_barrier_repairs
+from .allocator.barrier_repairs import sync_barrier_repairs
 from .allocator.barrier_repairs import unload_barrier_repairs
 from .const import CONF_CREATION_DATETIME
 from .const import CONF_GENERATE
@@ -106,6 +107,9 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
         coordinator.lock_link_heal_pending = reconcile.heal_pending
         await _async_start_coordinator(hass, config_entry, coordinator)
         register_keymaster_version_tracking(hass, config_entry.entry_id)
+        # An unload dropped the entry's grace timer; re-arm it if the first
+        # refresh left the barrier in place.
+        sync_barrier_repairs(allocator)
 
         remove_update_listener = config_entry.add_update_listener(update_listener)
         if getattr(coordinator, "lock_link_reload_pending", False) is True:
