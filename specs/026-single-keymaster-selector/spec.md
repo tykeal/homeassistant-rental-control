@@ -262,6 +262,10 @@ linked Keymaster entry; inspect labels, code management, and Repairs.
   a clear error; disabled entries may be listed but cannot be selected.
 - A lock link is saved while Rental Control for that entry is not loaded: the
   link takes effect on next load with no further prompt.
+- The Keymaster entry chosen at create time is removed or disabled before
+  the new entry first loads: the link is still committed, and the entry
+  behaves like any entry whose lock is removed or disabled (codes withheld,
+  FR-017).
 - A Keymaster lock is renamed while a code change is in flight: identity does
   not change, so the operation continues to target the same entry under the
   existing confirmation rules, and its records stay valid.
@@ -310,12 +314,12 @@ linked Keymaster entry; inspect labels, code management, and Repairs.
 - **FR-006**: Submitting a Keymaster lock in the lock field IS the operator's
   confirmation that this is the entry's lock. There MUST be no attestation
   checkbox and no "attestation required" or "attestation unused" error. For an
-  upgraded (unlinked) entry the single field MUST also offer a "Decide later
-  (door codes paused)" choice, which is the default when no lock is
-  pre-selected (FR-007) and lets unrelated Options be saved while the entry
-  stays unlinked. Submitting "Decide later" in a Repair Fix form closes the
-  flow without changes and the Repair stays open. That choice MUST NOT appear
-  for entries that are already linked or explicitly lockless.
+  upgraded unlinked entry that has a legacy lock name the single field MUST
+  also offer a "Decide later (door codes paused)" choice, which is the default
+  when no lock is pre-selected (FR-007) and lets unrelated Options be saved
+  while the entry stays unlinked. Submitting "Decide later" in a Repair Fix
+  form closes the flow without changes and the Repair stays open. That choice
+  MUST NOT appear for entries that are already linked or explicitly lockless.
 - **FR-006a**: When an entry's current link points to a Keymaster entry that
   has been removed or disabled, the field MUST show the current link as the
   selected value with a clear status label (for example "Front Door

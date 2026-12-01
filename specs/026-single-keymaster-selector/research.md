@@ -493,7 +493,7 @@ the allocator.
 | `tests/integration/test_association_attestation.py` | Delete; replaced by `test_lock_choice.py` |
 | `tests/integration/test_association_transactions.py` | Remove the attest, conflict, independent-proof and hold-creation cases; keep the parse and replay cases |
 | `tests/unit/test_config_flow.py`, `test_config_flow_schemas.py`, `test_config_flow_validation.py` | Rewrite the lock and association field cases |
-| `tests/integration/test_verified_slot_lifecycle.py`, `test_refresh_cycle.py` | Update the selector-repair, Fix-flow and choice-constant assertions |
+| `tests/integration/test_verified_slot_lifecycle.py` | Update the selector-repair, Fix-flow, removed-entry fixability and choice-constant assertions (`test_refresh_cycle.py` needs no change) |
 | `tests/integration/test_lockless_end_to_end.py` | Update the selector-repair assertion (Phase 3) and the choice-constant and attest fixtures (Phase 4a) |
 | `tests/unit/test_init.py` | Set the coordinator's setup-time tuple in the `update_listener` tests (Phase 1) |
 | `tests/integration/test_registry_activation.py`, `test_verified_association_migration.py`, `test_verified_exclusion_safety.py` | Drop the attest form inputs |
