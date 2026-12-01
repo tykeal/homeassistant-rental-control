@@ -34,14 +34,20 @@ def owner_transition_slots(
     allocator: Any,
     prior_data: dict[str, Any],
     target_data: dict[str, Any],
+    *,
+    unlocked_released_refs: frozenset[str] = frozenset(),
 ) -> list[OwnerTransitionLock] | ProtectionLoadResult:
-    """Lock each released or moved owner's exact original allocation slot."""
+    """Lock each released or moved owner's exact original allocation slot.
+
+    ``unlocked_released_refs`` names released owners whose old lock is being
+    abandoned; their slots are never locked, so a dead lock cannot block it.
+    """
     try:
         prior = ledger_owner_references(prior_data)
         target = ledger_owner_references(target_data)
     except Exception:
         return _unavailable("owner_transition_invalid")
-    released = prior.keys() - target.keys()
+    released = prior.keys() - target.keys() - unlocked_released_refs
     prior_by_identity = {(item[0], item[1]): ref for ref, item in prior.items()}
     target_by_identity = {(item[0], item[1]): ref for ref, item in target.items()}
     moved = prior_by_identity.keys() & target_by_identity.keys()

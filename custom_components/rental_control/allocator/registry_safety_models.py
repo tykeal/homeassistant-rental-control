@@ -42,7 +42,9 @@ _TOMBSTONE_FIELDS = frozenset(
     }
 )
 _FENCE_TYPES = frozenset({"allocation", "pending_clear"})
-_RESOLUTION_KINDS = frozenset({"clear_confirmed", "owner_released"})
+_RESOLUTION_KINDS = frozenset(
+    {"association_released", "clear_confirmed", "owner_released"}
+)
 
 
 def _is_opaque_id(value: object) -> bool:

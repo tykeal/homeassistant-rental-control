@@ -24,12 +24,15 @@ from ..allocator.association_commit import add_association_transaction_to_envelo
 from ..allocator.association_transactions import AssociationReplayState
 from ..allocator.association_transactions import AssociationTransaction
 from ..allocator.association_transactions import replay_association_chain
+from ..allocator.associations import AssociationChange
 from ..allocator.associations import AssociationTuple
+from ..allocator.lock_link_transition import is_lock_switch
 from ..allocator.models import ProtectionLoadResult
 from ..allocator.models import ProtectionLoadState
 from ..const import CONF_ASSOCIATION_GENERATION
 from ..const import CONF_ASSOCIATION_MODE
 from ..const import CONF_ASSOCIATION_TRANSACTION_ID
+from ..const import CONF_EXCLUDED_SLOTS
 from ..const import CONF_LOCK_ENTRY
 from ..const import CONF_VERIFIED_KEYMASTER_ENTRY_ID
 from ..helpers import shift_datetime_by_elapsed
@@ -82,6 +85,57 @@ def preserve_committed_association_tuple(
         if CONF_LOCK_ENTRY not in merged and CONF_LOCK_ENTRY in config_data:
             merged[CONF_LOCK_ENTRY] = config_data[CONF_LOCK_ENTRY]
     return merged
+
+
+def lock_link_projection(
+    current: Mapping[str, Any], new: AssociationTuple, *, switch: bool
+) -> dict[str, Any]:
+    """Return entry data carrying a committed tuple.
+
+    A switch leaves the old lock behind, so its slot exclusions go in the
+    same update.
+    """
+    merged = new.merge_into_config(current)
+    if switch:
+        merged.pop(CONF_EXCLUDED_SLOTS, None)
+    return merged
+
+
+def project_lock_link(
+    hass: HomeAssistant,
+    rc_entry_id: str,
+    old: AssociationTuple,
+    new: AssociationTuple,
+    *,
+    entry_updater: ConfigEntryUpdater | None = None,
+) -> AssociationApplyState:
+    """Write one acknowledged lock-link tuple into its config entry."""
+    entry = hass.config_entries.async_get_entry(rc_entry_id)
+    if entry is None:
+        return AssociationApplyState.CONFIG_REPLAY_REQUIRED
+    if AssociationTuple.from_config(entry.data) != old:
+        return AssociationApplyState.CONFIG_CHANGED
+    updater = entry_updater or hass.config_entries.async_update_entry
+    try:
+        updater(
+            entry,
+            data=lock_link_projection(entry.data, new, switch=is_lock_switch(old, new)),
+        )
+    except Exception:
+        return AssociationApplyState.CONFIG_REPLAY_REQUIRED
+    return AssociationApplyState.CONFIG_WRITE_SCHEDULED
+
+
+def _replay_is_switch(
+    current: AssociationTuple | None, changes: list[AssociationChange]
+) -> bool:
+    """Return whether any not-yet-projected change in a chain is a switch."""
+    applied = -1 if current is None else current.association_generation
+    return any(
+        is_lock_switch(change.old, change.new)
+        for change in changes
+        if change.new.association_generation > applied
+    )
 
 
 async def async_commit_association_transaction(
@@ -179,7 +233,7 @@ def replay_pending_association_transactions(
                 continue
             changes_by_entry.setdefault(change.rc_entry_id, []).append(change)
 
-    replay: list[tuple[ConfigEntry, AssociationTuple]] = []
+    replay: list[tuple[ConfigEntry, AssociationTuple, bool]] = []
     changed = False
     for entry_id, changes in changes_by_entry.items():
         entry = hass.config_entries.async_get_entry(entry_id)
@@ -191,19 +245,19 @@ def replay_pending_association_transactions(
             return AssociationApplyState.CONFIG_CHANGED
         if state is AssociationReplayState.REPLAY_PRIOR:
             changed = True
-            replay.append((entry, target))
+            replay.append((entry, target, _replay_is_switch(current, changes)))
     if not changed:
         return AssociationApplyState.CONFIG_ALREADY_CURRENT
 
     updater = entry_updater or hass.config_entries.async_update_entry
     try:
-        for entry, target in replay:
+        for entry, target, switch in replay:
             current_entry = hass.config_entries.async_get_entry(entry.entry_id)
             if current_entry is None:
                 return AssociationApplyState.CONFIG_REPLAY_REQUIRED
             updater(
                 current_entry,
-                data=target.merge_into_config(current_entry.data),
+                data=lock_link_projection(current_entry.data, target, switch=switch),
             )
     except Exception:
         return AssociationApplyState.CONFIG_REPLAY_REQUIRED

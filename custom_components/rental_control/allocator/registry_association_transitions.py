@@ -75,7 +75,7 @@ def validate_association_history(
     ]
     for transaction in new_transactions:
         if transaction is None or not _legacy_reference_evidence_is_valid(
-            prior_data, transaction
+            prior_data, target_data, transaction
         ):
             return False
     if not _association_tuples_follow_transactions(
@@ -248,9 +248,16 @@ def _association_holds_are_valid(
 
 def _legacy_reference_evidence_is_valid(
     prior_data: dict[str, Any],
+    target_data: dict[str, Any],
     transaction: AssociationTransaction,
 ) -> bool:
-    """Require full explicit attestation or exact independent original proof."""
+    """Require full explicit attestation or exact independent original proof.
+
+    The expected references come from the target snapshot, because a
+    confirm re-keys the entry's records into the selected lock in the same
+    commit. They equal the prior ones whenever the entry's ledger is
+    unchanged.
+    """
     for change in transaction.changes:
         if (
             change.old.mode is not AssociationMode.LEGACY_UNRESOLVED
@@ -259,7 +266,7 @@ def _legacy_reference_evidence_is_valid(
         ):
             continue
         expected_references = association_references_for_snapshot(
-            prior_data, change.rc_entry_id
+            target_data, change.rc_entry_id
         )
         if expected_references is None or set(expected_references) != set(
             change.affected_references

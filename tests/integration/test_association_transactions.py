@@ -2324,3 +2324,120 @@ async def test_restart_replays_only_recorded_prior_tuple_and_keeps_unrelated_opt
         replay_pending_association_transactions(hass, (tx,))
         is AssociationApplyState.CONFIG_CHANGED
     )
+
+
+def test_confirm_attestation_must_cover_rekeyed_references() -> None:
+    """A confirm attests the target snapshot's re-keyed references only."""
+    prior = _association_history_data()
+    prior["ledger"]["records"] = [
+        {
+            "encoded_code": encode_code("4729", "legacy-owner-salt"),
+            "encoding_salt_value": "legacy-owner-salt",
+            "owners": [
+                {
+                    "entry_id": "rc-1",
+                    "identity_key": "legacy-owner",
+                    "lockname": "front_door",
+                    "slot": 10,
+                }
+            ],
+        }
+    ]
+    rekeyed = copy.deepcopy(prior)
+    rekeyed["ledger"]["records"][0]["owners"][0]["lockname"] = "km-A"
+    prior_references = association_references_for_snapshot(prior, "rc-1")
+    target_references = association_references_for_snapshot(rekeyed, "rc-1")
+    assert prior_references and target_references
+    assert prior_references != target_references
+
+    stale = _association_history_target(
+        rekeyed, _transaction(affected_references=prior_references)
+    )
+    assert not validate_association_history(prior, stale)
+    current = _association_history_target(
+        rekeyed, _transaction(affected_references=target_references)
+    )
+    assert validate_association_history(prior, current)
+
+
+def test_independent_proof_history_survives_switch_and_confirm() -> None:
+    """Released tombstones keep development-build original-entry proofs."""
+    fence = {
+        "fence_id": "f" * 32,
+        "rc_entry_id": "rc-1",
+        "original_km_entry_id": "km-original",
+        "slot": 10,
+        "owner_ref": "owner-reference",
+        "allocation_ref": "allocation-reference",
+        "created_transaction_id": _PREVIOUS_TX,
+        "created_generation": 4,
+        "fence_type": "allocation",
+    }
+    prior = _association_history_data(pending_fences=[fence])
+    references = association_references_for_snapshot(prior, "rc-1")
+    assert references
+    verified = _verified(_TX2, entry_id="km-original")
+    history = _association_history_target(
+        prior,
+        AssociationTransaction(
+            _TX2,
+            5,
+            _PREVIOUS_TX,
+            (
+                AssociationChange(
+                    "rc-1",
+                    _legacy(),
+                    verified,
+                    references,
+                    "km-original",
+                    references,
+                ),
+            ),
+        ),
+    )
+    assert validate_association_history_evidence(history)
+    original = original_keymaster_entry_for_references(
+        history, "rc-1", references, require_complete_snapshot=False
+    )
+    assert original == "km-original"
+
+    switched = copy.deepcopy(history)
+    switched["pending_fences"] = []
+    switched["tombstones"] = [
+        resolve_fence_to_tombstone(
+            fence,
+            tombstone_id="1" * 32,
+            resolved_transaction_id=_TX3,
+            resolved_generation=6,
+            resolution_kind="association_released",
+            retained_at="2026-11-21T00:00:00+00:00",
+        )
+    ]
+    new = AssociationTuple(True, "Back Door", "km-B", 2, _TX3, AssociationMode.VERIFIED)
+    switched = _association_history_target(
+        switched,
+        AssociationTransaction(
+            _TX3, 6, _TX2, (AssociationChange("rc-1", verified, new),)
+        ),
+    )
+    assert validate_association_history(history, switched)
+    assert validate_association_history_evidence(switched)
+    assert (
+        original_keymaster_entry_for_references(
+            switched, "rc-1", references, require_complete_snapshot=False
+        )
+        == original
+    )
+
+    confirmed = _association_history_target(
+        history,
+        _transaction("rc-2", txid=_TX3, generation=6, predecessor=_TX2),
+    )
+    assert validate_association_history(history, confirmed)
+    assert validate_association_history_evidence(confirmed)
+    assert (
+        original_keymaster_entry_for_references(
+            confirmed, "rc-1", references, require_complete_snapshot=False
+        )
+        == original
+    )

@@ -39,6 +39,7 @@ class SnapshotCommitHooks:
     ) = None
     event_loop_preflight: Callable[[], ProtectionLoadResult | None] | None = None
     publish_state: Callable[[], None] | None = None
+    unlocked_released_refs: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,6 +187,7 @@ async def async_commit_registry_snapshot(
         allocator,
         staged.base_data,
         staged.envelope["data"],
+        unlocked_released_refs=commit_hooks.unlocked_released_refs,
     )
     if isinstance(transition_slots, ProtectionLoadResult):
         return transition_slots
