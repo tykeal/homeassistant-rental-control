@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 import logging
 from typing import Final
 
@@ -19,7 +18,6 @@ from homeassistant.helpers.issue_registry import IssueSeverity
 from homeassistant.helpers.issue_registry import async_create_issue
 from homeassistant.helpers.issue_registry import async_delete_issue
 from homeassistant.helpers.issue_registry import async_get as async_get_issue_registry
-from homeassistant.util import slugify
 
 from ..allocator.associations import AssociationMode
 from ..allocator.associations import AssociationTuple
@@ -34,6 +32,8 @@ from ..keymaster_operations import protected_registry_active
 from ..keymaster_version import KeymasterVersionDiagnosis
 from ..keymaster_version import KeymasterVersionStatus
 from ..keymaster_version import diagnose_keymaster_version
+from .keymaster_rename import recheck_loaded_lock_name
+from .keymaster_rename import reload_renamed_lock_consumers
 
 _LOGGER = logging.getLogger(__name__)
 _TRACKER_KEY: Final = "_keymaster_version_issue_tracker"
@@ -181,54 +181,18 @@ class KeymasterVersionIssueTracker:
             change is ConfigEntryChange.UPDATED
             and getattr(entry, "domain", None) == LOCK_MANAGER
         ):
-            self._reload_renamed_lock_consumers(entry)
-        self.reconcile()
-
-    def _reload_renamed_lock_consumers(self, keymaster_entry: ConfigEntry) -> None:
-        """Reload loaded RC entries whose linked Keymaster lock was renamed.
-
-        Each RC entry is reloaded at most once per new lock name so a
-        reload that does not settle the name cannot loop.
-        """
-        data = getattr(keymaster_entry, "data", None)
-        raw_name = data.get("lockname") if isinstance(data, Mapping) else None
-        if not isinstance(raw_name, str) or not raw_name.strip():
-            return
-        new_name = slugify(raw_name.strip())
-        domain_data = self._hass.data.get(DOMAIN)
-        if not isinstance(domain_data, dict):
-            return
-        for rc_entry_id in sorted(self._rc_entry_ids):
-            rc_entry = self._hass.config_entries.async_get_entry(rc_entry_id)
-            runtime = domain_data.get(rc_entry_id)
-            if (
-                rc_entry is None
-                or rc_entry.state is not ConfigEntryState.LOADED
-                or not isinstance(runtime, dict)
-            ):
-                continue
-            association = AssociationTuple.from_config(rc_entry.data)
-            if (
-                association is None
-                or association.mode is not AssociationMode.VERIFIED
-                or association.verified_keymaster_entry_id != keymaster_entry.entry_id
-            ):
-                continue
-            coordinator = runtime.get(COORDINATOR)
-            if coordinator is None or not hasattr(coordinator, "lockname"):
-                continue
-            current = coordinator.lockname
-            if current == new_name:
-                self._rename_reloads.pop(rc_entry_id, None)
-                continue
-            if self._rename_reloads.get(rc_entry_id) == new_name:
-                continue
-            self._rename_reloads[rc_entry_id] = new_name
-            _LOGGER.info(
-                "Reloading %s for the renamed Keymaster lock",
-                entry_name(self._hass, rc_entry_id),
+            reload_renamed_lock_consumers(
+                self._hass, entry, self._rc_entry_ids, self._rename_reloads
             )
-            self._hass.config_entries.async_schedule_reload(rc_entry_id)
+        elif (
+            change is ConfigEntryChange.UPDATED
+            and getattr(entry, "domain", None) == DOMAIN
+            and getattr(entry, "state", None) is ConfigEntryState.LOADED
+        ):
+            recheck_loaded_lock_name(
+                self._hass, entry, self._rc_entry_ids, self._rename_reloads
+            )
+        self.reconcile()
 
     def reconcile(self) -> None:
         """Diagnose only loaded Keymaster entries selected by loaded RC entries."""

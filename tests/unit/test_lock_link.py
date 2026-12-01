@@ -326,6 +326,44 @@ async def test_keymaster_rename_reloads_each_linked_entry_once_per_name(
     assert dict(rc_entry.data) == before
 
 
+async def test_rename_during_setup_reloads_once_the_entry_loads(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rename skipped mid-setup reloads the entry once it has loaded."""
+    keymaster = MockConfigEntry(
+        domain="keymaster", entry_id="km-a", data={"lockname": "Front Door"}
+    )
+    keymaster.add_to_hass(hass)
+    rc_entry = MockConfigEntry(
+        domain=DOMAIN, entry_id="rc-1", data=_config(_verified())
+    )
+    rc_entry.add_to_hass(hass)
+    rc_entry._async_set_state(hass, ConfigEntryState.SETUP_IN_PROGRESS, None)
+    hass.data[DOMAIN] = {
+        rc_entry.entry_id: {COORDINATOR: SimpleNamespace(lockname="front_door")}
+    }
+    reload = MagicMock()
+    monkeypatch.setattr(hass.config_entries, "async_schedule_reload", reload)
+    tracker = keymaster_version_issue.KeymasterVersionIssueTracker(hass)
+    tracker._rc_entry_ids.add(rc_entry.entry_id)
+    try:
+        hass.config_entries.async_update_entry(
+            keymaster, data={"lockname": "Back Door"}
+        )
+        await hass.async_block_till_done()
+        reload.assert_not_called()
+
+        rc_entry._async_set_state(hass, ConfigEntryState.LOADED, None)
+        await hass.async_block_till_done()
+        reload.assert_called_once_with(rc_entry.entry_id)
+
+        hass.config_entries.async_update_entry(rc_entry, title="Rental loaded")
+        await hass.async_block_till_done()
+        reload.assert_called_once_with(rc_entry.entry_id)
+    finally:
+        tracker.stop()
+
+
 def _transaction(*changes: AssociationChange) -> AssociationTransaction:
     """Build one transaction carrying the given tuple changes."""
     return AssociationTransaction(_TX_NEW, 2, _TX_OLD, changes)
