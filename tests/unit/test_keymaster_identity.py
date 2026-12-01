@@ -26,6 +26,7 @@ from custom_components.rental_control.keymaster_identity import (
 )
 from custom_components.rental_control.keymaster_identity import reset_capabilities_ready
 from custom_components.rental_control.keymaster_identity import resolve_capability
+from custom_components.rental_control.keymaster_identity import slot_value_observable
 
 from tests.fixtures.keymaster_releases import artifact_paths
 from tests.fixtures.keymaster_releases import import_keymaster_release
@@ -332,6 +333,57 @@ async def test_child_reset_requires_live_same_slot_override_and_controls(
         reset_capabilities_ready(hass, child.entry_id, 21, generation=4)
         is expected_ready
     )
+
+
+@pytest.mark.parametrize(
+    ("property_key", "state", "attributes", "observable"),
+    [
+        ("text.code_slots:21.name", "unknown", {}, True),
+        ("text.code_slots:21.pin", "unknown", {}, True),
+        ("datetime.code_slots:21.accesslimit_date_range_start", "unknown", {}, True),
+        ("datetime.code_slots:21.accesslimit_date_range_end", "unknown", {}, True),
+        ("text.code_slots:21.pin", "", {}, True),
+        ("switch.code_slots:21.enabled", "unknown", {}, False),
+        ("text.code_slots:21.pin", "unavailable", {}, False),
+        ("text.code_slots:21.pin", "unknown", {"restored": True}, False),
+        ("text.code_slots:21.pin", "unknown", {"masked": True}, False),
+        ("datetime.code_slots:21.accesslimit_date_range_end", "unavailable", {}, False),
+    ],
+)
+async def test_native_empty_slot_values_are_observable(
+    hass,
+    property_key: str,
+    state: str,
+    attributes: dict[str, Any],
+    observable: bool,
+) -> None:
+    """Keymaster's native-empty ``unknown`` reads as cleared, not unreadable."""
+    entry = _loaded_keymaster_entry(hass)
+    entity_id = _register_capability(hass, entry, property_key)
+    hass.states.async_set(entity_id, state, attributes)
+
+    result = resolve_capability(hass, entry.entry_id, property_key, generation=2)
+
+    assert slot_value_observable(result) is observable
+
+
+async def test_native_empty_child_text_still_requires_inheritance(hass) -> None:
+    """A child slot following its parent cannot read native-empty as its own."""
+    parent = _loaded_keymaster_entry(hass, "km-parent")
+    child = _loaded_keymaster_entry(
+        hass, "km-child", data={"parent_entry_id": parent.entry_id}
+    )
+    _register_capability(hass, child, "text.code_slots:21.name", state="unknown")
+    _register_capability(
+        hass, child, "switch.code_slots:21.override_parent", state="off"
+    )
+
+    result = resolve_capability(
+        hass, child.entry_id, "text.code_slots:21.name", generation=1
+    )
+
+    assert result.status is CapabilityStatus.INHERITED_UNAVAILABLE
+    assert not slot_value_observable(result)
 
 
 @pytest.mark.parametrize("release", _RELEASES)

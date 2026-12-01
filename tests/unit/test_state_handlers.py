@@ -137,6 +137,46 @@ def test_verified_state_context_uses_exact_property_mapping(
     }
 
 
+def test_verified_feedback_accepts_native_empty_slot_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cleared name/PIN reporting ``unknown`` still routes exact feedback."""
+    current = _verified_resolutions()
+    for property_key in ("text.code_slots:20.name", "text.code_slots:20.pin"):
+        current[property_key] = CapabilityResolution(
+            current[property_key].identity,
+            CapabilityStatus.UNKNOWN_STATE,
+            current[property_key].entity_id,
+        )
+    lifecycle = SimpleNamespace(generation=7, current=current)
+    monkeypatch.setattr(
+        state_handlers, "get_keymaster_lifecycle", lambda *_args: lifecycle
+    )
+    coordinator = MagicMock()
+    coordinator.config_entry.entry_id = "rc-entry"
+    coordinator.event_overrides = None
+    coordinator.keymaster_runtime_enabled = True
+    event = MagicMock()
+    event.data = {
+        "entity_id": "text.area_secret",
+        "new_state": SimpleNamespace(state="unknown"),
+    }
+    deps = StateHandlerDeps(
+        AsyncMock(),
+        logging.getLogger(__name__),
+        str,
+        lambda value, _limit: value,
+    )
+
+    context = state_handlers._resolve_context(MagicMock(), event, coordinator, "", deps)
+
+    assert context is not None
+    assert context.property_key == "text.code_slots:20.pin"
+    assert context.capability_entity_ids == {
+        key: resolution.entity_id for key, resolution in current.items()
+    }
+
+
 async def test_verified_reset_requires_ready_same_slot_name_and_pin(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

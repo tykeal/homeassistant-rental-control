@@ -65,6 +65,7 @@ from ..const import VERSION
 from ..event_overrides import EventOverrides
 from ..helpers import configured_lock_slug
 from ..keymaster_identity import resolve_capability
+from ..keymaster_identity import slot_value_observable
 from ..keymaster_lifecycle import get_keymaster_lifecycle
 from ..keymaster_runtime import coordinator_code_publication_allowed
 from ..keymaster_runtime import coordinator_keymaster_runtime_enabled
@@ -354,7 +355,7 @@ class CoordinatorSetupMixin:
             )
             if (
                 resolution is None
-                or not resolution.ready
+                or not slot_value_observable(resolution)
                 or resolution.identity is None
                 or resolution.identity.slot != slot
                 or resolution.identity.keymaster_entry_id
@@ -369,7 +370,10 @@ class CoordinatorSetupMixin:
                 f"{domain}.code_slots:{slot}.{property_name}",
                 generation=lifecycle.generation,
             )
-            if not fresh.ready or fresh.entity_id != resolution.entity_id:
+            if (
+                not slot_value_observable(fresh)
+                or fresh.entity_id != resolution.entity_id
+            ):
                 return None
             return self._state_value(resolution.entity_id)
 

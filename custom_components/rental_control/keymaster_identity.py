@@ -40,6 +40,12 @@ _PROPERTY_SUFFIXES: Final = {
         {"accesslimit_date_range_start", "accesslimit_date_range_end"}
     ),
 }
+_NATIVE_EMPTY_PROPERTIES: Final = {
+    "text": frozenset({"name", "pin"}),
+    "datetime": frozenset(
+        {"accesslimit_date_range_start", "accesslimit_date_range_end"}
+    ),
+}
 _SLOT_PROPERTY: Final = re.compile(
     r"^(?P<domain>text|button|switch|datetime)\.code_slots:"
     r"(?P<slot>[1-9][0-9]*)\.(?P<property>[a-z0-9_]+)$"
@@ -119,6 +125,40 @@ class CapabilityRegistryIndex:
                 {unique_id: tuple(entries) for unique_id, entries in mutable.items()}
             )
         )
+
+
+def supports_native_empty(identity: CapabilityIdentity | None) -> bool:
+    """Return whether Keymaster reports this property's empty value as unknown.
+
+    A cleared Keymaster slot stores no name, PIN or date range, so those
+    entities publish Home Assistant's ``unknown`` state for native ``None``.
+    """
+    if identity is None:
+        return False
+    match = _SLOT_PROPERTY.fullmatch(identity.property_key)
+    return bool(
+        match is not None
+        and identity.domain == match["domain"]
+        and match["property"] in _NATIVE_EMPTY_PROPERTIES.get(identity.domain, ())
+    )
+
+
+def is_native_empty_slot_value(resolution: CapabilityResolution) -> bool:
+    """Return whether a resolution is a live, exact native-empty slot value."""
+    return (
+        resolution.status is CapabilityStatus.UNKNOWN_STATE
+        and resolution.entity_id is not None
+        and supports_native_empty(resolution.identity)
+    )
+
+
+def slot_value_observable(resolution: CapabilityResolution) -> bool:
+    """Return whether a slot property's live state can be observed.
+
+    Native-empty values are observable as cleared; unavailable, restored,
+    masked, missing and other unresolved states remain unreadable.
+    """
+    return resolution.ready or is_native_empty_slot_value(resolution)
 
 
 def build_capability_identity(
@@ -268,7 +308,11 @@ def _resolve_capability(
         registry_entry.config_entry_id,
         boolean_state,
     )
-    if result.ready and check_inheritance and _requires_parent_override(identity):
+    if (
+        (result.ready or is_native_empty_slot_value(result))
+        and check_inheritance
+        and _requires_parent_override(identity)
+    ):
         inherited_status = _child_inheritance_status(
             hass, entry, identity, registry_index
         )

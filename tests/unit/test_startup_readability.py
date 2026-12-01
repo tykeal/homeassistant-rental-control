@@ -390,3 +390,42 @@ async def test_old_watcher_teardown_cannot_clear_replacement_generation(
     new_watcher.remove_self()
     assert _STARTUP_READABILITY_WATCHER not in entry_data
     assert _STARTUP_READABILITY_ARMED not in entry_data
+
+
+def test_native_empty_slot_text_is_watched(monkeypatch) -> None:
+    """Native-empty name/PIN stay observable; unavailable text is not."""
+    properties = (
+        ("text.code_slots:10.name", "text.custom_name", CapabilityStatus.UNKNOWN_STATE),
+        ("text.code_slots:10.pin", "text.custom_pin", CapabilityStatus.UNKNOWN_STATE),
+        (
+            "switch.code_slots:10.enabled",
+            "switch.custom_enabled",
+            CapabilityStatus.READY,
+        ),
+    )
+    lifecycle = MagicMock()
+    lifecycle.generation = 3
+    lifecycle.keymaster_entry_id = "km-entry"
+    lifecycle.current = {
+        key: CapabilityResolution(
+            build_capability_identity("km-entry", key, generation=3), status, entity_id
+        )
+        for key, entity_id, status in properties
+    }
+    monkeypatch.setattr(
+        "custom_components.rental_control.startup_readability.get_keymaster_lifecycle",
+        lambda *_args: lifecycle,
+    )
+    coordinator = _coordinator(None)
+    coordinator.keymaster_runtime_enabled = True
+
+    assert _managed_slot_readability_entity_ids(coordinator) == [
+        entity_id for _key, entity_id, _status in properties
+    ]
+
+    lifecycle.current["text.code_slots:10.pin"] = CapabilityResolution(
+        build_capability_identity("km-entry", "text.code_slots:10.pin", generation=3),
+        CapabilityStatus.UNAVAILABLE,
+        "text.custom_pin",
+    )
+    assert _managed_slot_readability_entity_ids(coordinator) == []

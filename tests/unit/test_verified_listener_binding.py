@@ -308,3 +308,26 @@ def test_shared_lock_name_routes_keypad_events_by_linked_entry_id(
         )
 
     assert forwarded == ["lock.linked_front_door"]
+
+
+def test_listener_binding_includes_native_empty_slot_text() -> None:
+    """Cleared name/PIN entities stay subscribed; unavailable ones do not."""
+    statuses = {
+        "text.code_slots:20.name": CapabilityStatus.UNKNOWN_STATE,
+        "text.code_slots:20.pin": CapabilityStatus.UNAVAILABLE,
+        "switch.code_slots:20.enabled": CapabilityStatus.READY,
+    }
+    current = {
+        key: CapabilityResolution(
+            build_capability_identity("km-entry", key, generation=4),
+            status,
+            f"{key.split('.', maxsplit=1)[0]}.entity_{index}",
+        )
+        for index, (key, status) in enumerate(statuses.items())
+    }
+    lifecycle = SimpleNamespace(generation=4, current=current)
+
+    binding = keymaster_feedback_listener._verified_listener_binding(lifecycle, 4)
+
+    assert binding is not None
+    assert binding[2] == ["switch.entity_2", "text.entity_0"]

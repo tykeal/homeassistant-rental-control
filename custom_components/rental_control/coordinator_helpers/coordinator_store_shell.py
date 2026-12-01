@@ -18,6 +18,7 @@ from ..const import STORE_SCHEMA_VERSION
 from ..const import STORE_SLOT_MAPPINGS_KEY
 from ..helpers import configured_lock_slug
 from ..keymaster_identity import resolve_capability
+from ..keymaster_identity import slot_value_observable
 from ..keymaster_lifecycle import get_keymaster_lifecycle
 from ..keymaster_operations import protected_registry_active
 from ..keymaster_runtime import coordinator_keymaster_runtime_enabled
@@ -63,7 +64,7 @@ class CoordinatorStoreMixin:
             resolution = lifecycle.current.get(f"text.code_slots:{slot_number}.pin")
             if (
                 resolution is None
-                or not resolution.ready
+                or not slot_value_observable(resolution)
                 or resolution.identity is None
                 or resolution.identity.slot != slot_number
                 or resolution.identity.keymaster_entry_id
@@ -78,7 +79,10 @@ class CoordinatorStoreMixin:
                 f"text.code_slots:{slot_number}.pin",
                 generation=lifecycle.generation,
             )
-            if not fresh.ready or fresh.entity_id != resolution.entity_id:
+            if (
+                not slot_value_observable(fresh)
+                or fresh.entity_id != resolution.entity_id
+            ):
                 return None
             state = self.hass.states.get(resolution.entity_id)
             return state.state if state is not None else None

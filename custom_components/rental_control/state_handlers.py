@@ -16,6 +16,7 @@ from homeassistant.util import dt
 
 from .const import COORDINATOR
 from .const import DOMAIN
+from .keymaster_identity import slot_value_observable
 from .keymaster_lifecycle import get_keymaster_lifecycle
 from .keymaster_operations import protected_registry_active
 from .keymaster_runtime import coordinator_keymaster_runtime_enabled
@@ -128,7 +129,11 @@ def _resolve_context(
             ),
             None,
         )
-        if matched is None or not matched.ready or matched.identity is None:
+        if (
+            matched is None
+            or not slot_value_observable(matched)
+            or matched.identity is None
+        ):
             return None
         property_key = matched.identity.property_key
         capability_identity = matched.identity
@@ -143,7 +148,7 @@ def _resolve_context(
             for key, resolution in current.items()
             if resolution.identity is not None
             and resolution.identity.slot == slot_num
-            and resolution.ready
+            and slot_value_observable(resolution)
             and resolution.entity_id is not None
         }
     else:
@@ -203,7 +208,7 @@ def _context_is_current(context: StateChangeContext) -> bool:
     current = lifecycle.current.get(context.property_key or "")
     return (
         current is not None
-        and current.ready
+        and slot_value_observable(current)
         and current.entity_id == context.entity_id
         and current.identity == context.capability_identity
     )
