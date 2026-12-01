@@ -23,6 +23,7 @@ from . import reissue
 from . import release_guard
 from . import services
 from .association_references import ledger_allocation_references
+from .barrier_repairs import sync_barrier_repairs
 from .models import AllocationOwner
 from .models import AllocationRecord
 from .models import CycleObservation
@@ -161,13 +162,26 @@ class AllocatorLifecycleMixin(ABC):
     async def async_mark_entry_removed(
         self: AllocatorLifecycleMixin, entry_id: str
     ) -> ReleaseReport:
-        """Release lockless removed owners and retain unverifiable lock owners."""
+        """Release lockless removed owners and retain unverifiable lock owners.
+
+        The removed entry stops gating issuance even when its owners cannot be
+        released, since nothing will ever adopt its lock again.
+        """
         if not await protection_gate.async_operation_ready(self):
+            if self._protection_required:
+                # Serialize with staged commits that publish their gates.
+                async with self._mutation_lock:
+                    async with self._lock:
+                        self._forget_removed_entry_gate(entry_id)
+            else:
+                async with self._lock:
+                    self._forget_removed_entry_gate(entry_id)
             return await protection_gate.async_retention_report(self, entry_id)
         if self._protection_required:
             async with self._mutation_lock:
                 async with self._lock:
                     if not protection_gate.snapshot_ready(self):
+                        self._forget_removed_entry_gate(entry_id)
                         return protection_gate.retention_report(self, entry_id)
                     baseline = copy.deepcopy(self._registry)
                     staged = clone_allocator(self)
@@ -179,18 +193,32 @@ class AllocatorLifecycleMixin(ABC):
                     authorize_owner_transition=owner_transition_authorizer(self, []),
                     operation_lock_held=True,
                 )
-                return (
-                    report
-                    if committed.state is ProtectionLoadState.VALID_V2
-                    else protection_gate.retention_report(self, entry_id)
-                )
+                if committed.state is ProtectionLoadState.VALID_V2:
+                    return report
+                async with self._lock:
+                    self._forget_removed_entry_gate(entry_id)
+                return protection_gate.retention_report(self, entry_id)
         async with self._lock:
             if not protection_gate.snapshot_ready(self):
+                self._forget_removed_entry_gate(entry_id)
                 return protection_gate.retention_report(self, entry_id)
             report = self._mark_entry_removed_unlocked(entry_id)
             if report.released or report.retained:
                 self._store.async_save(self._registry)
             return report
+
+    def _forget_removed_entry_gate(
+        self: AllocatorLifecycleMixin, entry_id: str
+    ) -> None:
+        """Drop a removed entry's adoption gate and barrier from memory."""
+        if self._readoption_barriers.pop(entry_id, None) is not None:
+            sync_barrier_repairs(self)
+        self._pending_adoption.discard(entry_id)
+        self._pending_adoption_slots.pop(entry_id, None)
+        self._adopted_locks.pop(entry_id, None)
+        if not self._pending_adoption:
+            self._gate_deadline = 0.0
+            self._gate_warning_sent = False
 
     def _mark_entry_removed_unlocked(
         self: AllocatorLifecycleMixin, entry_id: str
