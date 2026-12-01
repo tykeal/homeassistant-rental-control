@@ -11,6 +11,8 @@ from typing import Any
 from homeassistant.helpers.json import prepare_save_json
 
 from ..const import STORE_CODE_REGISTRY_KEY
+from .adoption_barriers import ADOPTION_BARRIERS
+from .adoption_barriers import valid_adoption_barrier_section
 from .association_transactions import valid_association_sections
 from .models import PreparedJsonBytes
 from .models import ProtectionLoadResult
@@ -108,7 +110,12 @@ def _valid_v2_data_header(data: dict[str, Any]) -> bool:
         if schema_version == 2
         else set()
     )
-    if not required or set(data) != required:
+    if not required or set(data) - {ADOPTION_BARRIERS} != required:
+        return False
+    if ADOPTION_BARRIERS in data and (
+        schema_version != 2
+        or not valid_adoption_barrier_section(data[ADOPTION_BARRIERS])
+    ):
         return False
     generation = data["generation"]
     if (

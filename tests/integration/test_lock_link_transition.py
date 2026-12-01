@@ -9,9 +9,11 @@ import copy
 from pathlib import Path
 from typing import Any
 
+from homeassistant.config_entries import ConfigEntryDisabler
 import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
+from custom_components.rental_control.allocator import activation
 from custom_components.rental_control.allocator.allocator import DoorCodeAllocator
 from custom_components.rental_control.allocator.association_commit import (
     add_association_transaction_to_envelope,
@@ -25,9 +27,6 @@ from custom_components.rental_control.allocator.association_transactions import 
 from custom_components.rental_control.allocator.associations import AssociationChange
 from custom_components.rental_control.allocator.associations import AssociationMode
 from custom_components.rental_control.allocator.associations import AssociationTuple
-from custom_components.rental_control.allocator.issuance_observation import (
-    record_adoption,
-)
 from custom_components.rental_control.allocator.lock_link_transition import LockLinkKind
 from custom_components.rental_control.allocator.lock_link_transition import (
     LockLinkTarget,
@@ -41,6 +40,7 @@ from custom_components.rental_control.allocator.lock_link_transition import (
 from custom_components.rental_control.allocator.lock_link_transition import (
     lock_link_kind,
 )
+from custom_components.rental_control.allocator.models import AdoptionRequest
 from custom_components.rental_control.allocator.models import AllocationOrigin
 from custom_components.rental_control.allocator.models import AllocationOwner
 from custom_components.rental_control.allocator.models import AllocationRecord
@@ -391,11 +391,75 @@ async def test_heal_and_add_lock_release_lock_bound_records(
     assert _identities(allocator) == {"kept": None}
 
 
-async def test_heal_keeps_the_current_lock_gated_until_it_is_read(
-    hass, tmp_path: Path
+def _other_wants(code: str, identity: str) -> AllocationRequest:
+    """Ask for a code on behalf of the lockless entry."""
+    return AllocationRequest(
+        entry_id=OTHER, identity_key=identity, preferred_code=code, code_length=4
+    )
+
+
+async def _restart(
+    hass: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> DoorCodeAllocator:
+    """Start a fresh protected allocator from the acknowledged snapshot."""
+
+    def store_factory(hass_: Any, lock: asyncio.Lock) -> ProtectedRegistryStore:
+        """Bind the restarted store to the seeded storage directory."""
+        return ProtectedRegistryStore(hass_, lock, storage_dir=tmp_path / ".storage")
+
+    monkeypatch.setattr(activation, "ProtectedRegistryStore", store_factory)
+    restarted = DoorCodeAllocator(hass)
+    restarted._protection_required = True
+    await restarted.async_load()
+    loaded = hass.data[DOMAIN][PROTECTED_REGISTRY_STORE].loaded_result
+    assert loaded is not None and loaded.state is ProtectionLoadState.VALID_V2
+    return restarted
+
+
+async def _read_lock(
+    allocator: DoorCodeAllocator,
+    monkeypatch: pytest.MonkeyPatch,
+    lockname: str,
+    observed: dict[str, int],
+) -> None:
+    """Run one complete protected cycle that reads and adopts ``observed``."""
+    monkeypatch.setattr(
+        "custom_components.rental_control.allocator.issuance.observation_preflight",
+        lambda *_args: None,
+    )
+    adoptions = [
+        AdoptionRequest(
+            entry_id=E,
+            identity_key=f"guest-{code}",
+            code=code,
+            code_length=4,
+            lockname=lockname,
+            slot=slot,
+        )
+        for code, slot in observed.items()
+    ]
+    await allocator.async_resolve_cycle(
+        CycleRequest(
+            observation=CycleObservation(
+                entry_id=E,
+                lockname=lockname,
+                managed_slots=frozenset({3, 4}),
+                observed_codes=observed,
+                unreadable_slots=frozenset(),
+            ),
+            adoptions=adoptions,
+            rekeys=[],
+            allocations=[],
+            active_keys={item.identity_key for item in adoptions},
+        )
+    )
+
+
+async def test_heal_barrier_survives_unload_restart_and_disable(
+    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A healed lock's released codes cannot be issued before it is re-read."""
-    allocator, _store = await _seed(
+    allocator, store = await _seed(
         hass,
         tmp_path,
         {E: _verified("km-k"), OTHER: _lockless()},
@@ -407,38 +471,39 @@ async def test_heal_keeps_the_current_lock_gated_until_it_is_read(
     )
     assert healed.committed
     assert "1234" not in allocator._registry.records
-
-    def request(identity: str) -> AllocationRequest:
-        """Ask for the still-programmed code on behalf of another entry."""
-        return AllocationRequest(
-            entry_id=OTHER, identity_key=identity, preferred_code="1234", code_length=4
-        )
-
-    withheld = await allocator.async_allocate(request("during-heal"))
+    assert _durable(store)["adoption_barriers"] == [
+        {"rc_entry_id": E, "lock_key": "km-k"}
+    ]
+    withheld = await allocator.async_allocate(_other_wants("1234", "during-heal"))
     assert withheld.code is None and withheld.reason == "adoption_pending"
 
-    # The heal schedules a reload: the unload must not lift the gate.
+    # Disabling unloads the entry, and a restart skips disabled entries.
     await allocator.async_unregister_entry(E)
-    withheld = await allocator.async_allocate(request("during-reload"))
+    entry = hass.config_entries.async_get_entry(E)
+    object.__setattr__(entry, "disabled_by", ConfigEntryDisabler.USER)
+    restarted = await _restart(hass, tmp_path, monkeypatch)
+    assert restarted._readoption_barriers == {E: "km-k"}
+    withheld = await restarted.async_allocate(_other_wants("1234", "after-restart"))
     assert withheld.code is None and withheld.reason == "adoption_pending"
-    await allocator.async_register_entry(E)
 
-    read = CycleRequest(
-        observation=CycleObservation(
-            entry_id=E,
-            lockname="km-k",
-            managed_slots=frozenset({3}),
-            observed_codes={"1234": 3},
-            unreadable_slots=frozenset(),
-        ),
-        adoptions=[],
-        rekeys=[],
-        allocations=[],
-        active_keys=set(),
+    # Enabling reloads the entry; a read of another lock lifts nothing.
+    object.__setattr__(entry, "disabled_by", None)
+    restarted = await _restart(hass, tmp_path, monkeypatch)
+    await restarted.async_register_entry(E)
+    await _read_lock(restarted, monkeypatch, "km-other", {})
+    assert restarted._readoption_barriers == {E: "km-k"}
+
+    await _read_lock(restarted, monkeypatch, "km-k", {"1234": 3})
+    assert E not in restarted._pending_adoption
+    assert restarted._readoption_barriers == {}
+    issued = await restarted.async_allocate(_other_wants("1234", "after-read"))
+    assert issued.code is not None and issued.code != "1234"
+
+    restarted = await _restart(hass, tmp_path, monkeypatch)
+    assert restarted._readoption_barriers == {}
+    assert (
+        _durable(hass.data[DOMAIN][PROTECTED_REGISTRY_STORE])["adoption_barriers"] == []
     )
-    record_adoption(allocator, read, unaccounted=frozenset())
-    assert E not in allocator._pending_adoption
-    assert E not in allocator._readoption_barriers
 
 
 async def test_unavailable_store_or_fenced_confirm_changes_nothing(

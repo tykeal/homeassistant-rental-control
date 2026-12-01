@@ -121,11 +121,20 @@ snapshot whose differences from the prior snapshot are limited to:
 | `exclusions` of E | switch: removed (filtered provider; `CONF_EXCLUDED_SLOTS` dropped in the same projection); heal: kept | kept | kept | kept |
 | `pending_config` / `associations` | append one transaction; update E's tuple | same, plus an automatic attestation over E's references in the target snapshot | same as switch | same as switch |
 | `attestations`, rebind `holds` | unchanged (append-only) | one attestation appended | unchanged | unchanged |
+| `adoption_barriers` of E | switch: removed; heal: set to K | kept | removed | removed |
 
 A heal is VERIFIED(K) to VERIFIED(K) and runs only when E has a lock-bound
 owner not keyed by K, which only development-build data has. Like a switch
 it releases all of E's lock-bound tracking, but it shows no notice and keeps
 exclusions (FR-015a).
+
+The codes a heal releases are still programmed on K, so the heal also
+records an adoption barrier (`adoption_barriers`, an optional v2 section of
+`{rc_entry_id, lock_key}` items sorted by entry). Startup restores it into
+the adoption gate even when E is disabled, so neither an unload nor a
+restart lets another entry be issued one of those codes. Only a complete
+cycle that reads K, E's removal, or a later lock-link change of E clears
+it, in the same protected commit.
 
 Return value: the commit result plus `had_lock_tracking: bool`, which is
 true when E had any lock-bound owner or fence before the commit. Only a

@@ -21,12 +21,13 @@ from datetime import UTC
 from datetime import datetime
 from enum import StrEnum
 import secrets
-from time import monotonic
 from typing import Any
 
 from ..const import DOMAIN
 from ..const import PROTECTED_REGISTRY_STORE
 from ..helpers import configured_lock_slug
+from .adoption_barriers import hold_for_adoption
+from .adoption_barriers import set_entry_barrier
 from .association_commit import add_association_transaction_to_envelope
 from .association_evidence import AssociationAttestation
 from .association_references import association_references_for_snapshot
@@ -38,7 +39,6 @@ from .models import AllocationOwner
 from .models import ProtectionAuthorizationState
 from .models import ProtectionLoadResult
 from .models import ProtectionLoadState
-from .recovery import ADOPTION_GATE_WARNING_SECONDS
 from .registry import AllocationRegistry
 from .registry_lock_link_rules import ASSOCIATION_RELEASED
 from .registry_lock_link_rules import rekeyed_identity
@@ -306,6 +306,8 @@ class _Transition:
             raise ValueError("association_unavailable")
         for section in ("associations", "attestations", "holds", "pending_config"):
             data[section] = target["data"][section]
+        if self.kind is not LockLinkKind.CONFIRM:
+            set_entry_barrier(data, self.rc_entry_id, self.barrier)
         self.transaction = transaction
 
     def authorize(self, before: AllocationRegistry, after: AllocationRegistry) -> bool:
@@ -314,39 +316,41 @@ class _Transition:
             after, self.rc_entry_id
         )
 
+    @property
+    def barrier(self) -> str | None:
+        """Return the lock whose codes the registry stops recording, if any.
+
+        A heal releases the records of the lock the entry stays on.
+        """
+        if self.kind is LockLinkKind.HEAL:
+            return self.target.keymaster_entry_id
+        return None
+
     def publish_state(self) -> None:
-        """Clear this entry's adoption state once the commit is acknowledged.
+        """Reset this entry's adoption state once the commit is acknowledged.
 
         The entry reloads after the change and registers again, so it adopts
-        the new lock from scratch instead of trusting the old lock's progress.
-        A heal releases records of the lock the entry stays on, whose codes
-        are still programmed, so the entry instead stays pending adoption,
-        through its reload, until a cycle reads that lock again.
+        the lock from scratch instead of trusting earlier progress. Under a
+        barrier it stays pending, through its reload, until a cycle reads
+        the barrier's lock; a confirm keeps any barrier it already had.
         """
         allocator = self.allocator
-        pending = getattr(allocator, "_pending_adoption", None)
-        barriers = getattr(allocator, "_readoption_barriers", None)
-        if isinstance(pending, set):
-            if self.kind is LockLinkKind.HEAL:
-                pending.add(self.rc_entry_id)
-                if isinstance(barriers, set):
-                    barriers.add(self.rc_entry_id)
-                if allocator._gate_deadline == 0.0:
-                    allocator._gate_deadline = (
-                        monotonic() + ADOPTION_GATE_WARNING_SECONDS
-                    )
-                    allocator._gate_warning_sent = False
-            else:
-                pending.discard(self.rc_entry_id)
         for name in (
             "_pending_adoption_slots",
             "_adopted_locks",
             "_read_pending_locks",
         ):
-            state = getattr(allocator, name, None)
-            if isinstance(state, dict):
-                state.pop(self.rc_entry_id, None)
-        if isinstance(pending, set) and not pending:
+            getattr(allocator, name).pop(self.rc_entry_id, None)
+        barriers = allocator._readoption_barriers
+        pending = allocator._pending_adoption
+        if self.barrier is not None:
+            hold_for_adoption(allocator, self.rc_entry_id, self.barrier)
+        elif self.kind is not LockLinkKind.CONFIRM:
+            barriers.pop(self.rc_entry_id, None)
+            pending.discard(self.rc_entry_id)
+        elif self.rc_entry_id not in barriers:
+            pending.discard(self.rc_entry_id)
+        if not pending:
             allocator._gate_deadline = 0.0
             allocator._gate_warning_sent = False
 

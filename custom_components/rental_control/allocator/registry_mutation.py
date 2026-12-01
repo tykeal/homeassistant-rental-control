@@ -17,6 +17,8 @@ from ..const import DOMAIN
 from ..const import PROTECTED_REGISTRY_STORE
 from ..keymaster_lifecycle_registry import get_keymaster_lifecycle
 from . import reissue
+from .adoption_barriers import ADOPTION_BARRIERS
+from .adoption_barriers import serialize_adoption_barriers
 from .allocator_protocol import AllocatorState
 from .models import AllocationOwner
 from .models import CycleObservation
@@ -290,7 +292,11 @@ async def async_commit_staged_registry(
             failure_code="protected_store_missing",
         )
 
-    if not registry_changed(baseline, staged._registry):
+    barriers = dict(staged._readoption_barriers)
+    if (
+        not registry_changed(baseline, staged._registry)
+        and barriers == allocator._readoption_barriers
+    ):
         return await _commit_unchanged_registry(
             allocator, baseline, staged, store, event_loop_preflight
         )
@@ -311,6 +317,15 @@ async def async_commit_staged_registry(
         candidate.by_identity = copy.deepcopy(staged._registry.by_identity)
         committed_registry = candidate
 
+    def persist_barriers(
+        _candidate: AllocationRegistry,
+        data: dict[str, Any],
+        _transaction_id: str,
+        _generation: int,
+    ) -> None:
+        """Persist the staged adoption barriers with the staged ledger."""
+        data[ADOPTION_BARRIERS] = serialize_adoption_barriers(barriers)
+
     def publish_state() -> None:
         """Project non-ledger state under the protected commit locks."""
         if committed_registry is None:
@@ -326,6 +341,7 @@ async def async_commit_staged_registry(
         lambda: _current_exclusion_snapshot(allocator.hass),
         hooks=SnapshotCommitHooks(
             authorize_owner_transition=authorize_owner_transition,
+            safety_transition=persist_barriers,
             event_loop_preflight=event_loop_preflight,
             publish_state=publish_state,
         ),

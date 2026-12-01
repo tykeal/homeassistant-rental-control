@@ -12,6 +12,7 @@ from typing import Any
 from ..const import DOMAIN
 from ..const import PROTECTED_REGISTRY_STORE
 from ..const import STORE_CODE_REGISTRY_KEY
+from .adoption_barriers import restore_adoption_barriers
 from .models import ProtectionLoadResult
 from .models import ProtectionLoadState
 from .protected_store import ProtectedRegistryStore
@@ -75,6 +76,8 @@ def _activate_valid_v2(
         _fail_activation(allocator, store, "legacy_writer_mismatch")
         return
     _publish_loaded_registry(allocator, registry)
+    assert data is not None
+    restore_adoption_barriers(allocator, data)
 
 
 async def _activate_legacy_v1(
@@ -288,6 +291,7 @@ def _new_v2_envelope(hass: Any, registry: AllocationRegistry) -> dict[str, Any] 
             "tombstones": [],
             "pending_config": [],
             "exclusions": exclusions,
+            "adoption_barriers": [],
         }
         envelope = {
             "version": 2,

@@ -301,6 +301,51 @@ def test_v2_envelope_requires_every_typed_protection_section() -> None:
 
 
 @pytest.mark.parametrize(
+    ("barriers", "valid"),
+    [
+        ([], True),
+        (
+            [
+                {"rc_entry_id": "a", "lock_key": "km"},
+                {"rc_entry_id": "b", "lock_key": "km"},
+            ],
+            True,
+        ),
+        (
+            [
+                {"rc_entry_id": "b", "lock_key": "km"},
+                {"rc_entry_id": "a", "lock_key": "km"},
+            ],
+            False,
+        ),
+        (
+            [
+                {"rc_entry_id": "a", "lock_key": "km"},
+                {"rc_entry_id": "a", "lock_key": "x"},
+            ],
+            False,
+        ),
+        ([{"rc_entry_id": "a", "lock_key": ""}], False),
+        ([{"rc_entry_id": "a", "lock_key": "km", "slot": 1}], False),
+        ({}, False),
+    ],
+)
+def test_v2_envelope_validates_optional_adoption_barriers(
+    barriers: object, valid: bool
+) -> None:
+    """Accept snapshots without barriers and only well-formed barrier lists."""
+    envelope = _v2_envelope()
+    envelope["data"].update(schema_version=2, exclusions=[])
+    assert store_module.validate_v2_envelope_shape(envelope)
+    envelope["data"]["adoption_barriers"] = barriers
+    assert store_module.validate_v2_envelope_shape(envelope) is valid
+
+    legacy = _v2_envelope()
+    legacy["data"]["adoption_barriers"] = []
+    assert not store_module.validate_v2_envelope_shape(legacy)
+
+
+@pytest.mark.parametrize(
     ("section", "value"),
     [
         ("schema_version", True),

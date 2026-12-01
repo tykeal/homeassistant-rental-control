@@ -77,9 +77,10 @@ class DoorCodeAllocator(AllocatorLifecycleMixin):
             str, tuple[ObservedLock, frozenset[str], frozenset[int]]
         ] = {}
         self._pending_adoption_slots: dict[str, frozenset[int]] = {}
-        # Entries whose lock records a heal released: their unload keeps them
-        # pending, as the lock's codes are recorded nowhere until it is read.
-        self._readoption_barriers: set[str] = set()
+        # Entries whose target lock's codes the registry does not record,
+        # mapped to that lock: they stay pending, through unload, until a
+        # sound cycle reads it (see adoption_barriers).
+        self._readoption_barriers: dict[str, str] = {}
         self._gate_deadline = (
             monotonic() + _ADOPTION_GATE_WARNING_SECONDS
             if self._pending_adoption
