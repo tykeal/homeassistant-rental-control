@@ -29,6 +29,7 @@ from ..reconciliation import Reservation as _Reservation
 from ..reconciliation import SlotStatus as _SlotStatus
 from ..util import OperationResult
 from . import store_sync
+from .lock_link import slot_cache_confirmed
 from .models import _adopted_slot_placeholder
 from .models import _format_display_slot_name
 
@@ -111,7 +112,11 @@ class CoordinatorStoreMixin:
         if normalized is None:
             self._slot_mappings = self._empty_slot_cache("cache_corrupt")
         elif self._slot_cache_for_other_lock(normalized):
-            self._slot_mappings = self._empty_slot_cache("cache_lock_changed")
+            if not self._slot_cache_confirmed(normalized):
+                self._slot_mappings = self._empty_slot_cache("cache_lock_changed")
+                return
+            normalized["lock_key"] = coordinator_lock_key(self)
+            self._slot_mappings = normalized
         else:
             self._slot_mappings = normalized
 
@@ -127,6 +132,23 @@ class CoordinatorStoreMixin:
             return bool(cache["lock_key"] != coordinator_lock_key(self))
         saved = configured_lock_slug(cache.get("lockname"))
         return saved is not None and saved != configured_lock_slug(self.lockname)
+
+    def _slot_cache_confirmed(self, cache: dict[str, Any]) -> bool:
+        """Return whether a same-lock confirm explains a cache's old key."""
+        lock_key = coordinator_lock_key(self)
+        if lock_key is None:
+            return False
+        cache_key = (
+            cache["lock_key"]
+            if "lock_key" in cache
+            else configured_lock_slug(cache.get("lockname"))
+        )
+        return slot_cache_confirmed(
+            self.hass,
+            self._entry_id,
+            cache_key if isinstance(cache_key, str) else None,
+            lock_key,
+        )
 
     def _store_meta(self) -> tuple[str, str | None, int, int, str]:
         """Return the Store metadata tuple for payload construction."""

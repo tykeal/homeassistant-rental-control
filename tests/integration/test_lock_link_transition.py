@@ -67,9 +67,11 @@ from custom_components.rental_control.allocator.registry_snapshot import (
 from custom_components.rental_control.allocator.registry_snapshot import (
     async_commit_registry_snapshot,
 )
+from custom_components.rental_control.const import CONF_CREATION_DATETIME
 from custom_components.rental_control.const import CONF_EXCLUDED_SLOTS
 from custom_components.rental_control.const import DOMAIN
 from custom_components.rental_control.const import PROTECTED_REGISTRY_STORE
+from custom_components.rental_control.coordinator import RentalControlCoordinator
 from custom_components.rental_control.coordinator_helpers.config_update import (
     AssociationApplyState,
 )
@@ -579,6 +581,72 @@ async def test_switch_to_lockless_drops_the_barrier(hass, tmp_path: Path) -> Non
     assert allocator._readoption_barriers == {}
     assert E not in allocator._pending_adoption
     assert _durable(store)["adoption_barriers"] == []
+
+
+@pytest.mark.parametrize(
+    ("target", "cache_lock", "kept"),
+    [
+        (LockLinkTarget(VERIFIED, "km-k", "Front Door"), "Front Door", True),
+        (LockLinkTarget(VERIFIED, "km-k", "Front Door"), "Back Door", False),
+        (LockLinkTarget(VERIFIED, "km-b", "Back Door"), "Front Door", False),
+    ],
+)
+async def test_unloaded_confirm_keeps_the_pending_clear(
+    hass,
+    tmp_path: Path,
+    target: LockLinkTarget,
+    cache_lock: str,
+    kept: bool,
+) -> None:
+    """A confirm made while the entry is unloaded keeps its slot cache."""
+    allocator, _store = await _seed(hass, tmp_path, {E: _LEGACY_FRONT}, [])
+    entry = hass.config_entries.async_get_entry(E)
+    base = {
+        "name": "Rental",
+        "url": "https://example.com/calendar.ics",
+        "timezone": "UTC",
+        "checkin": "16:00",
+        "checkout": "11:00",
+        "start_slot": 10,
+        "max_events": 2,
+        "days": 90,
+        "verify_ssl": True,
+        CONF_CREATION_DATETIME: "2026-01-01T00:00:00+00:00",
+    }
+    cached = AssociationTuple(True, cache_lock, None, 0, None, LEGACY)
+    hass.config_entries.async_update_entry(entry, data=cached.merge_into_config(base))
+    coordinator = RentalControlCoordinator(hass, entry)
+    await coordinator.async_load_slot_store()
+    coordinator._slot_mappings["mappings"]["cancelled"] = {
+        "slot": 10,
+        "status": "occupied",
+        "missing_count": 3,
+        "missing_stay_pending_clear": True,
+    }
+    await coordinator._async_save_slot_store_impl()
+
+    kind = lock_link_kind(_LEGACY_FRONT, target)
+    outcome = await async_commit_lock_link_transition(
+        allocator, E, _LEGACY_FRONT, target, kind
+    )
+    assert outcome.committed and outcome.transaction is not None
+    new = outcome.transaction.changes[0].new
+    hass.config_entries.async_update_entry(entry, data=new.merge_into_config(base))
+
+    reloaded = RentalControlCoordinator(hass, entry)
+    assert reloaded.lock_key == target.keymaster_entry_id
+    await reloaded.async_load_slot_store()
+    mapping = reloaded._slot_mappings["mappings"].get("cancelled")
+    if not kept:
+        assert mapping is None
+        return
+    assert mapping is not None
+    assert mapping["missing_count"] == 3
+    assert mapping["missing_stay_pending_clear"] is True
+    await reloaded._async_save_slot_store_impl()
+    assert reloaded._store is not None
+    raw = await reloaded._store.async_load()
+    assert raw is not None and raw["lock_key"] == "km-k"
 
 
 async def test_unavailable_store_or_fenced_confirm_changes_nothing(

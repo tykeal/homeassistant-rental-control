@@ -55,6 +55,9 @@ from custom_components.rental_control.coordinator_helpers.lock_link import (
 from custom_components.rental_control.coordinator_helpers.lock_link import (
     pending_transactions,
 )
+from custom_components.rental_control.coordinator_helpers.lock_link import (
+    slot_cache_confirmed,
+)
 from custom_components.rental_control.keymaster_runtime import (
     coordinator_code_publication_allowed,
 )
@@ -518,6 +521,27 @@ async def test_lock_link_rebind_keeps_the_slot_cache_only_for_the_same_lock(
         assert mapping["missing_stay_pending_clear"] is True
     else:
         assert mapping is None
+
+
+def test_slot_cache_confirm_evidence_fails_closed(hass: HomeAssistant) -> None:
+    """Only a committed same-lock confirm explains a legacy-keyed cache."""
+    legacy = AssociationTuple(
+        True, "Front Door", None, 0, None, AssociationMode.LEGACY_UNRESOLVED
+    )
+    current = _verified("km-a", transaction_id=_TX_NEW)
+    confirm = _transaction(AssociationChange("rc-1", legacy, current))
+    other = _transaction(AssociationChange("rc-2", legacy, current))
+
+    def confirmed(store: Any, cache_key: str | None = "front_door") -> bool:
+        """Ask whether the store proves the cache is for the confirmed lock."""
+        hass.data[DOMAIN] = {PROTECTED_REGISTRY_STORE: store}
+        return slot_cache_confirmed(hass, "rc-1", cache_key, "km-a")
+
+    assert confirmed(_store({"rc-1": current}, confirm))
+    assert not confirmed(_store({"rc-1": current}, confirm), None)
+    assert not confirmed(None)
+    assert not confirmed(_store({}, confirm))
+    assert not confirmed(_store({"rc-1": current}, other))
 
 
 def test_damaged_pending_chain_is_not_replayed() -> None:

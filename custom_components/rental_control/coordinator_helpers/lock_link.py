@@ -37,6 +37,7 @@ from ..const import ALLOCATOR
 from ..const import CONF_PENDING_KEYMASTER_ENTRY_ID
 from ..const import DOMAIN
 from ..const import PROTECTED_REGISTRY_STORE
+from ..helpers import configured_lock_slug
 from .config_update import AssociationApplyState
 from .config_update import project_lock_link
 from .config_update import replay_pending_association_transactions
@@ -341,6 +342,41 @@ def _confirmed_lock_key(coordinator: Any, config: Mapping[str, Any]) -> str | No
     return association.verified_keymaster_entry_id
 
 
+def slot_cache_confirmed(
+    hass: HomeAssistant, rc_entry_id: str, cache_key: str | None, lock_key: str
+) -> bool:
+    """Return whether committed evidence proves a cache is for the same lock.
+
+    A same-lock confirm committed while the entry was unloaded never ran
+    the loaded rebind, so its cache still carries the legacy lock slug.
+    The cache is kept only when the entry's latest committed change is
+    that confirm: from the legacy lock named by the cache to the verified
+    lock it now runs on, without a switch.
+    """
+    ready = ready_protected_store(hass)
+    chain = pending_transactions(ready[1]) if ready is not None else None
+    if ready is None or chain is None or cache_key is None:
+        return False
+    current = ready[0].association_for_entry(rc_entry_id)
+    if (
+        current is None
+        or current.mode is not AssociationMode.VERIFIED
+        or current.verified_keymaster_entry_id != lock_key
+    ):
+        return False
+    for transaction in reversed(chain):
+        for change in transaction.changes:
+            if change.rc_entry_id == rc_entry_id:
+                return (
+                    change.new == current
+                    and change.old.mode is AssociationMode.LEGACY_UNRESOLVED
+                    and not is_lock_switch(change.old, change.new)
+                    and configured_lock_slug(change.old.legacy_lock_selection_raw)
+                    == cache_key
+                )
+    return False
+
+
 __all__ = [
     "LockLinkReconcileResult",
     "async_rebind_slot_cache",
@@ -348,4 +384,5 @@ __all__ = [
     "lock_link_reconcile_needed",
     "pending_transactions",
     "ready_protected_store",
+    "slot_cache_confirmed",
 ]
