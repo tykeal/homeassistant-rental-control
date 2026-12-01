@@ -511,9 +511,12 @@ a switch shows the previous-lock notice.
   `async_step_user` store `CONF_PENDING_KEYMASTER_ENTRY_ID` and the copy for
   a lock choice and nothing for calendar-only (research R7), route the
   Options lock field through `apply_lock_choice`, and save unrelated fields
-  when the lock is unchanged or `decide_later`; update the
-  `custom_components/rental_control/repairs.py` call site to
-  `apply_lock_choice` without the attest field (full rework in Phase 5).
+  when the lock is unchanged or `decide_later`. In
+  `custom_components/rental_control/repairs.py` remove every use of
+  `CONF_ASSOCIATION_ATTEST_SAME_LOCK` (the import, `_FORM_FIELDS`, the
+  submitted payload and the `_association_schema` field) and call
+  `apply_lock_choice`, so the module still imports after T047 (full rework
+  in Phase 5).
 - [ ] T054 In
   `custom_components/rental_control/coordinator_helpers/config_update.py`
   make `preserve_committed_association_tuple` take `CONF_LOCK_ENTRY` and the
