@@ -169,11 +169,13 @@ def _sync(hass: HomeAssistant, barriers: dict[str, str]) -> None:
     for issue_id, (rc_entry_id, lock_key, entry) in current.items():
         # A Repair restored after a restart is inactive and waits out grace.
         shown = issue_id in issues and issues[issue_id].active
+        if timers.stopping:
+            continue
         if shown or entry.disabled_by is not None:
             if (cancel := timers.pending.pop(issue_id, None)) is not None:
                 cancel()
             _create(hass, issue_id, rc_entry_id, lock_key)
-        elif issue_id not in timers.pending and not timers.stopping:
+        elif issue_id not in timers.pending:
             timers.pending[issue_id] = async_call_later(
                 hass,
                 BARRIER_REPAIR_GRACE_SECONDS,
