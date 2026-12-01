@@ -20,6 +20,7 @@ from ..allocator.entry_info import entry_name
 from ..const import COORDINATOR
 from ..const import DOMAIN
 from ..const import LOCK_MANAGER
+from ..keymaster_runtime import lock_link_changed
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -33,7 +34,8 @@ def recheck_loaded_lock_name(
     """Recheck a consumer's lock name once it finishes loading.
 
     A Keymaster rename while this entry was still setting up skipped
-    it, so the name it loaded with may already be stale.
+    it, so the name it loaded with may already be stale. A link changed
+    since setup is left to the lock-link rebind.
     """
     association = AssociationTuple.from_config(rc_entry.data)
     if (
@@ -41,6 +43,13 @@ def recheck_loaded_lock_name(
         or association.mode is not AssociationMode.VERIFIED
         or association.verified_keymaster_entry_id is None
     ):
+        return
+    domain_data = hass.data.get(DOMAIN)
+    runtime = (
+        domain_data.get(rc_entry.entry_id) if isinstance(domain_data, dict) else None
+    )
+    coordinator = runtime.get(COORDINATOR) if isinstance(runtime, dict) else None
+    if lock_link_changed(getattr(coordinator, "lock_link_at_setup", None), association):
         return
     keymaster_entry = hass.config_entries.async_get_entry(
         association.verified_keymaster_entry_id

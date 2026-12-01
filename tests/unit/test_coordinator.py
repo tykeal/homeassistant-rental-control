@@ -7294,6 +7294,47 @@ class TestCoordinatorRehydration:
         assert coordinator._slot_mappings["mappings"] == {}
         assert coordinator._slot_mappings["migration_notes"] == []
 
+    @pytest.mark.parametrize(
+        ("binding", "kept"),
+        [
+            ({"lock_key": "km-other", "lockname": "test_lock"}, False),
+            ({"lockname": "other_lock"}, False),
+            ({"lock_key": "test_lock", "lockname": "renamed_lock"}, True),
+            ({"lockname": "test_lock"}, True),
+        ],
+    )
+    async def test_cache_saved_for_another_lock_is_dropped(
+        self, hass: "HomeAssistant", binding: dict[str, Any], kept: bool
+    ) -> None:
+        """A cache from before an unloaded lock switch is not reused."""
+        entry = self._make_rehydrate_entry()
+        entry.add_to_hass(hass)
+        coordinator = RentalControlCoordinator(hass, entry)
+        assert coordinator.lock_key == "test_lock"
+        fp = "11223344" + "0" * 56
+        store_payload: dict[str, Any] = {
+            "schema_version": 2,
+            "mappings": {fp: self._make_occupied_mapping(fp, "Eve Guest", 10)},
+            **binding,
+        }
+
+        with patch("custom_components.rental_control.coordinator.Store") as MockStore:
+            mock_store_instance = AsyncMock()
+            mock_store_instance.async_load = AsyncMock(return_value=store_payload)
+            mock_store_instance.async_save = AsyncMock()
+            MockStore.return_value = mock_store_instance
+
+            await coordinator.async_load_slot_store()
+            await coordinator._async_save_slot_store_impl()
+
+        assert (fp in coordinator._slot_mappings["mappings"]) is kept
+        if not kept:
+            assert coordinator._slot_mappings["migration_notes"] == [
+                "cache_lock_changed"
+            ]
+        saved = mock_store_instance.async_save.await_args.args[0]
+        assert saved["lock_key"] == coordinator.lock_key
+
 
 # ---------------------------------------------------------------------------
 # T088: Coordinator updates _slot_mappings across refresh cycles

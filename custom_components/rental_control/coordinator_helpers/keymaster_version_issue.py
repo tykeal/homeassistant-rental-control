@@ -148,6 +148,7 @@ class KeymasterVersionIssueTracker:
         self._rc_entry_ids: set[str] = set()
         self._removed_selection_entry_ids: set[str] = set()
         self._rename_reloads: dict[str, str] = {}
+        self._loaded_rc_entry_ids: set[str] = set()
         self._last_diagnoses: dict[
             str, tuple[KeymasterVersionStatus, str | None, str]
         ] = {}
@@ -184,15 +185,24 @@ class KeymasterVersionIssueTracker:
             reload_renamed_lock_consumers(
                 self._hass, entry, self._rc_entry_ids, self._rename_reloads
             )
-        elif (
-            change is ConfigEntryChange.UPDATED
-            and getattr(entry, "domain", None) == DOMAIN
-            and getattr(entry, "state", None) is ConfigEntryState.LOADED
-        ):
-            recheck_loaded_lock_name(
-                self._hass, entry, self._rc_entry_ids, self._rename_reloads
-            )
+        elif getattr(entry, "domain", None) == DOMAIN:
+            self._recheck_on_load(change, entry)
         self.reconcile()
+
+    def _recheck_on_load(self, change: ConfigEntryChange, entry: ConfigEntry) -> None:
+        """Recheck a consumer's lock name only as it becomes loaded."""
+        if (
+            change is ConfigEntryChange.REMOVED
+            or entry.state is not ConfigEntryState.LOADED
+        ):
+            self._loaded_rc_entry_ids.discard(entry.entry_id)
+            return
+        if entry.entry_id in self._loaded_rc_entry_ids:
+            return
+        self._loaded_rc_entry_ids.add(entry.entry_id)
+        recheck_loaded_lock_name(
+            self._hass, entry, self._rc_entry_ids, self._rename_reloads
+        )
 
     def reconcile(self) -> None:
         """Diagnose only loaded Keymaster entries selected by loaded RC entries."""
