@@ -292,7 +292,9 @@ def _resolve_capability(
         or state.state.casefold() in _MASKED_STATES
     ):
         status = CapabilityStatus.MASKED
-    elif state.state == "unknown":
+    elif state.state == "unknown" and identity.domain != "button":
+        # A button's state is only its last-press time, so a never-pressed
+        # reset button reports ``unknown`` while remaining fully usable.
         status = CapabilityStatus.UNKNOWN_STATE
     else:
         status = CapabilityStatus.READY

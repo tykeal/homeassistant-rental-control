@@ -217,3 +217,54 @@ async def test_verified_set_into_cleared_slot_with_native_empty_dates(
         assert start is not None and start.state != "unknown"
     else:
         assert events == []
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize("release", _RELEASES)
+async def test_verified_clear_presses_never_pressed_reset_button(
+    hass,
+    tmp_path: Path,
+    release: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reset button that was never pressed reports unknown yet still clears."""
+    coordinator, store, entity_ids = await _setup_verified_consumer(
+        hass, tmp_path / ".storage", release, native_empty_text=True
+    )
+    reset_id = entity_ids[f"button.code_slots:{_SLOT}.reset"]
+    for property_key in _DATE_KEYS:
+        hass.states.async_set(entity_ids[property_key], "unknown")
+    hass.states.async_set(reset_id, "unknown")
+    await hass.async_block_till_done()
+    events: list[dict[str, Any]] = []
+    await _register_recording_services(hass, store, entity_ids, events)
+
+    async def press(call) -> None:
+        """Emulate Keymaster clearing the slot to native ``None`` values."""
+        events.append({"domain": "button", "entity_id": call.data["entity_id"]})
+        hass.states.async_set(reset_id, datetime.now(UTC).isoformat())
+        for property_key in (*_TEXT_KEYS, *_DATE_KEYS):
+            hass.states.async_set(entity_ids[property_key], "unknown")
+
+    hass.services.async_register("button", "press", press)
+    original_deps = util._keymaster_deps
+    monkeypatch.setattr(
+        util,
+        "_keymaster_deps",
+        lambda: replace(original_deps(), sleep=_immediate_sleep),
+    )
+    overrides = coordinator.event_overrides
+    set_result = await overrides._apply_set(
+        coordinator, _SLOT, _reservation(), f"reset-set-{release}"
+    )
+    assert set_result.confirmed
+
+    clear_result = await overrides._apply_clear(
+        coordinator, _SLOT, owner_identity_key=_OWNER_IDENTITY
+    )
+
+    assert clear_result.confirmed
+    assert events[-1] == {"domain": "button", "entity_id": reset_id}
+    lifecycle, managed_slot, _observation = await _observe(hass)
+    assert managed_slot.status is SlotStatus.FREE
+    assert lifecycle.current[f"button.code_slots:{_SLOT}.reset"].ready
