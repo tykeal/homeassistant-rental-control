@@ -86,6 +86,8 @@ def _apply_result(
         elif result.origin is AllocationOrigin.COLLISION_RESOLVED:
             reservation.code_source = "collision_resolved"
             reservation.issued_origin = AllocationOrigin.COLLISION_RESOLVED.value
+            if result.code == preference:
+                reservation.code_provenance = "generated"
         elif result.origin is not None:
             reservation.code_source = result.origin.value
         else:

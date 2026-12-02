@@ -44,6 +44,238 @@ from tests.integration.test_verified_consumer_dispatch import KEYMASTER_TEXT_FIX
 from tests.integration.test_verified_consumer_dispatch import _setup_verified_consumer
 
 
+@pytest.mark.parametrize("manual_edit", (False, True), ids=("own-echo", "real-edit"))
+async def test_second_booking_with_packaged_controls_and_feedback(
+    hass, tmp_path: Path, mock_config_entry, monkeypatch, caplog, manual_edit: bool
+) -> None:
+    """A second vacant slot confirms without changing the existing booking."""
+    previous, store, entity_ids = await _setup_verified_consumer(
+        hass,
+        tmp_path / ".storage",
+        "v0.8.0",
+        native_empty_text=True,
+        real_keymaster_runtime=True,
+        empty_registry=True,
+        start_slot=6,
+        slot_count=2,
+        native_controls=True,
+    )
+    entry = previous.config_entry
+    hass.config_entries.async_update_entry(
+        entry,
+        data={
+            **mock_config_entry.data,
+            **entry.data,
+            "start_slot": 6,
+            "max_events": 2,
+            "timezone": "UTC",
+            "honor_event_times": True,
+        },
+    )
+    km_entry = hass.config_entries.async_get_entry(_KM_ENTRY_ID)
+    hass.config_entries.async_update_entry(
+        km_entry, data={**km_entry.data, "lockname": "Consumer Door"}
+    )
+    stop_keymaster_lifecycle(hass, _RC_ENTRY_ID)
+    coordinator = RentalControlCoordinator(hass, entry)
+    hass.data[DOMAIN][_RC_ENTRY_ID]["coordinator"] = coordinator
+    request_refresh = coordinator.async_request_refresh
+    monkeypatch.setattr(coordinator, "async_request_refresh", AsyncMock())
+    start_keymaster_lifecycle(hass, entry, coordinator)
+    runtime = hass.data[KEYMASTER_TEXT_FIXTURE]
+    device: dict[int, str] = {}
+
+    async def write(number, code, **_kwargs) -> bool:
+        """Store real provider writes while native notifications remain active."""
+        device[number] = code
+        await asyncio.sleep(0)
+        return True
+
+    async def clear(number) -> bool:
+        """Clear the physical fake device through the real KM control."""
+        device.pop(number, None)
+        await asyncio.sleep(0)
+        return True
+
+    runtime.lock.provider.async_set_usercode = write
+    runtime.lock.provider.async_clear_usercode = clear
+
+    async def poll() -> None:
+        """Publish verified physical readback through packaged KM synchronization."""
+        await runtime.manager._update_code_slots(
+            kmlock=runtime.lock,
+            usercodes=[
+                runtime.code_slot(
+                    slot_num=number, code=device.get(number), in_use=number in device
+                )
+                for number in (6, 7)
+            ],
+        )
+        runtime.manager.async_schedule_keymaster_notifications([_KM_ENTRY_ID])
+        await hass.async_block_till_done()
+
+    enabled_feedback_done = asyncio.Event()
+    manual_feedback_done = asyncio.Event()
+    manual_code = "9955"
+
+    async def handle(call) -> None:
+        """Dispatch every service to its real packaged HA entity."""
+        nonlocal manual_code
+        target = runtime.entities[call.data["entity_id"]]
+        if call.domain in {"text", "datetime"}:
+            await target.async_set_value(
+                call.data["value"] if call.domain == "text" else call.data["datetime"]
+            )
+        else:
+            await getattr(target, f"async_{call.service}")()
+        if (
+            target.entity_id == entity_ids["switch.code_slots:7.enabled"]
+            and call.service == "turn_on"
+        ):
+            # A service response may arrive after its native state notifications.
+            await asyncio.wait_for(enabled_feedback_done.wait(), timeout=5)
+            if manual_edit:
+                used_codes = {
+                    res.slot_code
+                    for other in lockless
+                    for res in other._latest_res_by_key.values()
+                } | {slot.pin for slot in runtime.lock.code_slots.values()}
+                manual_code = next(
+                    str(code)
+                    for code in range(9000, 10000)
+                    if str(code) not in used_codes
+                )
+                await runtime.text_entities[
+                    entity_ids["text.code_slots:7.pin"]
+                ].async_set_value(manual_code)
+                await asyncio.wait_for(manual_feedback_done.wait(), timeout=5)
+
+    for domain, service in (
+        ("text", "set_value"),
+        ("datetime", "set_value"),
+        ("switch", "turn_on"),
+        ("switch", "turn_off"),
+    ):
+        hass.services.async_register(domain, service, handle)
+
+    async def feedback(event) -> None:
+        """Use the production RC feedback listener for every managed capability."""
+        await util.handle_state_change(hass, entry, event)
+        if (
+            event.data["entity_id"] == entity_ids["switch.code_slots:7.enabled"]
+            and event.data["new_state"].state == "on"
+        ):
+            enabled_feedback_done.set()
+        if (
+            event.data["entity_id"] == entity_ids["text.code_slots:7.pin"]
+            and event.data["new_state"].state == manual_code
+        ):
+            manual_feedback_done.set()
+
+    unsub = async_track_state_change_event(hass, list(entity_ids.values()), feedback)
+    try:
+        await poll()
+        assert [slot.status.value for slot in coordinator._observe_managed_slots()] == [
+            "free",
+            "free",
+        ]
+        now = datetime.now(UTC).replace(microsecond=0)
+        first = CalendarEvent(
+            start=now - timedelta(days=1),
+            end=now + timedelta(days=1),
+            summary="Reserved: First Synthetic Guest",
+            uid="first-synthetic",
+        )
+        second = CalendarEvent(
+            start=now + timedelta(days=2),
+            end=now + timedelta(days=5),
+            summary="Reserved: Second Synthetic Guest",
+            uid="second-synthetic",
+        )
+        await coordinator._run_reconciliation([first])
+        await poll()
+        assert 6 in device
+        first_code = device[6]
+        first_plan = coordinator.latest_plan
+        assert first_plan is not None
+        first_identity = next(iter(first_plan.selected))
+        assert first_plan.selected[first_identity] == 6
+        first_states = {
+            key: hass.states.get(entity_id).state
+            for key, entity_id in entity_ids.items()
+            if "code_slots:6." in key
+        }
+        lockless = []
+        for index in range(5):
+            other_entry = MockConfigEntry(
+                domain=DOMAIN,
+                unique_id=f"parallel-{index}",
+                data=dict(mock_config_entry.data),
+            )
+            other_entry.add_to_hass(hass)
+            other = RentalControlCoordinator(hass, other_entry)
+            hass.data[DOMAIN][other_entry.entry_id] = {"coordinator": other}
+            lockless.append(other)
+        await asyncio.gather(
+            *(other._run_lockless_allocation([second]) for other in lockless)
+        )
+        caplog.clear()
+        enabled_feedback_done.clear()
+        monkeypatch.setattr(coordinator, "async_request_refresh", request_refresh)
+        monkeypatch.setattr(
+            coordinator,
+            "_async_fetch_calendar",
+            AsyncMock(return_value=[first, second]),
+        )
+        await asyncio.gather(
+            coordinator.async_refresh(),
+            *(other._run_lockless_allocation([second]) for other in lockless),
+        )
+        await poll()
+        assert device[6] == first_code
+        assert runtime.lock.code_slots[7].pin
+        plan = coordinator.latest_plan
+        assert plan is not None
+        assert plan.selected[first_identity] == 6
+        assert set(plan.selected.values()) == {6, 7}
+        assert {
+            key: hass.states.get(entity_ids[key]).state for key in first_states
+        } == first_states
+        if manual_edit:
+            assert "Stale set token for slot 7" in caplog.text
+            assert "(reason=slot_code_changed)" in caplog.text
+            assert all(
+                manual_code not in record.getMessage()
+                for record in caplog.records
+                if record.name.startswith("custom_components.rental_control")
+            )
+            assert coordinator.event_overrides.overrides[7]["slot_code"] == manual_code
+        else:
+            assert "Stale set token" not in caplog.text
+            assert "Set confirmed for slot 7" in caplog.text
+        assert store.authorization_state is ProtectionAuthorizationState.READY
+        await coordinator._run_reconciliation([first, second])
+        reservations = list(coordinator._latest_res_by_key.values())
+        assert len(reservations) == 2
+        if manual_edit:
+            second_reservation = next(
+                res for res in reservations if res.identity_key != first_identity
+            )
+            assert second_reservation.slot_code == manual_code
+            assert second_reservation.code_provenance == "manual_observed"
+            assert second_reservation.code_source == "adopted"
+        else:
+            assert {res.code_provenance for res in reservations} == {"generated"}
+            assert {res.code_source for res in reservations} == {
+                "allocated",
+                "collision_resolved",
+            }
+    finally:
+        unsub()
+        await coordinator.async_shutdown()
+        await runtime.manager.async_shutdown()
+
+
 @pytest.mark.parametrize("interleave", (False, True))
 async def test_booking_into_vacant_slot_with_live_keymaster_feedback(
     hass, tmp_path: Path, mock_config_entry, monkeypatch, caplog, interleave: bool
@@ -178,6 +410,8 @@ async def test_booking_into_vacant_slot_with_live_keymaster_feedback(
         assert coordinator.latest_plan is not None
         assert list(coordinator.latest_plan.selected.values()) == [_SLOT]
         assert ("Stale set token" in caplog.text) is interleave
+        if interleave:
+            assert "(reason=assignment_changed)" in caplog.text
         loaded = store.loaded_result
         original_owner = next(
             owner.copy()

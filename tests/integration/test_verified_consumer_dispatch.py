@@ -150,7 +150,12 @@ def _start_consumer_operation(
 )
 @pytest.mark.parametrize("operation", ["set", "update_times", "clear"])
 async def test_verified_consumers_recheck_reservation_before_dispatch(
-    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str, change: str
+    hass,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+    change: str,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A reservation change at the last awaited check must block dispatch."""
     from custom_components.rental_control.keymaster_operation_models import (
@@ -235,6 +240,14 @@ async def test_verified_consumers_recheck_reservation_before_dispatch(
         assert not result.confirmed
     if change == "override_feedback":
         assert overrides.get_slot_name(_SLOT) == "Replacement"
+    if operation == "set":
+        reason = {
+            "override_feedback": "slot_name_changed",
+            "pin_only": "slot_code_changed",
+            "plan_reassign": "assignment_changed",
+            "owner_fence": "owner_fence_changed",
+        }[change]
+        assert f"(reason={reason})" in caplog.text
 
 
 @pytest.mark.parametrize("operation", ["set", "update_times", "clear"])
@@ -789,6 +802,9 @@ async def _setup_verified_consumer(
     second_rc_entry_id: str | None = None,
     real_keymaster_runtime: bool = False,
     empty_registry: bool = False,
+    start_slot: int = _SLOT,
+    slot_count: int = 1,
+    native_controls: bool = False,
 ):
     """Create real protected storage, allocator, lifecycle, and HA entities."""
     association = _association()
@@ -848,7 +864,7 @@ async def _setup_verified_consumer(
         identity_key=_OWNER_IDENTITY,
         origin=AllocationOrigin.ADOPTED,
         lockname=_KM_ENTRY_ID,
-        slot=_SLOT,
+        slot=start_slot,
         lock_observed=True,
         first_seen="2026-11-21T00:00:00+00:00",
         last_seen="2026-11-21T00:00:00+00:00",
@@ -938,8 +954,8 @@ async def _setup_verified_consumer(
     domain_data[PROTECTED_REGISTRY_STORE] = store
     domain_data[ALLOCATOR] = allocator
 
-    overrides = EventOverrides(_SLOT, 1)
-    overrides._overrides[_SLOT] = overrides._override_dict(
+    overrides = EventOverrides(start_slot, slot_count)
+    overrides._overrides[start_slot] = overrides._override_dict(
         _CODE,
         "Guest",
         datetime.now(UTC) + timedelta(hours=1),
@@ -949,8 +965,8 @@ async def _setup_verified_consumer(
         hass=hass,
         config_entry=rc_entry,
         _entry_id=_RC_ENTRY_ID,
-        start_slot=_SLOT,
-        max_events=1,
+        start_slot=start_slot,
+        max_events=slot_count,
         event_overrides=overrides,
         lockname="lock_consumer",
         lock_key=_KM_ENTRY_ID,
@@ -970,7 +986,7 @@ async def _setup_verified_consumer(
     assert module_name not in sys.modules
     import_keymaster_release(release, storage.parent / release, module_name)
     try:
-        for property_key in managed_slot_property_keys(_SLOT, 1):
+        for property_key in managed_slot_property_keys(start_slot, slot_count):
             if native_empty_text and property_key.startswith("text."):
                 continue
             identity = build_capability_identity(
@@ -993,16 +1009,24 @@ async def _setup_verified_consumer(
                 initial_state = "off"
             else:
                 initial_state = "ready"
-            hass.states.async_set(registry_entry.entity_id, initial_state)
+            if not (native_controls and identity.domain in {"switch", "datetime"}):
+                hass.states.async_set(registry_entry.entity_id, initial_state)
             entity_ids[property_key] = registry_entry.entity_id
         if native_empty_text:
             entity_ids.update(
                 await _add_real_native_empty_text_entities(
                     hass,
                     km_entry,
-                    _SLOT,
+                    start_slot,
                     sys.modules[module_name],
                     real_runtime=real_keymaster_runtime,
+                    slot_count=slot_count,
+                )
+            )
+        if native_controls:
+            entity_ids.update(
+                await _add_keymaster_control_entities(
+                    hass, km_entry, start_slot, slot_count, sys.modules[module_name]
                 )
             )
     finally:
@@ -1014,7 +1038,7 @@ async def _setup_verified_consumer(
 
 
 def _real_keymaster_runtime(
-    hass, config_entry, slot: int, keymaster_module
+    hass, config_entry, slot: int, keymaster_module, slot_count: int = 1
 ) -> SimpleNamespace:
     """Build the packaged Keymaster manager, lock and per-lock coordinator.
 
@@ -1045,7 +1069,10 @@ def _real_keymaster_runtime(
             async_clear_usercode=AsyncMock(return_value=True),
             async_refresh_usercode=AsyncMock(return_value=None),
         ),
-        code_slots={slot: lock_module.KeymasterCodeSlot(number=slot)},
+        code_slots={
+            number: lock_module.KeymasterCodeSlot(number=number)
+            for number in range(slot, slot + slot_count)
+        },
     )
     manager.kmlocks[config_entry.entry_id] = lock
     manager._initial_setup_done_event.set()
@@ -1063,13 +1090,21 @@ def _real_keymaster_runtime(
 
 
 async def _add_real_native_empty_text_entities(
-    hass, config_entry, slot: int, keymaster_module, *, real_runtime: bool = False
+    hass,
+    config_entry,
+    slot: int,
+    keymaster_module,
+    *,
+    real_runtime: bool = False,
+    slot_count: int = 1,
 ) -> dict[str, str]:
     """Add actual packaged Keymaster Text entities publishing native ``None``."""
     if real_runtime:
-        runtime = _real_keymaster_runtime(hass, config_entry, slot, keymaster_module)
+        runtime = _real_keymaster_runtime(
+            hass, config_entry, slot, keymaster_module, slot_count
+        )
         return await _add_keymaster_text_entities(
-            hass, config_entry, slot, keymaster_module, runtime
+            hass, config_entry, slot, keymaster_module, runtime, slot_count
         )
     lock = SimpleNamespace(
         lock_name="Selected lock",
@@ -1105,7 +1140,12 @@ async def _add_real_native_empty_text_entities(
 
 
 async def _add_keymaster_text_entities(
-    hass, config_entry, slot: int, keymaster_module, runtime: SimpleNamespace
+    hass,
+    config_entry,
+    slot: int,
+    keymaster_module,
+    runtime: SimpleNamespace,
+    slot_count: int = 1,
 ) -> dict[str, str]:
     """Add the packaged name and PIN text entities for one slot."""
     provider_coordinator = runtime.coordinator
@@ -1120,9 +1160,10 @@ async def _add_keymaster_text_entities(
         entity_namespace=None,
     )
     platform.config_entry = config_entry
-    property_keys = (
-        f"text.code_slots:{slot}.name",
-        f"text.code_slots:{slot}.pin",
+    property_keys = tuple(
+        f"text.code_slots:{number}.{field}"
+        for number in range(slot, slot + slot_count)
+        for field in ("name", "pin")
     )
     entities = [
         text_module.KeymasterText(
@@ -1154,6 +1195,55 @@ async def _add_keymaster_text_entities(
         assert state.state == "unknown"
         assert state.attributes.get("restored") is not True
         assert state.attributes.get("masked") is not True
+    return entity_ids
+
+
+async def _add_keymaster_control_entities(
+    hass, config_entry, start_slot: int, slot_count: int, keymaster_module
+) -> dict[str, str]:
+    """Install packaged switch/date controls instead of echoing fake HA states."""
+    runtime = hass.data[KEYMASTER_TEXT_FIXTURE]
+    runtime.entities = dict(runtime.text_entities)
+    entity_ids = {}
+    for domain, class_name in (("switch", "Switch"), ("datetime", "DateTime")):
+        module = import_module(f"{keymaster_module.__name__}.{domain}")
+        platform = EntityPlatform(
+            hass=hass,
+            logger=logging.getLogger(__name__),
+            domain=domain,
+            platform_name="keymaster",
+            platform=module,
+            scan_interval=timedelta(seconds=30),
+            entity_namespace=None,
+        )
+        platform.config_entry = config_entry
+        keys = [
+            key
+            for key in managed_slot_property_keys(start_slot, slot_count)
+            if key.startswith(f"{domain}.")
+        ]
+        entities = [
+            getattr(module, f"Keymaster{class_name}")(
+                entity_description=getattr(
+                    module, f"Keymaster{class_name}EntityDescription"
+                )(
+                    hass=hass,
+                    config_entry=config_entry,
+                    coordinator=runtime.coordinator,
+                    key=key,
+                    name=f"Synthetic {key}",
+                    icon="mdi:lock",
+                    entity_registry_enabled_default=True,
+                )
+            )
+            for key in keys
+        ]
+        await platform.async_add_entities(entities)
+        runtime.entities.update({entity.entity_id: entity for entity in entities})
+        entity_ids.update(
+            {key: entity.entity_id for key, entity in zip(keys, entities, strict=True)}
+        )
+    await hass.async_block_till_done()
     return entity_ids
 
 

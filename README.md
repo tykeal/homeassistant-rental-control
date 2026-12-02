@@ -823,6 +823,11 @@ because a code generator can rebuild a code from either one.
 Protected-registry diagnostics also report a fixed `failure_code` when
 available, without file contents or exception details.
 
+If a log reports `Stale set token`, its `reason` identifies the safety
+check that rejected the write result, without including guest details
+or PINs. Include that reason when reporting the warning. Investigate it
+even if the booking later appears correct.
+
 ## Known issues
 
 While the integration supports reconfiguration, some options may not fully

@@ -1,0 +1,8 @@
+---
+fixes:
+  - |
+    Keep RC-generated replacement PINs labelled as generated after
+    Keymaster readback, rather than incorrectly reporting them as manual.
+  - |
+    Add a private-data-free reason to stale booking-write warnings so
+    their cause can be diagnosed without exposing guest details or PINs.
