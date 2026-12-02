@@ -28,6 +28,7 @@ from custom_components.rental_control.allocator.models import ObservedLock
 from custom_components.rental_control.allocator.models import (
     ProtectionAuthorizationState,
 )
+from custom_components.rental_control.allocator.models import ProtectionLoadResult
 from custom_components.rental_control.allocator.models import ProtectionLoadState
 from custom_components.rental_control.allocator.registry_safety_models import (
     PendingSlotFence,
@@ -387,6 +388,34 @@ async def test_protective_unknown_diagnostics_preserve_safe_guidance(
         "status": "protective_unknown",
         "next_step": "preserve_files_no_supported_restore_or_override",
     }
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    (
+        ("snapshot_transition_invalid", "snapshot_transition_invalid"),
+        ("snapshot_projection_failed", "snapshot_projection_failed"),
+        (f"{GUEST_NAME}: {SECRET_CODE}", "operation_failed"),
+    ),
+)
+async def test_protection_diagnostics_export_only_fixed_failure_codes(
+    hass: HomeAssistant, failure: str, expected: str
+) -> None:
+    """Distinguish a latched storage failure without leaking its raw details."""
+    entry = _entry(hass)
+    hass.data.setdefault(DOMAIN, {})[PROTECTED_REGISTRY_STORE] = SimpleNamespace(
+        authorization_state=ProtectionAuthorizationState.PROTECTIVE_UNKNOWN,
+        last_result=ProtectionLoadResult(
+            ProtectionLoadState.PROTECTIVE_UNKNOWN, failure_code=failure
+        ),
+    )
+
+    result = await async_get_config_entry_diagnostics(hass, entry)
+
+    assert result["keymaster_status"]["protection"]["failure_code"] == expected
+    serialized = json.dumps(result, cls=ExtendedJSONEncoder)
+    assert GUEST_NAME not in serialized
+    assert SECRET_CODE not in serialized
 
 
 async def test_diagnostics_handle_missing_coordinator(hass: HomeAssistant) -> None:

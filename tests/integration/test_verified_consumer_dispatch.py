@@ -788,6 +788,7 @@ async def _setup_verified_consumer(
     native_empty_text: bool = False,
     second_rc_entry_id: str | None = None,
     real_keymaster_runtime: bool = False,
+    empty_registry: bool = False,
 ):
     """Create real protected storage, allocator, lifecycle, and HA entities."""
     association = _association()
@@ -888,6 +889,8 @@ async def _setup_verified_consumer(
                 last_seen="2026-11-21T00:00:00+00:00",
             )
         )
+    if empty_registry:
+        registry.records.clear()
     registry.rebuild_index()
     data: dict[str, Any] = {
         "schema_version": 2,
@@ -1138,6 +1141,7 @@ async def _add_keymaster_text_entities(
     await platform.async_add_entities(entities)
     await hass.async_block_till_done()
     hass.data[KEYMASTER_TEXT_FIXTURE] = runtime
+    runtime.text_entities = {entity.entity_id: entity for entity in entities}
     entity_ids = {
         property_key: entity.entity_id
         for property_key, entity in zip(property_keys, entities, strict=True)

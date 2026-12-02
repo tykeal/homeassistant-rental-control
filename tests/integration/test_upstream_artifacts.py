@@ -31,7 +31,7 @@ from tests.fixtures.keymaster_releases import remove_imported_package
 from tests.fixtures.keymaster_releases import synthetic_attestation_entries
 from tests.fixtures.keymaster_releases import verify_artifacts
 
-_RELEASES = ("v0.6.1", "v0.6.5", "v0.7.0")
+_RELEASES = ("v0.6.1", "v0.6.5", "v0.7.0", "v0.8.0")
 
 
 @pytest.fixture(scope="module")
@@ -132,8 +132,9 @@ def test_release_pins_distinguish_supported_floor_from_rejected_package() -> Non
         "v0.6.1": "supported",
         "v0.6.5": "supported",
         "v0.7.0": "supported",
+        "v0.8.0": "supported",
     }
-    assert _RELEASES == ("v0.6.1", "v0.6.5", "v0.7.0")
+    assert _RELEASES == ("v0.6.1", "v0.6.5", "v0.7.0", "v0.8.0")
 
 
 def test_real_import_requirements_match_ha_component_manifests() -> None:

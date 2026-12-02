@@ -20,6 +20,7 @@ from homeassistant.components.text import DOMAIN as TEXT
 from homeassistant.core import Event
 from homeassistant.core import EventStateChangedData
 from homeassistant.core import HomeAssistant
+from homeassistant.core import callback
 from homeassistant.util import dt
 
 from .helpers import OperationResult
@@ -92,6 +93,7 @@ async def async_wait_for_expected_name(
         return False
     matched_event = asyncio.Event()
 
+    @callback
     def _handle_state_change(event: Event[EventStateChangedData]) -> None:
         """Set the wait flag when the target entity reaches the expected name."""
         new_state = event.data.get("new_state")
@@ -142,6 +144,7 @@ async def async_wait_for_expected_datetime(
         return False
     matched_event = asyncio.Event()
 
+    @callback
     def _handle_state_change(event: Event[EventStateChangedData]) -> None:
         """Set the wait flag when the target entity reaches the expected time."""
         new_state = event.data.get("new_state")

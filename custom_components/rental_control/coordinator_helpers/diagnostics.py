@@ -20,6 +20,7 @@ from homeassistant.core import HomeAssistant
 from ..allocator.associations import AssociationMode
 from ..allocator.associations import AssociationTuple
 from ..allocator.models import ProtectionAuthorizationState
+from ..allocator.models import ProtectionLoadResult
 from ..const import CONF_PENDING_KEYMASTER_ENTRY_ID
 from ..const import DOMAIN
 from ..const import LOCK_MANAGER
@@ -276,7 +277,11 @@ def _protection_status_diagnostics(hass: HomeAssistant) -> dict[str, str]:
         protection_action = "wait_for_registry_initialization"
     else:
         protection_action = "wait_for_registry_verification"
-    return {"status": protection_status, "next_step": protection_action}
+    result = {"status": protection_status, "next_step": protection_action}
+    last_result = getattr(store, "last_result", None)
+    if isinstance(last_result, ProtectionLoadResult) and last_result.failure_code:
+        result["failure_code"] = last_result.failure_code
+    return result
 
 
 def _capability_action(status: str) -> str:

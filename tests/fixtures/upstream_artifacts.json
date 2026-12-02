@@ -2,6 +2,26 @@
   "schema_version": 1,
   "keymaster": [
     {
+      "version": "v0.8.0",
+      "support_status": "supported",
+      "tag": "v0.8.0",
+      "tag_object": "e3c2e5051bf2ceaa8b2ab3e4667b1b4e2b190212",
+      "tag_commit": "10b1c5ca7de998bc41ed87471fd788b18df9b580",
+      "source_filename": "keymaster-source-v0.8.0.zip",
+      "source_url": "https://codeload.github.com/FutureTense/keymaster/legacy.zip/10b1c5ca7de998bc41ed87471fd788b18df9b580",
+      "source_size": 799869,
+      "source_sha256": "c4d56835b508880380c525bc27f14bb5c1f762a00a0f8ff1148e4794ea793a92",
+      "source_manifest_version": "v0.0.0",
+      "release_id": 466663178,
+      "asset_id": 824021241,
+      "asset_name": "keymaster.zip",
+      "filename": "keymaster-v0.8.0.zip",
+      "url": "https://github.com/FutureTense/keymaster/releases/download/v0.8.0/keymaster.zip",
+      "size": 155105,
+      "sha256": "dfa99a67bdcc3457daa9aa0828b3adfb5bf5180e9335ec79d97e50e807139a13",
+      "license": "MIT"
+    },
+    {
       "version": "v0.6.1",
       "support_status": "supported",
       "tag": "v0.6.1",

@@ -16,6 +16,8 @@ import pytest
 from custom_components.rental_control.allocator import allocator as allocator_module
 from custom_components.rental_control.allocator.allocator import DoorCodeAllocator
 from custom_components.rental_control.allocator.models import AdoptionRequest
+from custom_components.rental_control.allocator.models import AllocationOrigin
+from custom_components.rental_control.allocator.models import AllocationRequest
 from custom_components.rental_control.coordinator_helpers import code_allocation
 from custom_components.rental_control.reconciliation import ManagedSlot
 from custom_components.rental_control.reconciliation import Reservation
@@ -136,6 +138,48 @@ async def test_duplicate_adoption_is_idempotent(
 
     assert len(allocator._registry.records["1357"].owners) == 2
     assert len(notifications) == 1
+
+
+@pytest.mark.parametrize(
+    "origin", (AllocationOrigin.PREFERRED, AllocationOrigin.COLLISION_RESOLVED)
+)
+async def test_observing_issued_code_preserves_its_provenance(
+    origin: AllocationOrigin,
+) -> None:
+    """Observing a written booking code must not turn issuance into adoption."""
+    allocator = _allocator()
+    request = AllocationRequest(
+        entry_id="entry-a",
+        identity_key="identity-a",
+        preferred_code="1357",
+        code_length=4,
+        lockname="front",
+        slot=1,
+    )
+    allocator._registry.allocate(
+        request, "1357", origin, allocator.code_ref("1357"), "2026-11-21T00:00:00+00:00"
+    )
+    record = allocator._registry.record_for_identity("identity-a")
+    assert record is not None
+    original = record.owners[0]
+    first_seen = original.first_seen
+
+    result = await allocator.async_adopt(
+        AdoptionRequest(
+            entry_id="entry-a",
+            identity_key="identity-a",
+            code="1357",
+            code_length=4,
+            lockname="front",
+            slot=1,
+        )
+    )
+
+    assert result.origin is origin
+    assert record.owners == [original]
+    assert original.origin is origin
+    assert original.first_seen == first_seen
+    assert original.lock_observed
 
 
 def _reservation(
