@@ -33,7 +33,7 @@ from tests.fixtures.keymaster_releases import artifact_paths
 from tests.fixtures.keymaster_releases import import_keymaster_release
 from tests.fixtures.keymaster_releases import remove_imported_package
 
-_RELEASES = ("v0.6.1", "v0.6.5")
+_RELEASES = ("v0.6.1", "v0.6.5", "v0.7.0")
 _PROPERTY_KEYS = (
     "text.code_slots:21.name",
     "text.code_slots:21.pin",

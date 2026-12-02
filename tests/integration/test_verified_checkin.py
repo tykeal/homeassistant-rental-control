@@ -84,7 +84,7 @@ from tests.fixtures.keymaster_releases import import_keymaster_release
 from tests.fixtures.keymaster_releases import remove_imported_package
 from tests.integration.test_verified_consumer_dispatch import _setup_verified_consumer
 
-_RELEASES = ("v0.6.1", "v0.6.5")
+_RELEASES = ("v0.6.1", "v0.6.5", "v0.7.0")
 _SLOT = 21
 _RC_ID = "verified-checkin-rc"
 _KM_ID = "verified-checkin-km"

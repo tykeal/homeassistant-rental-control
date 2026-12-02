@@ -290,6 +290,7 @@ def _capability_action(status: str) -> str:
         CapabilityStatus.UNAVAILABLE.value: "restore_keymaster_entity_availability",
         CapabilityStatus.UNKNOWN_STATE.value: "wait_for_live_keymaster_state",
         CapabilityStatus.MASKED.value: "unmask_required_keymaster_state",
+        CapabilityStatus.OCCUPANCY_UNCONFIRMED.value: "wait_for_keymaster_lock_sync",
         CapabilityStatus.WRONG_DOMAIN.value: "repair_keymaster_entity_registry",
         CapabilityStatus.WRONG_PLATFORM.value: "repair_keymaster_entity_registry",
         CapabilityStatus.WRONG_CONFIG_ENTRY.value: "reselect_keymaster_entry",

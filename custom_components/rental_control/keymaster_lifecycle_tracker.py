@@ -216,6 +216,9 @@ class KeymasterEntityLifecycle:
             self._invalidate_and_schedule()
             return
         native_empty_value = native_empty_capable and state_value == "unknown"
+        # Keymaster publishes slot occupancy as attributes, so an empty value
+        # can stop being readable without its state changing.
+        empty_value = native_empty_capable and state_value in {"unknown", ""}
         if (
             identity is not None
             and identity.property_key.endswith(".override_parent")
@@ -240,7 +243,7 @@ class KeymasterEntityLifecycle:
         if unusable_state or restored_state:
             self._invalidate_and_schedule()
             return
-        if native_empty_capable and (current_native_empty or native_empty_value):
+        if native_empty_capable and (current_native_empty or empty_value):
             self._refresh_native_empty_resolution(current)
 
     @callback

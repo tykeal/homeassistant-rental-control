@@ -1,0 +1,5 @@
+---
+features:
+  - |
+    With Keymaster 0.7.0 or later, a linked lock waits to issue a code
+    into an empty-looking slot until Keymaster confirms the slot is free.
