@@ -4,19 +4,26 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
+import importlib
 import logging
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 from homeassistant.components import persistent_notification
+from homeassistant.const import EVENT_STATE_CHANGED
+from homeassistant.core import Event
+from homeassistant.core import EventStateChangedData
 import pytest
 
 from custom_components.rental_control import util
+from custom_components.rental_control.coordinator import RentalControlCoordinator
 from custom_components.rental_control.coordinator_helpers import adoption_gate
 from custom_components.rental_control.coordinator_helpers import cycle_requests
 from custom_components.rental_control.coordinator_helpers import unreadable_slots
@@ -27,10 +34,14 @@ from custom_components.rental_control.coordinator_helpers.keymaster_observation 
     classify_slot,
 )
 from custom_components.rental_control.keymaster_identity import CapabilityStatus
+from custom_components.rental_control.keymaster_identity import resolve_capability
 from custom_components.rental_control.keymaster_lifecycle import get_keymaster_lifecycle
 from custom_components.rental_control.reconciliation import SlotStatus
 
+from tests.fixtures.keymaster_releases import import_keymaster_release
+from tests.fixtures.keymaster_releases import remove_imported_package
 from tests.integration.test_verified_consumer_dispatch import _CODE
+from tests.integration.test_verified_consumer_dispatch import _KM_ENTRY_ID
 from tests.integration.test_verified_consumer_dispatch import _OWNER_IDENTITY
 from tests.integration.test_verified_consumer_dispatch import _RC_ENTRY_ID
 from tests.integration.test_verified_consumer_dispatch import _RELEASES
@@ -335,3 +346,143 @@ async def test_verified_masked_keymaster_slot_is_unreadable(
 
     assert not result.confirmed
     assert events == []
+
+
+def _install_real_kmlock(hass, storage: Path, release: str) -> Any:
+    """Expose an actual upstream ``KeymasterLock`` the way Keymaster stores it."""
+    module_name = "custom_components.keymaster"
+    import_keymaster_release(release, storage.parent / f"kmlock-{release}", module_name)
+    try:
+        lock_module = importlib.import_module(f"{module_name}.lock")
+        kmlock = lock_module.KeymasterLock(
+            lock_name="Selected lock",
+            lock_entity_id="lock.selected_physical_lock",
+            keymaster_config_entry_id=_KM_ENTRY_ID,
+        )
+    finally:
+        remove_imported_package(module_name)
+    assert kmlock.masked_code_slots == set()
+    hass.data["keymaster"] = {
+        "coordinator": SimpleNamespace(kmlocks={_KM_ENTRY_ID: kmlock})
+    }
+    return kmlock
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize("release", _RELEASES)
+@pytest.mark.parametrize(
+    ("unknown_text", "mask_at"),
+    (
+        ("pin", None),
+        ("pin", "before-event"),
+        ("pin", "settle"),
+        ("pin", "override-lock"),
+        ("name", None),
+        ("name", "before-event"),
+        ("name", "settle"),
+    ),
+)
+async def test_feedback_rechecks_real_keymaster_masking(
+    hass,
+    tmp_path: Path,
+    release: str,
+    unknown_text: str,
+    mask_at: str | None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Masking only the private set between event and update drops feedback."""
+    coordinator, _store, entity_ids = await _setup_verified_consumer(
+        hass, tmp_path / ".storage", release, native_empty_text=True
+    )
+    kmlock = _install_real_kmlock(hass, tmp_path / ".storage", release)
+    readable = {"name": ("pin", "5678"), "pin": ("name", "Visitor")}[unknown_text]
+    hass.states.async_set(
+        entity_ids[f"text.code_slots:{_SLOT}.{readable[0]}"], readable[1]
+    )
+    enabled_id = entity_ids[f"switch.code_slots:{_SLOT}.enabled"]
+    hass.states.async_set(enabled_id, "on")
+    await hass.async_block_till_done()
+    lifecycle = get_keymaster_lifecycle(hass, _RC_ENTRY_ID)
+    assert lifecycle is not None
+    unknown_key = f"text.code_slots:{_SLOT}.{unknown_text}"
+    assert hass.states.get(entity_ids[unknown_key]).state == "unknown"
+    assert lifecycle.current[unknown_key].status is CapabilityStatus.UNKNOWN_STATE
+    coordinator.async_request_refresh = AsyncMock()
+    coordinator.update_event_overrides = (
+        RentalControlCoordinator.update_event_overrides.__get__(
+            coordinator, RentalControlCoordinator
+        )
+    )
+    overrides = coordinator.event_overrides
+    overrides._overrides.pop(_SLOT)
+    updates: list[tuple[str, str, bool]] = []
+    real_update = overrides.async_update
+
+    async def recording_update(slot, slot_code, slot_name, *args, **kwargs):
+        """Record which values feedback tried to apply and whether it applied."""
+        accepted = await real_update(slot, slot_code, slot_name, *args, **kwargs)
+        updates.append((slot_code, slot_name, accepted))
+        return accepted
+
+    monkeypatch.setattr(overrides, "async_update", recording_update)
+    original_deps = util._state_deps()
+
+    async def settle(_delay: float) -> None:
+        """Mask the slot in Keymaster's private set while feedback settles."""
+        if mask_at == "settle":
+            kmlock.masked_code_slots.add(_SLOT)
+
+    monkeypatch.setattr(
+        util, "_state_deps", lambda: replace(original_deps, sleep=settle)
+    )
+    event: Event[EventStateChangedData] = Event(
+        EVENT_STATE_CHANGED,
+        {
+            "entity_id": enabled_id,
+            "old_state": None,
+            "new_state": hass.states.get(enabled_id),
+        },
+    )
+
+    caplog.set_level(logging.WARNING)
+    if mask_at == "before-event":
+        kmlock.masked_code_slots.add(_SLOT)
+    if mask_at == "override-lock":
+        async with overrides._lock:
+            task = hass.async_create_task(
+                util.handle_state_change(hass, coordinator.config_entry, event)
+            )
+            for _ in range(50):
+                await asyncio.sleep(0)
+            assert not task.done()
+            kmlock.masked_code_slots.add(_SLOT)
+        await task
+    else:
+        await util.handle_state_change(hass, coordinator.config_entry, event)
+
+    no_name_warning = "code but no readable name" in caplog.text
+    if mask_at is None:
+        if unknown_text == "pin":
+            # Unmasked native-empty PIN is consumed as cleared feedback.
+            assert [update[:2] for update in updates] == [("", "Visitor")]
+            assert overrides.overrides[_SLOT]["slot_code"] == ""
+        else:
+            # Unmasked native-empty name is read as empty, then refused.
+            assert no_name_warning
+            assert updates == []
+        return
+    assert not no_name_warning
+    assert (
+        resolve_capability(
+            hass, _KM_ENTRY_ID, unknown_key, generation=lifecycle.generation
+        ).status
+        is CapabilityStatus.MASKED
+    )
+    if mask_at == "override-lock":
+        # The update reached EventOverrides and its lock-held guard refused it.
+        assert [update[2] for update in updates] == [False]
+    else:
+        assert updates == []
+    assert overrides.overrides.get(_SLOT) is None
+    coordinator.async_request_refresh.assert_not_awaited()

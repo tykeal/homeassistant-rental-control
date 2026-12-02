@@ -10,6 +10,7 @@ from datetime import UTC
 from datetime import datetime
 import logging
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock
 from unittest.mock import MagicMock
 
@@ -33,14 +34,27 @@ from custom_components.rental_control.state_handlers import StateHandlerDeps
 
 @pytest.fixture(autouse=True)
 def fresh_resolutions(monkeypatch: pytest.MonkeyPatch) -> dict[str, CapabilityStatus]:
-    """Re-resolve fake lifecycle capabilities, with per-property overrides."""
+    """Re-resolve the exact ``current`` mapping given, with status overrides."""
     overrides: dict[str, CapabilityStatus] = {}
+    resolving: list[Any] = []
+    real_fresh = state_handler_capabilities.fresh_slot_capabilities
+
+    def fresh(hass, current, slot_num, keys=None):
+        """Expose the caller's ``current`` mapping to the fake resolver."""
+        resolving.append(current)
+        try:
+            return real_fresh(hass, current, slot_num, keys)
+        finally:
+            resolving.pop()
 
     def resolve(_hass, identity, *, registry_index):
-        """Return the cached resolution unless a test changes its status."""
+        """Return the caller's cached resolution unless a test changes it."""
         del registry_index
-        lifecycle = state_handlers.get_keymaster_lifecycle(None, None)
-        cached = lifecycle.current[identity.property_key]
+        cached = next(
+            resolution
+            for resolution in resolving[-1].values()
+            if resolution.identity == identity
+        )
         status = overrides.get(identity.property_key)
         if status is None:
             return cached
@@ -54,6 +68,7 @@ def fresh_resolutions(monkeypatch: pytest.MonkeyPatch) -> dict[str, CapabilitySt
     monkeypatch.setattr(
         state_handler_capabilities, "resolve_capability_identity", resolve
     )
+    monkeypatch.setattr(state_handlers, "fresh_slot_capabilities", fresh)
     return overrides
 
 
