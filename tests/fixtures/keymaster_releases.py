@@ -587,6 +587,26 @@ def _verify_repository_license(repository: str, expected: str) -> None:
         raise ValueError(f"unexpected upstream license for {repository}")
 
 
+def _tag_ref_commit(
+    repository: str, tag_ref: dict[str, Any], spec: dict[str, Any]
+) -> str | None:
+    """Return the commit a tag ref names, peeling one pinned annotated tag."""
+    target = tag_ref.get("object", {})
+    sha = target.get("sha")
+    if not isinstance(sha, str):
+        return None
+    if target.get("type") != "tag":
+        return sha
+    if sha != spec.get("tag_object"):
+        return None
+    tag_url = f"https://api.github.com/repos/{repository}/git/tags/{sha}"
+    peeled = json.loads(_read_url(tag_url)).get("object", {})
+    commit = peeled.get("sha")
+    if peeled.get("type") != "commit" or not isinstance(commit, str):
+        return None
+    return commit
+
+
 def acquire_artifacts(directory: Path) -> dict[str, Path]:
     """Acquire pinned files after verifying GitHub release and commit metadata."""
     manifest = _read_manifest()
@@ -601,7 +621,7 @@ def acquire_artifacts(directory: Path) -> dict[str, Path]:
             f"https://api.github.com/repos/{keymaster_repo}/git/ref/tags/{spec['tag']}"
         )
         tag_ref = json.loads(_read_url(tag_url))
-        if tag_ref.get("object", {}).get("sha") != spec["tag_commit"]:
+        if _tag_ref_commit(keymaster_repo, tag_ref, spec) != spec["tag_commit"]:
             raise ValueError(f"Keymaster tag provenance mismatch: {spec['tag']}")
         release_url = (
             f"https://api.github.com/repos/{keymaster_repo}/releases/tags/{spec['tag']}"

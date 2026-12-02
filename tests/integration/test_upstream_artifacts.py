@@ -31,7 +31,7 @@ from tests.fixtures.keymaster_releases import remove_imported_package
 from tests.fixtures.keymaster_releases import synthetic_attestation_entries
 from tests.fixtures.keymaster_releases import verify_artifacts
 
-_RELEASES = ("v0.6.1", "v0.6.5")
+_RELEASES = ("v0.6.1", "v0.6.5", "v0.7.0")
 
 
 @pytest.fixture(scope="module")
@@ -131,8 +131,9 @@ def test_release_pins_distinguish_supported_floor_from_rejected_package() -> Non
         "v0.6.0": "rejected-import-characterization",
         "v0.6.1": "supported",
         "v0.6.5": "supported",
+        "v0.7.0": "supported",
     }
-    assert _RELEASES == ("v0.6.1", "v0.6.5")
+    assert _RELEASES == ("v0.6.1", "v0.6.5", "v0.7.0")
 
 
 def test_real_import_requirements_match_ha_component_manifests() -> None:
@@ -254,6 +255,32 @@ def test_artifact_verification_fails_closed_for_absent_or_modified_files(
     (copied / source.name).write_bytes(source.read_bytes()[:-1] + b"x")
     with pytest.raises(ValueError, match="integrity check failed"):
         verify_artifacts(copied)
+
+
+def test_annotated_tag_is_peeled_only_through_its_pinned_tag_object(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Accept an annotated tag only when its pinned tag object names the commit."""
+    spec = {"tag_object": "tag-sha", "tag_commit": "commit-sha"}
+    peeled = {"object": {"type": "commit", "sha": "commit-sha"}}
+    requested: list[str] = []
+
+    def read_url(url: str) -> bytes:
+        """Record the tag object lookup and return the peeled target."""
+        requested.append(url)
+        return json.dumps(peeled).encode()
+
+    monkeypatch.setattr(keymaster_releases, "_read_url", read_url)
+    tag_ref = {"object": {"type": "tag", "sha": "tag-sha"}}
+    assert keymaster_releases._tag_ref_commit("o/r", tag_ref, spec) == "commit-sha"
+    assert requested == ["https://api.github.com/repos/o/r/git/tags/tag-sha"]
+
+    moved = {"object": {"type": "tag", "sha": "other-tag"}}
+    assert keymaster_releases._tag_ref_commit("o/r", moved, spec) is None
+    peeled = {"object": {"type": "tag", "sha": "commit-sha"}}
+    assert keymaster_releases._tag_ref_commit("o/r", tag_ref, spec) is None
+    lightweight = {"object": {"type": "commit", "sha": "commit-sha"}}
+    assert keymaster_releases._tag_ref_commit("o/r", lightweight, {}) == "commit-sha"
 
 
 def test_github_token_is_scoped_to_exact_api_origin(
