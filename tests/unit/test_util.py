@@ -26,6 +26,7 @@ from homeassistant.exceptions import ServiceNotFound
 from homeassistant.util import dt as dt_util
 import pytest
 
+from custom_components.rental_control import keymaster_service_helpers
 from custom_components.rental_control import util as util_module
 from custom_components.rental_control.const import COORDINATOR
 from custom_components.rental_control.const import DEFAULT_PATH
@@ -62,6 +63,32 @@ def test_keymaster_none_text_token_is_cleared() -> None:
     """The literal None text token is treated as a cleared slot state."""
     assert is_cleared_keymaster_text_state("None")
     assert is_cleared_keymaster_text_state(" none ")
+
+
+@pytest.mark.parametrize("kind", ("name", "datetime"))
+async def test_keymaster_confirmation_listener_runs_on_event_loop(
+    hass: HomeAssistant, kind: str
+) -> None:
+    """Delayed HA feedback wakes confirmation safely, never from an executor."""
+    expected_time = datetime(2026, 12, 3, 16, tzinfo=UTC)
+    if kind == "name":
+        entity_id = "text.synthetic_slot_name"
+        expected = "Synthetic Guest"
+        pending = keymaster_service_helpers.async_wait_for_expected_name(
+            hass, entity_id, expected, 1, util_module._keymaster_deps()
+        )
+    else:
+        entity_id = "datetime.synthetic_slot_start"
+        expected = expected_time.isoformat()
+        pending = keymaster_service_helpers.async_wait_for_expected_datetime(
+            hass, entity_id, expected_time, 1, util_module._keymaster_deps()
+        )
+    hass.states.async_set(entity_id, "unknown")
+    waiter = asyncio.create_task(pending)
+    await asyncio.sleep(0)
+    hass.states.async_set(entity_id, expected)
+
+    assert await waiter
 
 
 # ---------------------------------------------------------------------------

@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 from dataclasses import dataclass
 from dataclasses import field
 from datetime import datetime
@@ -385,7 +386,9 @@ def import_keymaster_release(
         FakeKeymasterProvider()
     )
     providers.__dict__["is_platform_supported"] = lambda *_args, **_kwargs: True
-    providers.__dict__["refresh_pass_verify_budget"] = lambda *_args, **_kwargs: 0
+    providers.__dict__["refresh_pass_verify_budget"] = lambda *_args, **_kwargs: (
+        nullcontext()
+    )
     sys.modules[providers.__name__] = providers
     init_file = package_root / "__init__.py"
     spec = importlib.util.spec_from_file_location(

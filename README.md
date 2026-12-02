@@ -820,6 +820,9 @@ failures and slot exclusion notes. Reservation dates and durations drop
 out entirely and reservation identities become per-download tokens,
 because a code generator can rebuild a code from either one.
 
+Protected-registry diagnostics also report a fixed `failure_code` when
+available, without file contents or exception details.
+
 ## Known issues
 
 While the integration supports reconfiguration, some options may not fully

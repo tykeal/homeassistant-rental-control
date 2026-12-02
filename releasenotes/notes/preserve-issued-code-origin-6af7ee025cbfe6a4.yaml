@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    Fix new bookings freezing shared door-code allocation after their first
+    lock write. Restart Home Assistant after updating if allocation has
+    already stopped.

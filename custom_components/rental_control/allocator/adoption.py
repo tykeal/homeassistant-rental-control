@@ -144,10 +144,19 @@ def adopt_unlocked(
         )
 
     _release_observed_alias(allocator, request)
+    origin = (
+        next(
+            owner.origin
+            for owner in existing.owners
+            if owner.identity_key == request.identity_key
+        )
+        if existing is not None
+        else AllocationOrigin.ADOPTED
+    )
     owner = AllocationOwner(
         entry_id=request.entry_id,
         identity_key=request.identity_key,
-        origin=AllocationOrigin.ADOPTED,
+        origin=origin,
         lockname=request.lockname,
         slot=request.slot,
         lock_observed=True,
@@ -175,7 +184,7 @@ def adopt_unlocked(
         "Adopted a shared allocation for slot %s",
         request.slot,
     )
-    return AllocationResult(code=request.code, origin=AllocationOrigin.ADOPTED)
+    return AllocationResult(code=request.code, origin=origin)
 
 
 def reserve_observed_code(
