@@ -11,6 +11,8 @@ from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
 from importlib import import_module
+from importlib.util import module_from_spec
+from importlib.util import spec_from_file_location
 import logging
 from pathlib import Path
 import sys
@@ -18,6 +20,7 @@ import threading
 from types import SimpleNamespace
 from typing import Any
 from typing import cast
+from unittest.mock import AsyncMock
 from unittest.mock import MagicMock
 from unittest.mock import patch
 
@@ -784,6 +787,7 @@ async def _setup_verified_consumer(
     shared_owner: bool = False,
     native_empty_text: bool = False,
     second_rc_entry_id: str | None = None,
+    real_keymaster_runtime: bool = False,
 ):
     """Create real protected storage, allocator, lifecycle, and HA entities."""
     association = _association()
@@ -991,7 +995,11 @@ async def _setup_verified_consumer(
         if native_empty_text:
             entity_ids.update(
                 await _add_real_native_empty_text_entities(
-                    hass, km_entry, _SLOT, sys.modules[module_name]
+                    hass,
+                    km_entry,
+                    _SLOT,
+                    sys.modules[module_name],
+                    real_runtime=real_keymaster_runtime,
                 )
             )
     finally:
@@ -1002,10 +1010,64 @@ async def _setup_verified_consumer(
     return coordinator, store, entity_ids
 
 
-async def _add_real_native_empty_text_entities(
+def _real_keymaster_runtime(
     hass, config_entry, slot: int, keymaster_module
+) -> SimpleNamespace:
+    """Build the packaged Keymaster manager, lock and per-lock coordinator.
+
+    Only the lock provider is faked; Rental Control finds the manager where
+    Keymaster stores it, so the private masked-set probe sees the real lock.
+    """
+    coordinator_module = import_module(f"{keymaster_module.__name__}.coordinator")
+    lock_module = import_module(f"{keymaster_module.__name__}.lock")
+    # The harness stubs the provider package; load its real base dataclasses.
+    base_name = f"{keymaster_module.__name__}.providers._base"
+    base_spec = spec_from_file_location(
+        base_name,
+        Path(keymaster_module.__file__).parent / "providers" / "_base.py",
+    )
+    assert base_spec is not None and base_spec.loader is not None
+    provider_base = module_from_spec(base_spec)
+    sys.modules[base_name] = provider_base
+    base_spec.loader.exec_module(provider_base)
+    manager = coordinator_module.KeymasterCoordinator(hass)
+    manager._stop_unsub()
+    manager._stop_unsub = None
+    lock = lock_module.KeymasterLock(
+        lock_name="Selected lock",
+        lock_entity_id="lock.selected_physical_lock",
+        keymaster_config_entry_id=config_entry.entry_id,
+        connected=True,
+        provider=SimpleNamespace(
+            async_clear_usercode=AsyncMock(return_value=True),
+            async_refresh_usercode=AsyncMock(return_value=None),
+        ),
+        code_slots={slot: lock_module.KeymasterCodeSlot(number=slot)},
+    )
+    manager.kmlocks[config_entry.entry_id] = lock
+    manager._initial_setup_done_event.set()
+    lock_coordinator = manager.async_get_lock_coordinator(config_entry.entry_id)
+    # Keep the manager's 60 second refresh loop from running in tests.
+    manager._refresh_keepalive_unsub()
+    manager._refresh_keepalive_unsub = None
+    hass.data["keymaster"] = {"coordinator": manager}
+    return SimpleNamespace(
+        lock=lock,
+        coordinator=lock_coordinator,
+        manager=manager,
+        code_slot=provider_base.CodeSlot,
+    )
+
+
+async def _add_real_native_empty_text_entities(
+    hass, config_entry, slot: int, keymaster_module, *, real_runtime: bool = False
 ) -> dict[str, str]:
     """Add actual packaged Keymaster Text entities publishing native ``None``."""
+    if real_runtime:
+        runtime = _real_keymaster_runtime(hass, config_entry, slot, keymaster_module)
+        return await _add_keymaster_text_entities(
+            hass, config_entry, slot, keymaster_module, runtime
+        )
     lock = SimpleNamespace(
         lock_name="Selected lock",
         connected=True,
@@ -1033,6 +1095,17 @@ async def _add_real_native_empty_text_entities(
         lambda _entry_id: lock
     )
     provider_coordinator.async_set_updated_data({})
+    runtime = SimpleNamespace(lock=lock, coordinator=provider_coordinator)
+    return await _add_keymaster_text_entities(
+        hass, config_entry, slot, keymaster_module, runtime
+    )
+
+
+async def _add_keymaster_text_entities(
+    hass, config_entry, slot: int, keymaster_module, runtime: SimpleNamespace
+) -> dict[str, str]:
+    """Add the packaged name and PIN text entities for one slot."""
+    provider_coordinator = runtime.coordinator
     text_module = import_module(f"{keymaster_module.__name__}.text")
     platform = EntityPlatform(
         hass=hass,
@@ -1064,9 +1137,7 @@ async def _add_real_native_empty_text_entities(
     ]
     await platform.async_add_entities(entities)
     await hass.async_block_till_done()
-    hass.data[KEYMASTER_TEXT_FIXTURE] = SimpleNamespace(
-        lock=lock, coordinator=provider_coordinator
-    )
+    hass.data[KEYMASTER_TEXT_FIXTURE] = runtime
     entity_ids = {
         property_key: entity.entity_id
         for property_key, entity in zip(property_keys, entities, strict=True)

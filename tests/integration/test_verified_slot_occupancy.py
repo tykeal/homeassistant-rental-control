@@ -4,21 +4,31 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
+from homeassistant.const import EVENT_STATE_CHANGED
+from homeassistant.core import Event
+from homeassistant.core import EventStateChangedData
+from homeassistant.core import State
 import pytest
 
 from custom_components.rental_control import util
+from custom_components.rental_control.coordinator import RentalControlCoordinator
 from custom_components.rental_control.coordinator_helpers import adoption_gate
 from custom_components.rental_control.keymaster_identity import CapabilityStatus
+from custom_components.rental_control.keymaster_identity import resolve_capability
 from custom_components.rental_control.keymaster_lifecycle import get_keymaster_lifecycle
 from custom_components.rental_control.reconciliation import SlotStatus
 from custom_components.rental_control.state_handler_capabilities import (
     fresh_slot_capabilities,
 )
 
+from tests.integration.test_verified_consumer_dispatch import _CODE
+from tests.integration.test_verified_consumer_dispatch import _KM_ENTRY_ID
 from tests.integration.test_verified_consumer_dispatch import _RC_ENTRY_ID
 from tests.integration.test_verified_consumer_dispatch import _RELEASES
 from tests.integration.test_verified_consumer_dispatch import _SLOT
@@ -36,6 +46,9 @@ from tests.integration.test_verified_native_empty_read import _reservation
 
 _V070 = "v0.7.0"
 _PIN_KEY = _TEXT_KEYS[1]
+_MASKED = CapabilityStatus.MASKED
+_UNCONFIRMED = CapabilityStatus.OCCUPANCY_UNCONFIRMED
+_UNSET: Any = object()
 
 
 def _lifecycle(hass) -> Any:
@@ -45,10 +58,16 @@ def _lifecycle(hass) -> Any:
     return lifecycle
 
 
-async def _setup(hass, tmp_path: Path, release: str = _V070) -> tuple[Any, Any, Any]:
+async def _setup(
+    hass, tmp_path: Path, release: str = _V070, *, real_runtime: bool = False
+) -> tuple[Any, Any, Any]:
     """Create a verified consumer backed by real Keymaster text entities."""
     coordinator, store, entity_ids = await _setup_verified_consumer(
-        hass, tmp_path / ".storage", release, native_empty_text=True
+        hass,
+        tmp_path / ".storage",
+        release,
+        native_empty_text=True,
+        real_keymaster_runtime=real_runtime,
     )
     for property_key in _DATE_KEYS:
         hass.states.async_set(entity_ids[property_key], "unknown")
@@ -56,27 +75,55 @@ async def _setup(hass, tmp_path: Path, release: str = _V070) -> tuple[Any, Any, 
     return coordinator, store, entity_ids
 
 
-async def _keymaster_sync(
-    hass, *, pin: str | None = None, in_use: object = False, unreadable=False
+def _publish(
+    hass,
+    *,
+    pin: str | None = None,
+    in_use: object = False,
+    unreadable: object = False,
+    name: Any = _UNSET,
 ) -> None:
-    """Publish a Keymaster slot update through the real text entities."""
+    """Push a Keymaster slot update to the real text entities."""
     fixture = hass.data[KEYMASTER_TEXT_FIXTURE]
     slot = fixture.lock.code_slots[_SLOT]
     slot.pin = pin
     slot.lock_in_use = in_use
     slot.pin_unreadable = unreadable
+    if name is not _UNSET:
+        slot.name = name
     fixture.coordinator.async_set_updated_data({})
+
+
+async def _keymaster_sync(hass, **slot: Any) -> None:
+    """Publish a Keymaster slot update and let listeners settle."""
+    _publish(hass, **slot)
     await hass.async_block_till_done()
 
 
-async def _assert_unconfirmed(hass) -> None:
-    """Assert the managed slot is unreadable and blocks issuance."""
+def _occupancy(hass, entity_id: str) -> dict[str, Any]:
+    """Return the Keymaster occupancy attributes published on one entity."""
+    attributes = hass.states.get(entity_id).attributes
+    return {key: attributes.get(key) for key in ("in_use", "pin_unreadable")}
+
+
+async def _assert_unreadable(
+    hass, expected: CapabilityStatus, *, cached: bool = True
+) -> None:
+    """Assert the PIN resolves to ``expected`` and the slot blocks issuance.
+
+    ``cached`` also requires the lifecycle snapshot to hold ``expected``, so
+    a stale native-empty resolution cannot satisfy the check.
+    """
     lifecycle, managed_slot, observation = await _observe(hass)
     assert managed_slot.status is SlotStatus.UNKNOWN
     assert observation.unreadable_slots == frozenset({_SLOT})
     assert not adoption_gate.evaluate(observation, [], [managed_slot]).complete
-    pin = lifecycle.current.get(_PIN_KEY)
-    assert pin is None or not pin.ready
+    fresh = resolve_capability(
+        hass, _KM_ENTRY_ID, _PIN_KEY, generation=lifecycle.generation
+    )
+    assert fresh.status is expected
+    if cached:
+        assert lifecycle.current[_PIN_KEY].status is expected
 
 
 async def _assert_free(hass) -> None:
@@ -93,13 +140,13 @@ async def test_unsynced_empty_slot_waits_for_keymaster_sync(
     hass, tmp_path: Path, empty_pin: str | None
 ) -> None:
     """``in_use`` stays unconfirmed until a sync reports the slot empty."""
-    await _setup(hass, tmp_path)
+    _coordinator, _store, entity_ids = await _setup(hass, tmp_path)
     await _keymaster_sync(hass, pin=empty_pin, in_use=None)
-    state = hass.states.get(_lifecycle(hass).current[_PIN_KEY].entity_id)
+    state = hass.states.get(entity_ids[_PIN_KEY])
     assert state.state == ("" if empty_pin == "" else "unknown")
     assert state.attributes["in_use"] is None
 
-    await _assert_unconfirmed(hass)
+    await _assert_unreadable(hass, _UNCONFIRMED)
 
     await _keymaster_sync(hass, pin=empty_pin, in_use=False)
 
@@ -109,14 +156,14 @@ async def test_unsynced_empty_slot_waits_for_keymaster_sync(
 @pytest.mark.usefixtures("enable_custom_integrations")
 @pytest.mark.parametrize("empty_pin", ("", None))
 @pytest.mark.parametrize(
-    ("in_use", "unreadable"),
+    ("in_use", "unreadable", "expected"),
     (
-        pytest.param(True, False, id="in-use"),
-        pytest.param(True, True, id="in-use-unreadable"),
-        pytest.param(False, True, id="inconsistent-unreadable"),
-        pytest.param(None, True, id="unsynced-unreadable"),
-        pytest.param("yes", False, id="invalid-in-use"),
-        pytest.param(False, None, id="invalid-unreadable"),
+        pytest.param(True, False, _MASKED, id="in-use"),
+        pytest.param(True, True, _MASKED, id="in-use-unreadable"),
+        pytest.param(False, True, _MASKED, id="inconsistent-unreadable"),
+        pytest.param(None, True, _MASKED, id="unsynced-unreadable"),
+        pytest.param("yes", False, _UNCONFIRMED, id="invalid-in-use"),
+        pytest.param(False, None, _UNCONFIRMED, id="invalid-unreadable"),
     ),
 )
 async def test_occupied_empty_looking_slot_is_never_written(
@@ -125,6 +172,7 @@ async def test_occupied_empty_looking_slot_is_never_written(
     empty_pin: str | None,
     in_use: object,
     unreadable: object,
+    expected: CapabilityStatus,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Published occupancy blocks reads and writes without a private mask."""
@@ -133,7 +181,7 @@ async def test_occupied_empty_looking_slot_is_never_written(
     await _keymaster_sync(hass, pin=empty_pin, in_use=in_use, unreadable=unreadable)
     assert kmlock.masked_code_slots == set()
 
-    await _assert_unconfirmed(hass)
+    await _assert_unreadable(hass, expected)
 
     events: list[dict[str, Any]] = []
     await _register_recording_services(hass, store, entity_ids, events)
@@ -162,7 +210,9 @@ async def test_private_mask_overrides_stale_published_free(
 
     kmlock.masked_code_slots.add(_SLOT)
 
-    await _assert_unconfirmed(hass)
+    # Nothing is published, so only a fresh resolution sees the mask.
+    assert _lifecycle(hass).current[_PIN_KEY].status is (CapabilityStatus.UNKNOWN_STATE)
+    await _assert_unreadable(hass, _MASKED, cached=False)
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
@@ -175,7 +225,7 @@ async def test_clear_stays_unconfirmed_until_next_sync(hass, tmp_path: Path) -> 
     assert lifecycle.current[_PIN_KEY].ready
 
     await _keymaster_sync(hass, pin=None, in_use=None)
-    await _assert_unconfirmed(hass)
+    await _assert_unreadable(hass, _UNCONFIRMED)
 
     await _keymaster_sync(hass, pin=None, in_use=False)
     await _assert_free(hass)
@@ -198,24 +248,203 @@ async def test_readable_pin_ignores_unconfirmed_occupancy(hass, tmp_path: Path) 
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
-@pytest.mark.parametrize("in_use", (None, True))
-async def test_cached_feedback_rechecks_published_occupancy(
-    hass, tmp_path: Path, in_use: bool | None
+@pytest.mark.parametrize("empty_pin", ("", None))
+@pytest.mark.parametrize(
+    ("in_use", "unreadable", "expected"),
+    (
+        pytest.param(None, False, _UNCONFIRMED, id="free-to-unsynced"),
+        pytest.param(True, False, _MASKED, id="free-to-in-use"),
+        pytest.param(False, True, _MASKED, id="free-to-unreadable"),
+    ),
+)
+async def test_attribute_only_change_revokes_free_pin(
+    hass,
+    tmp_path: Path,
+    empty_pin: str | None,
+    in_use: bool | None,
+    unreadable: bool,
+    expected: CapabilityStatus,
 ) -> None:
-    """Attribute-only occupancy changes drop cached empty PIN feedback."""
-    await _setup(hass, tmp_path)
+    """Occupancy attributes alone move a free PIN out of the cached snapshot."""
+    _coordinator, _store, entity_ids = await _setup(hass, tmp_path)
+    await _keymaster_sync(hass, pin=empty_pin)
+    await _assert_free(hass)
     lifecycle = _lifecycle(hass)
     cached = dict(lifecycle.current)
+    generation = lifecycle.generation
+    assert cached[_PIN_KEY].status in {
+        CapabilityStatus.READY,
+        CapabilityStatus.UNKNOWN_STATE,
+    }
     assert _PIN_KEY in fresh_slot_capabilities(hass, cached, _SLOT)
-    pin_state = hass.states.get(cached[_PIN_KEY].entity_id)
+    before = hass.states.get(entity_ids[_PIN_KEY])
 
-    await _keymaster_sync(hass, pin=None, in_use=in_use)
+    await _keymaster_sync(hass, pin=empty_pin, in_use=in_use, unreadable=unreadable)
 
-    assert hass.states.get(cached[_PIN_KEY].entity_id).state == pin_state.state
+    after = hass.states.get(entity_ids[_PIN_KEY])
+    assert after.state == before.state
+    assert after.attributes != before.attributes
+    # The snapshot was invalidated and rebuilt, not refreshed in place.
+    assert lifecycle.generation > generation
+    await _assert_unreadable(hass, expected)
     assert _PIN_KEY not in fresh_slot_capabilities(hass, cached, _SLOT)
     assert _TEXT_KEYS[0] in fresh_slot_capabilities(hass, cached, _SLOT)
-    current = _lifecycle(hass).current.get(_PIN_KEY)
-    assert current is None or not current.ready
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize("change_at", ("settle", "override-lock"))
+@pytest.mark.parametrize(
+    "in_use",
+    (
+        pytest.param(False, id="confirmed-control"),
+        pytest.param(None, id="unsynced"),
+        pytest.param(True, id="in-use"),
+    ),
+)
+async def test_feedback_rechecks_occupancy_before_clearing_live_code(
+    hass,
+    tmp_path: Path,
+    change_at: str,
+    in_use: bool | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Occupancy published mid-feedback keeps the live code override.
+
+    The PIN event reports a confirmed empty PIN. Only the occupancy
+    attributes change, either while the handler settles or while its update
+    waits on the override lock.
+    """
+    coordinator, _store, entity_ids = await _setup(hass, tmp_path)
+    hass.states.async_set(entity_ids[f"switch.code_slots:{_SLOT}.enabled"], "on")
+    await _keymaster_sync(hass, name="Visitor")
+    pin_id = entity_ids[_PIN_KEY]
+    assert hass.states.get(pin_id).state == "unknown"
+    assert _lifecycle(hass).current[_PIN_KEY].status is CapabilityStatus.UNKNOWN_STATE
+    coordinator.async_request_refresh = AsyncMock()
+    coordinator.update_event_overrides = (
+        RentalControlCoordinator.update_event_overrides.__get__(
+            coordinator, RentalControlCoordinator
+        )
+    )
+    overrides = coordinator.event_overrides
+    assert overrides.overrides[_SLOT]["slot_code"] == _CODE
+    retained_name = overrides.overrides[_SLOT]["slot_name"]
+    updates: list[tuple[str, str, bool]] = []
+    update_entered = asyncio.Event()
+    real_update = overrides.async_update
+
+    async def recording_update(slot, slot_code, slot_name, *args, **kwargs):
+        """Record which values feedback tried to apply and whether it applied."""
+        update_entered.set()
+        accepted = await real_update(slot, slot_code, slot_name, *args, **kwargs)
+        updates.append((slot_code, slot_name, accepted))
+        return accepted
+
+    monkeypatch.setattr(overrides, "async_update", recording_update)
+    original_deps = util._state_deps()
+
+    async def settle(_delay: float) -> None:
+        """Publish only the new occupancy while feedback settles."""
+        if change_at == "settle":
+            _publish(hass, in_use=in_use)
+
+    monkeypatch.setattr(
+        util, "_state_deps", lambda: replace(original_deps, sleep=settle)
+    )
+    event: Event[EventStateChangedData] = Event(
+        EVENT_STATE_CHANGED,
+        {
+            "entity_id": pin_id,
+            "old_state": State(pin_id, _CODE),
+            "new_state": hass.states.get(pin_id),
+        },
+    )
+
+    if change_at == "override-lock":
+        async with overrides._lock:
+            task = hass.async_create_task(
+                util.handle_state_change(hass, coordinator.config_entry, event)
+            )
+            await asyncio.wait_for(update_entered.wait(), 5)
+            # Feedback is parked on the held lock inside async_update.
+            assert overrides._lock.locked()
+            assert not task.done()
+            _publish(hass, in_use=in_use)
+        await task
+    else:
+        await util.handle_state_change(hass, coordinator.config_entry, event)
+    await hass.async_block_till_done()
+
+    assert hass.states.get(pin_id).attributes["in_use"] is in_use
+    if in_use is False:
+        assert updates == [("", retained_name, True)]
+        assert overrides.overrides[_SLOT]["slot_code"] == ""
+        return
+    assert overrides.overrides[_SLOT]["slot_code"] == _CODE
+    assert overrides.overrides[_SLOT]["slot_name"] == retained_name
+    assert all(not update[2] for update in updates)
+    assert len(updates) == (1 if change_at == "override-lock" else 0)
+    coordinator.async_request_refresh.assert_not_awaited()
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_real_keymaster_clear_waits_for_sync_before_free(
+    hass, tmp_path: Path
+) -> None:
+    """Drive the packaged v0.7.0 coordinator through mask, clear and sync.
+
+    Only the lock provider is faked. Keymaster's own ``_sync_usercode`` and
+    ``clear_pin_from_lock`` update the slot, and its per-lock coordinator
+    publishes the real text entity attributes Rental Control reads.
+    """
+    _coordinator, _store, entity_ids = await _setup(hass, tmp_path, real_runtime=True)
+    runtime = hass.data[KEYMASTER_TEXT_FIXTURE]
+    manager, kmlock = runtime.manager, runtime.lock
+    provider = kmlock.provider
+    pin_id = entity_ids[_PIN_KEY]
+
+    async def lock_reports(*, in_use: bool) -> None:
+        """Feed one provider usercode report through Keymaster's sync."""
+        await manager._sync_usercode(
+            kmlock, runtime.code_slot(slot_num=_SLOT, code=None, in_use=in_use)
+        )
+        manager.async_schedule_keymaster_notifications([_KM_ENTRY_ID])
+        await hass.async_block_till_done()
+
+    assert _occupancy(hass, pin_id) == {
+        "in_use": None,
+        "pin_unreadable": False,
+    }
+    await _assert_unreadable(hass, _UNCONFIRMED)
+
+    # A write-only lock reports an occupied slot without a readable code.
+    provider.async_refresh_usercode.return_value = runtime.code_slot(
+        slot_num=_SLOT, code=None, in_use=True
+    )
+    await lock_reports(in_use=True)
+    assert kmlock.masked_code_slots == {_SLOT}
+    assert _occupancy(hass, pin_id) == {
+        "in_use": True,
+        "pin_unreadable": True,
+    }
+    await _assert_unreadable(hass, _MASKED)
+
+    assert await manager.clear_pin_from_lock(
+        _KM_ENTRY_ID, _SLOT, clear_from_kmlock=True
+    )
+    await hass.async_block_till_done()
+    provider.async_clear_usercode.assert_awaited_once_with(_SLOT)
+    assert kmlock.masked_code_slots == set()
+    assert hass.states.get(pin_id).state == ""
+    assert _occupancy(hass, pin_id) == {"in_use": None, "pin_unreadable": False}
+    await _assert_unreadable(hass, _UNCONFIRMED)
+
+    await lock_reports(in_use=False)
+    assert _occupancy(hass, pin_id) == {
+        "in_use": False,
+        "pin_unreadable": False,
+    }
+    await _assert_free(hass)
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
