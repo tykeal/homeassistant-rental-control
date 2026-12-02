@@ -522,7 +522,8 @@ async def test_rc_reset_stays_pending_until_keymaster_confirms_free(
     """While occupancy is unconfirmed, a clear is neither confirmed nor repeated.
 
     The reset dispatch runs through the verified pending-clear intent into
-    the packaged v0.7.0 ``reset_code_slot``; only the lock provider is faked.
+    the packaged v0.7.0 ``reset_code_slot`` through a stubbed button service
+    with a fake provider.
     Once Keymaster confirms the slot empty, the same clear completes.
     """
     coordinator, store, entity_ids = await _setup(hass, tmp_path, real_runtime=True)
