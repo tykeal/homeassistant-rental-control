@@ -20,6 +20,7 @@ from homeassistant.components import persistent_notification
 from homeassistant.const import EVENT_STATE_CHANGED
 from homeassistant.core import Event
 from homeassistant.core import EventStateChangedData
+from homeassistant.core import State
 import pytest
 
 from custom_components.rental_control import util
@@ -371,15 +372,19 @@ def _install_real_kmlock(hass, storage: Path, release: str) -> Any:
 @pytest.mark.usefixtures("enable_custom_integrations")
 @pytest.mark.parametrize("release", _RELEASES)
 @pytest.mark.parametrize(
-    ("unknown_text", "mask_at"),
+    ("unknown_text", "mask_at", "retain_override"),
     (
-        ("pin", None),
-        ("pin", "before-event"),
-        ("pin", "settle"),
-        ("pin", "override-lock"),
-        ("name", None),
-        ("name", "before-event"),
-        ("name", "settle"),
+        ("pin", None, False),
+        ("pin", "before-event", False),
+        ("pin", "settle", False),
+        ("pin", "override-lock", False),
+        ("name", None, False),
+        ("name", "before-event", False),
+        ("name", "settle", False),
+        ("pin", None, True),
+        ("pin", "before-event", True),
+        ("pin", "settle", True),
+        ("pin", "override-lock", True),
     ),
 )
 async def test_feedback_rechecks_real_keymaster_masking(
@@ -388,10 +393,16 @@ async def test_feedback_rechecks_real_keymaster_masking(
     release: str,
     unknown_text: str,
     mask_at: str | None,
+    retain_override: bool,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Masking only the private set between event and update drops feedback."""
+    """Masking only the private set between event and update drops feedback.
+
+    With ``retain_override`` the slot keeps its real ``_CODE`` override and a
+    PIN event reports the native-empty PIN, so masked feedback must leave the
+    live code untouched instead of clearing it.
+    """
     coordinator, _store, entity_ids = await _setup_verified_consumer(
         hass, tmp_path / ".storage", release, native_empty_text=True
     )
@@ -415,12 +426,18 @@ async def test_feedback_rechecks_real_keymaster_masking(
         )
     )
     overrides = coordinator.event_overrides
-    overrides._overrides.pop(_SLOT)
+    if retain_override:
+        assert overrides.overrides[_SLOT]["slot_code"] == _CODE
+        retained_name = overrides.overrides[_SLOT]["slot_name"]
+    else:
+        overrides._overrides.pop(_SLOT)
     updates: list[tuple[str, str, bool]] = []
+    update_entered = asyncio.Event()
     real_update = overrides.async_update
 
     async def recording_update(slot, slot_code, slot_name, *args, **kwargs):
         """Record which values feedback tried to apply and whether it applied."""
+        update_entered.set()
         accepted = await real_update(slot, slot_code, slot_name, *args, **kwargs)
         updates.append((slot_code, slot_name, accepted))
         return accepted
@@ -436,12 +453,17 @@ async def test_feedback_rechecks_real_keymaster_masking(
     monkeypatch.setattr(
         util, "_state_deps", lambda: replace(original_deps, sleep=settle)
     )
+    trigger_id = enabled_id
+    old_state = None
+    if retain_override:
+        trigger_id = entity_ids[unknown_key]
+        old_state = State(trigger_id, _CODE)
     event: Event[EventStateChangedData] = Event(
         EVENT_STATE_CHANGED,
         {
-            "entity_id": enabled_id,
-            "old_state": None,
-            "new_state": hass.states.get(enabled_id),
+            "entity_id": trigger_id,
+            "old_state": old_state,
+            "new_state": hass.states.get(trigger_id),
         },
     )
 
@@ -453,8 +475,12 @@ async def test_feedback_rechecks_real_keymaster_masking(
             task = hass.async_create_task(
                 util.handle_state_change(hass, coordinator.config_entry, event)
             )
-            for _ in range(50):
+            await asyncio.wait_for(update_entered.wait(), 5)
+            for _ in range(10):
                 await asyncio.sleep(0)
+            # Feedback is now parked on the held lock inside async_update.
+            assert overrides._lock.locked()
+            assert update_entered.is_set()
             assert not task.done()
             kmlock.masked_code_slots.add(_SLOT)
         await task
@@ -462,6 +488,19 @@ async def test_feedback_rechecks_real_keymaster_masking(
         await util.handle_state_change(hass, coordinator.config_entry, event)
 
     no_name_warning = "code but no readable name" in caplog.text
+    if retain_override:
+        if mask_at is None:
+            # Unmasked native-empty PIN clears the retained code.
+            assert [update[:2] for update in updates] == [("", retained_name)]
+            assert [update[2] for update in updates] == [True]
+            assert overrides.overrides[_SLOT]["slot_code"] == ""
+            return
+        assert overrides.overrides[_SLOT]["slot_code"] == _CODE
+        assert overrides.overrides[_SLOT]["slot_name"] == retained_name
+        assert all(not update[2] for update in updates)
+        assert len(updates) == (1 if mask_at == "override-lock" else 0)
+        coordinator.async_request_refresh.assert_not_awaited()
+        return
     if mask_at is None:
         if unknown_text == "pin":
             # Unmasked native-empty PIN is consumed as cleared feedback.
