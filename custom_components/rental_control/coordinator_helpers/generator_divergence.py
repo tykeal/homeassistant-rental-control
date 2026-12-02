@@ -316,8 +316,8 @@ def _is_operator_entered(reservation: Reservation) -> bool:
     rotation, and that refusal is binding: replacing a PIN an operator
     typed into the lock by hand is a worse failure than leaving a code
     the configuration no longer explains.  ``code_provenance`` is used
-    rather than ``code_source`` because the allocator never overwrites
-    it.
+    rather than ``code_source`` because an adopted manual PIN retains
+    that provenance even after allocation.
     """
     return reservation.code_provenance == _MANUAL_PROVENANCE
 

@@ -46,13 +46,32 @@ class ReservationGuard:
 
     def is_current(self) -> bool:
         """Return whether the planned reservation still owns the slot."""
-        return (
-            self.coordinator.event_overrides is self.overrides
-            and _assignment(self.coordinator, self.identity_key) == self.assignment
-            and self._source_is_current()
-            and self.overrides.get_feedback_generation(self.slot) == self.generation
-            and self._fields_are_current()
-        )
+        return self.invalidation_reason() is None
+
+    def invalidation_reason(self) -> str | None:
+        """Return a fixed rejection code without exposing reservation values."""
+        if self.coordinator.event_overrides is not self.overrides:
+            return "overrides_replaced"
+        if _assignment(self.coordinator, self.identity_key) != self.assignment:
+            return "assignment_changed"
+        if not self._source_is_current():
+            return "source_changed"
+        if self.overrides.get_feedback_generation(self.slot) != self.generation:
+            return "feedback_generation_changed"
+        if not self._fields_are_current():
+            current = _reservation_fields(
+                self.overrides.overrides.get(self.slot), self.include_code
+            )
+            if current is not None and self.fields is not None:
+                for key in ("slot_code", "slot_name", "start_time", "end_time"):
+                    if (
+                        key in self.fields
+                        and current.get(key) != self.fields[key]
+                        and current.get(key) != self.echoes.get(key, self.fields[key])
+                    ):
+                        return f"{key}_changed"
+            return "reservation_fields_changed"
+        return None
 
     def allows_clear(self) -> bool:
         """Accept the planned reservation or our reset echo, not a replacement.

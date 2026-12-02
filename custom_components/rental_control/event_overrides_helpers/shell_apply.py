@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
 from typing import Any
 
 from ..keymaster_operations import persisted_owner_identity_for_slot
@@ -25,6 +26,10 @@ from .apply_update import parse_drift_fields
 from .shell_apply_clear import apply_clear
 
 _apply_clear = apply_clear
+if TYPE_CHECKING:
+    from ..keymaster_operation_models import VerifiedOperationIntent
+    from .apply_guard import ReservationGuard
+
 _CODE_REQUIRED_ACTIONS = {
     ActionKind.ASSIGN,
     ActionKind.SET,
@@ -171,14 +176,7 @@ async def _apply_set_locked(self, coordinator: Any, slot: int, res, plan_id: str
             coordinator,
             slot,
             res.identity_key,
-            (
-                f"switch.code_slots:{slot}.enabled",
-                f"switch.code_slots:{slot}.accesslimit_date_range_enabled",
-                f"datetime.code_slots:{slot}.accesslimit_date_range_start",
-                f"datetime.code_slots:{slot}.accesslimit_date_range_end",
-                f"text.code_slots:{slot}.pin",
-                f"text.code_slots:{slot}.name",
-            ),
+            tuple(key.format(slot=slot) for key in _SET_REQUIRED_PROPERTIES),
             "allocation",
             allow_native_empty_text=True,
         )
@@ -217,15 +215,16 @@ async def _apply_set_locked(self, coordinator: Any, slot: int, res, plan_id: str
             verified_intent=guarded_intent(intent, guard),
         )
     async with self._lock:
-        intent_current = intent is None or await intent.async_is_current()
-        intent_current = intent_current and (guard is None or guard.is_current())
-        mutation = decide_set_result_mutation(
-            result,
-            self._pending_fences.get(slot) == operation_id and intent_current,
-            slot,
+        rejection = await _set_invalidation_reason(
+            self, slot, operation_id, intent, guard
         )
+        mutation = decide_set_result_mutation(result, rejection is None, slot)
         if mutation["status"] == "stale":
-            self._logger.warning("Stale set token for slot %d; discarding result", slot)
+            self._logger.warning(
+                "Stale set token for slot %d; discarding result (reason=%s)",
+                slot,
+                rejection,
+            )
             return self._operation_result_type(kind="set", slot=slot, unconfirmed=True)
         self._pending_fences.pop(slot, None)
         if mutation["status"] == "confirmed":
@@ -243,6 +242,23 @@ async def _apply_set_locked(self, coordinator: Any, slot: int, res, plan_id: str
                 "Set unconfirmed for slot %d; keeping tentative assignment", slot
             )
     return result
+
+
+async def _set_invalidation_reason(
+    self: Any,
+    slot: int,
+    operation_id: str,
+    intent: VerifiedOperationIntent | None,
+    guard: ReservationGuard | None,
+) -> str | None:
+    """Revalidate SET completion and identify the first rejected safety gate."""
+    if intent is not None and not await intent.async_is_current():
+        return intent.invalidation_reason() or "intent_not_current"
+    if guard is not None and (reason := guard.invalidation_reason()) is not None:
+        return reason
+    if self._pending_fences.get(slot) != operation_id:
+        return "pending_fence_changed"
+    return None
 
 
 async def _apply_update_times(self, coordinator: Any, slot: int, res):

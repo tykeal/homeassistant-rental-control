@@ -224,19 +224,32 @@ def _intent_is_current(
     intent: VerifiedOperationIntent, *, allow_native_empty_text: bool = False
 ) -> bool:
     """Return whether the exact protected identity snapshot still holds."""
+    return (
+        _intent_invalidation_reason(
+            intent, allow_native_empty_text=allow_native_empty_text
+        )
+        is None
+    )
+
+
+def _intent_invalidation_reason(
+    intent: VerifiedOperationIntent, *, allow_native_empty_text: bool = False
+) -> str | None:
+    """Identify a rejected authorization gate using only fixed public codes."""
     inputs = _current_intent_inputs(intent)
     if inputs is None:
-        return False
-    return (
-        _current_store_snapshot_matches(intent, inputs)
-        and _current_selected_entry_matches(intent, inputs)
-        and _current_capabilities_match(
-            intent,
-            inputs.lifecycle,
-            allow_native_empty_text=allow_native_empty_text,
-        )
-        and _current_owner_fence_matches(intent, inputs.loaded.data)
-    )
+        return "association_or_lifecycle_changed"
+    if not _current_store_snapshot_matches(intent, inputs):
+        return "protected_snapshot_unavailable"
+    if not _current_selected_entry_matches(intent, inputs):
+        return "selected_entry_changed"
+    if not _current_capabilities_match(
+        intent, inputs.lifecycle, allow_native_empty_text=allow_native_empty_text
+    ):
+        return "capability_changed"
+    if not _current_owner_fence_matches(intent, inputs.loaded.data):
+        return "owner_fence_changed"
+    return None
 
 
 def _current_intent_inputs(

@@ -190,3 +190,11 @@ class VerifiedOperationIntent:
                 allow_native_empty_text or self.allow_native_empty_text
             ),
         )
+
+    def invalidation_reason(self) -> str | None:
+        """Describe a stale intent without including any protected identity."""
+        from .keymaster_operation_validation import _intent_invalidation_reason
+
+        return _intent_invalidation_reason(
+            self, allow_native_empty_text=self.allow_native_empty_text
+        )
