@@ -19,7 +19,7 @@ from homeassistant.core import State
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import slugify
 
-from .keymaster_masked_slots import slot_is_masked
+from .keymaster_slot_occupancy import empty_slot_value_hidden_status
 from .keymaster_version import KeymasterVersionDiagnosis as KeymasterVersionDiagnosis
 from .keymaster_version import KeymasterVersionStatus as KeymasterVersionStatus
 from .keymaster_version import diagnose_keymaster_version as diagnose_keymaster_version
@@ -72,6 +72,7 @@ class CapabilityStatus(StrEnum):
     UNAVAILABLE = "unavailable"
     UNKNOWN_STATE = "unknown_state"
     MASKED = "masked"
+    OCCUPANCY_UNCONFIRMED = "occupancy_unconfirmed"
     INHERITANCE_UNVERIFIED = "inheritance_unverified"
     INHERITED_UNAVAILABLE = "inherited_unavailable"
 
@@ -180,9 +181,9 @@ def _live_state_status(
     ):
         return CapabilityStatus.MASKED
     if state.state in {"unknown", ""} and supports_native_empty(identity):
-        # An empty-looking value on a masked slot may hide a live code.
-        if slot_is_masked(hass, entry.entry_id, identity.slot):
-            return CapabilityStatus.MASKED
+        hidden = empty_slot_value_hidden_status(hass, entry.entry_id, identity, state)
+        if hidden is not None:
+            return CapabilityStatus(hidden)
     if state.state == "unknown" and identity.domain != "button":
         # A button's state is only its last-press time, so a never-pressed
         # reset button reports ``unknown`` while remaining fully usable.

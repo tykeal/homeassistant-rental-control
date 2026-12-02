@@ -772,6 +772,9 @@ def _association() -> AssociationTuple:
     )
 
 
+KEYMASTER_TEXT_FIXTURE = "rental_control_test_keymaster_text_fixture"
+
+
 async def _setup_verified_consumer(
     hass,
     storage: Path,
@@ -1007,7 +1010,18 @@ async def _add_real_native_empty_text_entities(
         lock_name="Selected lock",
         connected=True,
         parent_name=None,
-        code_slots={slot: SimpleNamespace(name=None, pin=None, override_parent=True)},
+        redact_pin_codes=False,
+        redact_slot_names=False,
+        code_slots={
+            slot: SimpleNamespace(
+                name=None,
+                pin=None,
+                override_parent=True,
+                # Keymaster 0.7+ publishes these after a lock sync.
+                lock_in_use=False,
+                pin_unreadable=False,
+            )
+        },
     )
     provider_coordinator = DataUpdateCoordinator(
         hass,
@@ -1050,6 +1064,9 @@ async def _add_real_native_empty_text_entities(
     ]
     await platform.async_add_entities(entities)
     await hass.async_block_till_done()
+    hass.data[KEYMASTER_TEXT_FIXTURE] = SimpleNamespace(
+        lock=lock, coordinator=provider_coordinator
+    )
     entity_ids = {
         property_key: entity.entity_id
         for property_key, entity in zip(property_keys, entities, strict=True)
