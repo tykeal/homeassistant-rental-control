@@ -71,7 +71,7 @@ from tests.integration.test_verified_consumer_dispatch import (
 )
 from tests.integration.test_verified_consumer_dispatch import _setup_verified_consumer
 
-_RELEASES = ("v0.6.1", "v0.6.5")
+_RELEASES = ("v0.6.1", "v0.6.5", "v0.7.0")
 _CLEAR_PROPERTIES = (
     f"button.code_slots:{_SLOT}.reset",
     f"text.code_slots:{_SLOT}.name",

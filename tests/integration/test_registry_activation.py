@@ -96,7 +96,7 @@ from tests.integration.test_verified_consumer_dispatch import (
 )
 from tests.integration.test_verified_consumer_dispatch import _setup_verified_consumer
 
-_RELEASES = ("v0.6.1", "v0.6.5")
+_RELEASES = ("v0.6.1", "v0.6.5", "v0.7.0")
 _CREATED = "2026-11-21T00:00:00+00:00"
 _V1_STORE_VERSION = 1
 

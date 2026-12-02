@@ -58,7 +58,7 @@ from tests.integration.helpers import FROZEN_START_OF_DAY
 from tests.integration.helpers import FROZEN_TIME
 from tests.integration.test_verified_consumer_dispatch import _setup_verified_consumer
 
-_RELEASES = ("v0.6.1", "v0.6.5")
+_RELEASES = ("v0.6.1", "v0.6.5", "v0.7.0")
 _RC_ENTRY_ID = "consumer-rc"
 _KM_ENTRY_ID = "consumer-km"
 _SLOT = 21
