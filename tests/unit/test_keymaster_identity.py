@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from importlib import import_module
+import logging
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -26,6 +27,7 @@ from custom_components.rental_control.keymaster_identity import (
 )
 from custom_components.rental_control.keymaster_identity import reset_capabilities_ready
 from custom_components.rental_control.keymaster_identity import resolve_capability
+from custom_components.rental_control.keymaster_identity import slot_value_observable
 
 from tests.fixtures.keymaster_releases import artifact_paths
 from tests.fixtures.keymaster_releases import import_keymaster_release
@@ -334,6 +336,189 @@ async def test_child_reset_requires_live_same_slot_override_and_controls(
     )
 
 
+@pytest.mark.parametrize(
+    ("property_key", "state", "attributes", "observable"),
+    [
+        ("text.code_slots:21.name", "unknown", {}, True),
+        ("text.code_slots:21.pin", "unknown", {}, True),
+        ("datetime.code_slots:21.accesslimit_date_range_start", "unknown", {}, True),
+        ("datetime.code_slots:21.accesslimit_date_range_end", "unknown", {}, True),
+        ("text.code_slots:21.pin", "", {}, True),
+        ("switch.code_slots:21.enabled", "unknown", {}, False),
+        ("text.code_slots:21.pin", "unavailable", {}, False),
+        ("text.code_slots:21.pin", "unknown", {"restored": True}, False),
+        ("text.code_slots:21.pin", "unknown", {"masked": True}, False),
+        ("datetime.code_slots:21.accesslimit_date_range_end", "unavailable", {}, False),
+    ],
+)
+async def test_native_empty_slot_values_are_observable(
+    hass,
+    property_key: str,
+    state: str,
+    attributes: dict[str, Any],
+    observable: bool,
+) -> None:
+    """Keymaster's native-empty ``unknown`` reads as cleared, not unreadable."""
+    entry = _loaded_keymaster_entry(hass)
+    entity_id = _register_capability(hass, entry, property_key)
+    hass.states.async_set(entity_id, state, attributes)
+
+    result = resolve_capability(hass, entry.entry_id, property_key, generation=2)
+
+    assert slot_value_observable(result) is observable
+
+
+async def test_native_empty_child_text_still_requires_inheritance(hass) -> None:
+    """A child slot following its parent cannot read native-empty as its own."""
+    parent = _loaded_keymaster_entry(hass, "km-parent")
+    child = _loaded_keymaster_entry(
+        hass, "km-child", data={"parent_entry_id": parent.entry_id}
+    )
+    _register_capability(hass, child, "text.code_slots:21.name", state="unknown")
+    _register_capability(
+        hass, child, "switch.code_slots:21.override_parent", state="off"
+    )
+
+    result = resolve_capability(
+        hass, child.entry_id, "text.code_slots:21.name", generation=1
+    )
+
+    assert result.status is CapabilityStatus.INHERITED_UNAVAILABLE
+    assert not slot_value_observable(result)
+
+
+def _install_masked_slots(hass, entry_id: str, masked: object) -> None:
+    """Install a Keymaster-shaped coordinator exposing ``masked_code_slots``."""
+    kmlock = SimpleNamespace(masked_code_slots=masked)
+    hass.data["keymaster"] = {
+        "coordinator": SimpleNamespace(kmlocks={entry_id: kmlock})
+    }
+
+
+@pytest.mark.parametrize("state", ["unknown", ""])
+@pytest.mark.parametrize(
+    "property_key",
+    [
+        "text.code_slots:21.name",
+        "text.code_slots:21.pin",
+        "datetime.code_slots:21.accesslimit_date_range_start",
+    ],
+)
+async def test_masked_keymaster_slot_is_unreadable(
+    hass, property_key: str, state: str
+) -> None:
+    """An empty-looking value on a slot Keymaster masked may hide a live code."""
+    entry = _loaded_keymaster_entry(hass)
+    entity_id = _register_capability(hass, entry, property_key)
+    hass.states.async_set(entity_id, state)
+    _install_masked_slots(hass, entry.entry_id, {21})
+
+    result = resolve_capability(hass, entry.entry_id, property_key, generation=2)
+
+    assert result.status is CapabilityStatus.MASKED
+    assert not slot_value_observable(result)
+
+
+async def test_masked_probe_only_affects_masked_slots_and_empty_values(
+    hass,
+) -> None:
+    """Other slots and readable PINs on a masked slot stay observable."""
+    entry = _loaded_keymaster_entry(hass)
+    other = _register_capability(hass, entry, "text.code_slots:22.pin")
+    hass.states.async_set(other, "unknown")
+    local_pin = _register_capability(hass, entry, "text.code_slots:21.pin")
+    hass.states.async_set(local_pin, "1234")
+    _install_masked_slots(hass, entry.entry_id, {21})
+
+    assert (
+        resolve_capability(
+            hass, entry.entry_id, "text.code_slots:22.pin", generation=2
+        ).status
+        is CapabilityStatus.UNKNOWN_STATE
+    )
+    assert (
+        resolve_capability(
+            hass, entry.entry_id, "text.code_slots:21.pin", generation=2
+        ).status
+        is CapabilityStatus.READY
+    )
+
+
+@pytest.mark.parametrize(
+    "install",
+    [
+        pytest.param(lambda hass, entry_id: None, id="no-keymaster-data"),
+        pytest.param(
+            lambda hass, entry_id: hass.data.__setitem__("keymaster", ["odd"]),
+            id="non-mapping-data",
+        ),
+        pytest.param(
+            lambda hass, entry_id: hass.data.__setitem__(
+                "keymaster", {"coordinator": object()}
+            ),
+            id="no-kmlocks",
+        ),
+        pytest.param(
+            lambda hass, entry_id: hass.data.__setitem__(
+                "keymaster", {"coordinator": SimpleNamespace(kmlocks={})}
+            ),
+            id="lock-missing",
+        ),
+        pytest.param(
+            lambda hass, entry_id: _install_masked_slots(hass, entry_id, [21]),
+            id="list-not-set",
+        ),
+        pytest.param(
+            lambda hass, entry_id: _install_masked_slots(hass, entry_id, {"21"}),
+            id="string-slots",
+        ),
+        pytest.param(
+            lambda hass, entry_id: hass.data.__setitem__(
+                "keymaster",
+                {"coordinator": SimpleNamespace(kmlocks={entry_id: object()})},
+            ),
+            id="no-masked-attribute",
+        ),
+    ],
+)
+async def test_unusable_masked_probe_keeps_unknown_empty(hass, install) -> None:
+    """Without a recognisable private masked set, ``unknown`` still reads empty."""
+    entry = _loaded_keymaster_entry(hass)
+    entity_id = _register_capability(hass, entry, "text.code_slots:21.pin")
+    hass.states.async_set(entity_id, "unknown")
+    install(hass, entry.entry_id)
+
+    result = resolve_capability(
+        hass, entry.entry_id, "text.code_slots:21.pin", generation=2
+    )
+
+    assert result.status is CapabilityStatus.UNKNOWN_STATE
+    assert slot_value_observable(result)
+
+
+async def test_raising_masked_probe_keeps_unknown_empty(hass) -> None:
+    """A private Keymaster property that raises never breaks resolution."""
+
+    class _Coordinator:
+        """Coordinator whose lock mapping raises."""
+
+        @property
+        def kmlocks(self) -> dict[str, Any]:
+            """Raise like a half-initialised Keymaster coordinator."""
+            raise RuntimeError("not ready")
+
+    entry = _loaded_keymaster_entry(hass)
+    entity_id = _register_capability(hass, entry, "text.code_slots:21.pin")
+    hass.states.async_set(entity_id, "unknown")
+    hass.data["keymaster"] = {"coordinator": _Coordinator()}
+
+    result = resolve_capability(
+        hass, entry.entry_id, "text.code_slots:21.pin", generation=2
+    )
+
+    assert result.status is CapabilityStatus.UNKNOWN_STATE
+
+
 @pytest.mark.parametrize("release", _RELEASES)
 async def test_actual_keymaster_release_uses_same_identity_formula(
     hass,
@@ -478,3 +663,27 @@ async def test_actual_child_availability_does_not_authorize_reset(
         assert notifications.available
     finally:
         remove_imported_package(module_name)
+
+
+async def test_masked_probe_fallback_logs_once(
+    hass, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unusable private masked set is reported once at debug level."""
+    from custom_components.rental_control import keymaster_masked_slots
+
+    monkeypatch.setattr(keymaster_masked_slots, "_masked_probe_fallback_logged", False)
+    entry = _loaded_keymaster_entry(hass)
+    entity_id = _register_capability(hass, entry, "text.code_slots:21.pin")
+    hass.states.async_set(entity_id, "unknown")
+    caplog.set_level(logging.DEBUG, logger=keymaster_masked_slots.__name__)
+
+    for _ in range(2):
+        resolve_capability(hass, entry.entry_id, "text.code_slots:21.pin", generation=2)
+
+    messages = [
+        record
+        for record in caplog.records
+        if "masked code slot data unavailable" in record.getMessage()
+    ]
+    assert len(messages) == 1
+    assert messages[0].levelno == logging.DEBUG

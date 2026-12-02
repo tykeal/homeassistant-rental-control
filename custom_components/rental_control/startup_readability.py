@@ -23,6 +23,7 @@ from homeassistant.helpers.event import async_track_state_change_event
 from .const import COORDINATOR
 from .const import DOMAIN
 from .const import UNSUB_LISTENERS
+from .keymaster_identity import slot_value_observable
 from .keymaster_lifecycle import get_keymaster_lifecycle
 from .keymaster_operations import protected_registry_active
 from .keymaster_runtime import coordinator_keymaster_runtime_enabled
@@ -61,7 +62,7 @@ def _managed_slot_readability_entity_ids(
                 if (
                     resolution is None
                     or resolution.identity is None
-                    or not resolution.ready
+                    or not slot_value_observable(resolution)
                     or resolution.identity.slot != slot
                     or resolution.identity.keymaster_entry_id
                     != lifecycle.keymaster_entry_id
@@ -230,7 +231,7 @@ class _StartupReadabilityWatcher:
             return self.lifecycle_generation is None
         return lifecycle.generation == self.lifecycle_generation and all(
             (resolution := lifecycle.current.get(key)) is not None
-            and resolution.ready
+            and slot_value_observable(resolution)
             and resolution.entity_id == entity_id
             for entity_id in self.entity_ids
             for key in (self._property_key_for_entity(entity_id),)

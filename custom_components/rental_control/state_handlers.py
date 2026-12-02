@@ -19,6 +19,7 @@ from .const import DOMAIN
 from .keymaster_lifecycle import get_keymaster_lifecycle
 from .keymaster_operations import protected_registry_active
 from .keymaster_runtime import coordinator_keymaster_runtime_enabled
+from .state_handler_capabilities import fresh_slot_capabilities
 from .state_handler_models import VERIFIED_FEEDBACK_PROPERTIES
 from .state_handler_models import SlotStateSnapshot
 from .state_handler_models import StateChangeContext
@@ -128,7 +129,7 @@ def _resolve_context(
             ),
             None,
         )
-        if matched is None or not matched.ready or matched.identity is None:
+        if matched is None or matched.identity is None:
             return None
         property_key = matched.identity.property_key
         capability_identity = matched.identity
@@ -138,14 +139,9 @@ def _resolve_context(
         }:
             return None
         slot_num = matched.identity.slot
-        capability_entity_ids = {
-            key: resolution.entity_id
-            for key, resolution in current.items()
-            if resolution.identity is not None
-            and resolution.identity.slot == slot_num
-            and resolution.ready
-            and resolution.entity_id is not None
-        }
+        capability_entity_ids = fresh_slot_capabilities(hass, current, slot_num)
+        if capability_entity_ids.get(property_key) != entity_id:
+            return None
     else:
         slot_match = re.search(r"_code_slot_(\d+)_", entity_id)
         if slot_match is None:
@@ -200,12 +196,23 @@ def _context_is_current(context: StateChangeContext) -> bool:
         return lifecycle is None and context.lifecycle_generation is None
     if lifecycle is None or lifecycle.generation != context.lifecycle_generation:
         return False
-    current = lifecycle.current.get(context.property_key or "")
-    return (
-        current is not None
-        and current.ready
-        and current.entity_id == context.entity_id
-        and current.identity == context.capability_identity
+    property_key = context.property_key or ""
+    current = lifecycle.current.get(property_key)
+    if (
+        current is None
+        or current.entity_id != context.entity_id
+        or current.identity != context.capability_identity
+    ):
+        return False
+    captured = context.capability_entity_ids or {}
+    fresh = fresh_slot_capabilities(
+        context.hass,
+        lifecycle.current,
+        context.slot_num,
+        {*captured, property_key},
+    )
+    return fresh.get(property_key) == context.entity_id and all(
+        fresh.get(key) == entity_id for key, entity_id in captured.items()
     )
 
 

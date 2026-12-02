@@ -26,7 +26,9 @@ from .keymaster_identity import CapabilityRegistryIndex
 from .keymaster_identity import CapabilityResolution
 from .keymaster_identity import CapabilityStatus
 from .keymaster_identity import build_capability_identity
+from .keymaster_identity import is_native_empty_slot_value
 from .keymaster_identity import resolve_capability_identity
+from .keymaster_identity import supports_native_empty
 
 _EVENT_ENTITY_REGISTRY_UPDATED = er.EVENT_ENTITY_REGISTRY_UPDATED
 _ResolutionCallback = Callable[[int, Mapping[str, CapabilityResolution]], None]
@@ -208,19 +210,12 @@ class KeymasterEntityLifecycle:
         state_value = str(getattr(new_state, "state", "")).casefold()
         attributes = getattr(new_state, "attributes", {})
         identity = current.identity
-        is_slot_text = bool(
-            identity is not None
-            and identity.domain == "text"
-            and identity.property_key.startswith("text.code_slots:")
-            and identity.property_key.rsplit(".", maxsplit=1)[-1] in {"name", "pin"}
-        )
-        current_native_empty = (
-            is_slot_text and current.status is CapabilityStatus.UNKNOWN_STATE
-        )
+        native_empty_capable = supports_native_empty(identity)
+        current_native_empty = is_native_empty_slot_value(current)
         if not current.ready and not current_native_empty:
             self._invalidate_and_schedule()
             return
-        native_empty_text = is_slot_text and state_value == "unknown"
+        native_empty_value = native_empty_capable and state_value == "unknown"
         if (
             identity is not None
             and identity.property_key.endswith(".override_parent")
@@ -237,7 +232,7 @@ class KeymasterEntityLifecycle:
                 "masked",
                 "****",
             }
-            and not native_empty_text
+            and not native_empty_value
         )
         restored_state = (
             isinstance(attributes, Mapping) and attributes.get("restored") is True
@@ -245,12 +240,12 @@ class KeymasterEntityLifecycle:
         if unusable_state or restored_state:
             self._invalidate_and_schedule()
             return
-        if is_slot_text and (current_native_empty or native_empty_text):
-            self._refresh_native_text_resolution(current)
+        if native_empty_capable and (current_native_empty or native_empty_value):
+            self._refresh_native_empty_resolution(current)
 
     @callback
-    def _refresh_native_text_resolution(self, current: CapabilityResolution) -> None:
-        """Refresh only an exact live name/PIN empty-value transition in place."""
+    def _refresh_native_empty_resolution(self, current: CapabilityResolution) -> None:
+        """Refresh only an exact live native-empty slot transition in place."""
         identity = current.identity
         if identity is None:
             self._invalidate_and_schedule()

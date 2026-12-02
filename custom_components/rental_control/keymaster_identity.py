@@ -15,9 +15,11 @@ from typing import Mapping
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
+from homeassistant.core import State
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import slugify
 
+from .keymaster_masked_slots import slot_is_masked
 from .keymaster_version import KeymasterVersionDiagnosis as KeymasterVersionDiagnosis
 from .keymaster_version import KeymasterVersionStatus as KeymasterVersionStatus
 from .keymaster_version import diagnose_keymaster_version as diagnose_keymaster_version
@@ -36,6 +38,12 @@ _PROPERTY_SUFFIXES: Final = {
             "override_parent",
         }
     ),
+    "datetime": frozenset(
+        {"accesslimit_date_range_start", "accesslimit_date_range_end"}
+    ),
+}
+_NATIVE_EMPTY_PROPERTIES: Final = {
+    "text": frozenset({"name", "pin"}),
     "datetime": frozenset(
         {"accesslimit_date_range_start", "accesslimit_date_range_end"}
     ),
@@ -119,6 +127,67 @@ class CapabilityRegistryIndex:
                 {unique_id: tuple(entries) for unique_id, entries in mutable.items()}
             )
         )
+
+
+def supports_native_empty(identity: CapabilityIdentity | None) -> bool:
+    """Return whether Keymaster reports this property's empty value as unknown.
+
+    A cleared Keymaster slot stores no name, PIN or date range, so those
+    entities publish Home Assistant's ``unknown`` state for native ``None``.
+    """
+    if identity is None:
+        return False
+    match = _SLOT_PROPERTY.fullmatch(identity.property_key)
+    return bool(
+        match is not None
+        and identity.domain == match["domain"]
+        and match["property"] in _NATIVE_EMPTY_PROPERTIES.get(identity.domain, ())
+    )
+
+
+def is_native_empty_slot_value(resolution: CapabilityResolution) -> bool:
+    """Return whether a resolution is a live, exact native-empty slot value."""
+    return (
+        resolution.status is CapabilityStatus.UNKNOWN_STATE
+        and resolution.entity_id is not None
+        and supports_native_empty(resolution.identity)
+    )
+
+
+def slot_value_observable(resolution: CapabilityResolution) -> bool:
+    """Return whether a slot property's live state can be observed.
+
+    Native-empty values are observable as cleared; unavailable, restored,
+    masked, missing and other unresolved states remain unreadable.
+    """
+    return resolution.ready or is_native_empty_slot_value(resolution)
+
+
+def _live_state_status(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    identity: CapabilityIdentity,
+    state: State,
+) -> CapabilityStatus:
+    """Classify one live Keymaster entity state."""
+    if state.attributes.get("restored") is True:
+        return CapabilityStatus.RESTORED
+    if state.state == "unavailable":
+        return CapabilityStatus.UNAVAILABLE
+    if (
+        state.attributes.get("masked") is True
+        or state.state.casefold() in _MASKED_STATES
+    ):
+        return CapabilityStatus.MASKED
+    if state.state in {"unknown", ""} and supports_native_empty(identity):
+        # An empty-looking value on a masked slot may hide a live code.
+        if slot_is_masked(hass, entry.entry_id, identity.slot):
+            return CapabilityStatus.MASKED
+    if state.state == "unknown" and identity.domain != "button":
+        # A button's state is only its last-press time, so a never-pressed
+        # reset button reports ``unknown`` while remaining fully usable.
+        return CapabilityStatus.UNKNOWN_STATE
+    return CapabilityStatus.READY
 
 
 def build_capability_identity(
@@ -243,19 +312,7 @@ def _resolve_capability(
             registry_entry.entity_id,
             registry_entry.config_entry_id,
         )
-    if state.attributes.get("restored") is True:
-        status = CapabilityStatus.RESTORED
-    elif state.state == "unavailable":
-        status = CapabilityStatus.UNAVAILABLE
-    elif (
-        state.attributes.get("masked") is True
-        or state.state.casefold() in _MASKED_STATES
-    ):
-        status = CapabilityStatus.MASKED
-    elif state.state == "unknown":
-        status = CapabilityStatus.UNKNOWN_STATE
-    else:
-        status = CapabilityStatus.READY
+    status = _live_state_status(hass, entry, identity, state)
     boolean_state = (
         state.state == "on"
         if identity.domain == "switch" and state.state in {"on", "off"}
@@ -268,7 +325,11 @@ def _resolve_capability(
         registry_entry.config_entry_id,
         boolean_state,
     )
-    if result.ready and check_inheritance and _requires_parent_override(identity):
+    if (
+        (result.ready or is_native_empty_slot_value(result))
+        and check_inheritance
+        and _requires_parent_override(identity)
+    ):
         inherited_status = _child_inheritance_status(
             hass, entry, identity, registry_index
         )

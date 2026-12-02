@@ -22,6 +22,7 @@ from .const import DOMAIN
 from .const import UNSUB_LISTENERS
 from .keymaster_identity import CapabilityRegistryIndex
 from .keymaster_identity import resolve_capability_identity
+from .keymaster_identity import slot_value_observable
 from .keymaster_lifecycle import get_keymaster_lifecycle
 from .keymaster_operations import protected_registry_active
 from .keymaster_runtime import coordinator_keymaster_runtime_enabled
@@ -173,7 +174,7 @@ def _verified_listener_binding(lifecycle: Any, expected_generation: int | None):
     resolutions = tuple(
         resolution
         for resolution in lifecycle.current.values()
-        if resolution.ready
+        if slot_value_observable(resolution)
         and resolution.identity is not None
         and resolution.entity_id is not None
     )
@@ -225,7 +226,7 @@ def _verified_binding_is_current(
             registry_index=registry_index,
         )
         if (
-            not refreshed.ready
+            not slot_value_observable(refreshed)
             or refreshed.entity_id != resolution.entity_id
             or refreshed.identity != identity
         ):

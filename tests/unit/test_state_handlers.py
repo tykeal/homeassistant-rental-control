@@ -10,12 +10,14 @@ from datetime import UTC
 from datetime import datetime
 import logging
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock
 from unittest.mock import MagicMock
 
 import pytest
 
 from custom_components.rental_control import event_overrides as event_overrides_module
+from custom_components.rental_control import state_handler_capabilities
 from custom_components.rental_control import state_handlers
 from custom_components.rental_control import util
 from custom_components.rental_control.const import COORDINATOR
@@ -28,6 +30,46 @@ from custom_components.rental_control.keymaster_identity import (
     build_capability_identity,
 )
 from custom_components.rental_control.state_handlers import StateHandlerDeps
+
+
+@pytest.fixture(autouse=True)
+def fresh_resolutions(monkeypatch: pytest.MonkeyPatch) -> dict[str, CapabilityStatus]:
+    """Re-resolve the exact ``current`` mapping given, with status overrides."""
+    overrides: dict[str, CapabilityStatus] = {}
+    resolving: list[Any] = []
+    real_fresh = state_handler_capabilities.fresh_slot_capabilities
+
+    def fresh(hass, current, slot_num, keys=None):
+        """Expose the caller's ``current`` mapping to the fake resolver."""
+        resolving.append(current)
+        try:
+            return real_fresh(hass, current, slot_num, keys)
+        finally:
+            resolving.pop()
+
+    def resolve(_hass, identity, *, registry_index):
+        """Return the caller's cached resolution unless a test changes it."""
+        del registry_index
+        cached = next(
+            resolution
+            for resolution in resolving[-1].values()
+            if resolution.identity == identity
+        )
+        status = overrides.get(identity.property_key)
+        if status is None:
+            return cached
+        return CapabilityResolution(identity, status, cached.entity_id)
+
+    monkeypatch.setattr(
+        state_handler_capabilities,
+        "CapabilityRegistryIndex",
+        SimpleNamespace(build=lambda _hass: None),
+    )
+    monkeypatch.setattr(
+        state_handler_capabilities, "resolve_capability_identity", resolve
+    )
+    monkeypatch.setattr(state_handlers, "fresh_slot_capabilities", fresh)
+    return overrides
 
 
 def _verified_resolutions(*, name_ready: bool = True):
@@ -134,6 +176,46 @@ def test_verified_state_context_uses_exact_property_mapping(
     assert context.property_key == "text.code_slots:20.pin"
     assert context.capability_entity_ids == {
         key: resolution.entity_id for key, resolution in lifecycle.current.items()
+    }
+
+
+def test_verified_feedback_accepts_native_empty_slot_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cleared name/PIN reporting ``unknown`` still routes exact feedback."""
+    current = _verified_resolutions()
+    for property_key in ("text.code_slots:20.name", "text.code_slots:20.pin"):
+        current[property_key] = CapabilityResolution(
+            current[property_key].identity,
+            CapabilityStatus.UNKNOWN_STATE,
+            current[property_key].entity_id,
+        )
+    lifecycle = SimpleNamespace(generation=7, current=current)
+    monkeypatch.setattr(
+        state_handlers, "get_keymaster_lifecycle", lambda *_args: lifecycle
+    )
+    coordinator = MagicMock()
+    coordinator.config_entry.entry_id = "rc-entry"
+    coordinator.event_overrides = None
+    coordinator.keymaster_runtime_enabled = True
+    event = MagicMock()
+    event.data = {
+        "entity_id": "text.area_secret",
+        "new_state": SimpleNamespace(state="unknown"),
+    }
+    deps = StateHandlerDeps(
+        AsyncMock(),
+        logging.getLogger(__name__),
+        str,
+        lambda value, _limit: value,
+    )
+
+    context = state_handlers._resolve_context(MagicMock(), event, coordinator, "", deps)
+
+    assert context is not None
+    assert context.property_key == "text.code_slots:20.pin"
+    assert context.capability_entity_ids == {
+        key: resolution.entity_id for key, resolution in current.items()
     }
 
 
@@ -682,3 +764,71 @@ async def test_reservation_supersession_fences_queued_feedback_snapshot(
     assert final_override is not None
     assert final_override["start_time"] == new_start
     assert final_override["end_time"] == new_end
+
+
+@pytest.mark.parametrize("masked_when", [None, "before-event", "during-settle"])
+async def test_masked_slot_feedback_is_not_consumed_as_empty(
+    monkeypatch: pytest.MonkeyPatch,
+    fresh_resolutions: dict[str, CapabilityStatus],
+    masked_when: str | None,
+) -> None:
+    """Masking with unchanged ``unknown`` text never yields empty feedback."""
+    resolutions = _verified_resolutions()
+    for property_key in ("text.code_slots:20.name", "text.code_slots:20.pin"):
+        resolutions[property_key] = CapabilityResolution(
+            resolutions[property_key].identity,
+            CapabilityStatus.UNKNOWN_STATE,
+            resolutions[property_key].entity_id,
+        )
+    lifecycle = SimpleNamespace(generation=7, current=resolutions)
+    monkeypatch.setattr(
+        state_handlers, "get_keymaster_lifecycle", lambda *_args: lifecycle
+    )
+    coordinator = MagicMock()
+    coordinator.keymaster_runtime_enabled = True
+    coordinator.lockname = None
+    coordinator.config_entry.entry_id = "rc-entry"
+    coordinator.event_overrides = MagicMock()
+    coordinator.event_overrides.overrides = {}
+    coordinator.event_overrides.should_suppress_state_change.return_value = False
+    coordinator.event_overrides.async_update = AsyncMock()
+    coordinator.update_event_overrides = AsyncMock()
+    states = {
+        "switch.area_enabled": SimpleNamespace(state="on"),
+        "switch.area_dates": SimpleNamespace(state="off"),
+        "text.area_label": SimpleNamespace(state="unknown"),
+        "text.area_secret": SimpleNamespace(state="unknown"),
+    }
+    hass = MagicMock()
+    hass.data = {DOMAIN: {"rc-entry": {COORDINATOR: coordinator}}}
+    hass.states.get = states.get
+    event = MagicMock()
+    event.data = {
+        "entity_id": "switch.area_enabled",
+        "new_state": SimpleNamespace(state="on"),
+    }
+
+    def mask() -> None:
+        """Keymaster masks the slot without publishing a state change."""
+        for property_key in ("text.code_slots:20.name", "text.code_slots:20.pin"):
+            fresh_resolutions[property_key] = CapabilityStatus.MASKED
+
+    async def settle(_delay: float) -> None:
+        """Optionally mask the slot while feedback settles."""
+        if masked_when == "during-settle":
+            mask()
+
+    if masked_when == "before-event":
+        mask()
+    monkeypatch.setattr(util.asyncio, "sleep", settle)
+
+    await util.handle_state_change(hass, MagicMock(entry_id="rc-entry"), event)
+
+    consumed = (
+        coordinator.event_overrides.async_update.await_count
+        + coordinator.update_event_overrides.await_count
+    )
+    if masked_when is None:
+        assert consumed
+    else:
+        assert consumed == 0
