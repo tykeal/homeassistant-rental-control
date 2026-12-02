@@ -19,6 +19,7 @@ import pytest
 from custom_components.rental_control import util
 from custom_components.rental_control.coordinator import RentalControlCoordinator
 from custom_components.rental_control.coordinator_helpers import adoption_gate
+from custom_components.rental_control.event_overrides_helpers import shell_apply_clear
 from custom_components.rental_control.keymaster_identity import CapabilityStatus
 from custom_components.rental_control.keymaster_identity import resolve_capability
 from custom_components.rental_control.keymaster_lifecycle import get_keymaster_lifecycle
@@ -518,10 +519,11 @@ async def test_real_keymaster_clear_waits_for_sync_before_free(
 async def test_rc_reset_stays_pending_until_keymaster_confirms_free(
     hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Rental Control's own clear keeps its fence until Keymaster syncs.
+    """While occupancy is unconfirmed, a clear is neither confirmed nor repeated.
 
     The reset dispatch runs through the verified pending-clear intent into
     the packaged v0.7.0 ``reset_code_slot``; only the lock provider is faked.
+    Once Keymaster confirms the slot empty, the same clear completes.
     """
     coordinator, store, entity_ids = await _setup(hass, tmp_path, real_runtime=True)
     runtime = hass.data[KEYMASTER_TEXT_FIXTURE]
@@ -557,7 +559,12 @@ async def test_rc_reset_stays_pending_until_keymaster_confirms_free(
     presses: list[str] = []
 
     async def keymaster_reset_button(call) -> None:
-        """Run the packaged reset; its follow-up provider sync is deferred."""
+        """Run the packaged reset with its provider refresh deferred.
+
+        Keymaster's own button uses ``defer_refresh=False``. Deferring here
+        deliberately holds the window before a provider sync reports
+        occupancy; not every real reset necessarily has that window.
+        """
         presses.append(call.data["entity_id"])
         await manager.reset_code_slot(_KM_ENTRY_ID, _SLOT, defer_refresh=True)
         manager.async_schedule_keymaster_notifications([_KM_ENTRY_ID])
@@ -603,11 +610,32 @@ async def test_rc_reset_stays_pending_until_keymaster_confirms_free(
     assert _SLOT in overrides.pending_clear_slots
     await _assert_unreadable(hass, _UNCONFIRMED)
 
-    # A retry before sync neither confirms nor repeats the reset.
+    # A retry before sync is refused while preparing its verified intent,
+    # so it neither reaches the preflight read nor repeats the reset.
+    prepared: list[Any] = []
+    preflights: list[int] = []
+    original_prepare = shell_apply_clear.prepare_verified_intent
+    original_preflight = overrides._preflight_clear_result
+
+    async def recording_prepare(*args: Any, **kwargs: Any) -> Any:
+        """Record the verified pending-clear intent preparation result."""
+        intent = await original_prepare(*args, **kwargs)
+        prepared.append(intent)
+        return intent
+
+    async def recording_preflight(*args: Any, **kwargs: Any) -> Any:
+        """Record whether the clear preflight read was reached."""
+        preflights.append(_SLOT)
+        return await original_preflight(*args, **kwargs)
+
+    monkeypatch.setattr(shell_apply_clear, "prepare_verified_intent", recording_prepare)
+    monkeypatch.setattr(overrides, "_preflight_clear_result", recording_preflight)
     retry = await overrides._apply_clear(
         coordinator, _SLOT, owner_identity_key=_OWNER_IDENTITY, preflight_read=True
     )
     assert retry.unconfirmed and not retry.confirmed
+    assert prepared == [None]
+    assert preflights == []
     assert len(presses) == 1
     provider.async_clear_usercode.assert_awaited_once()
     assert pending_clear_fences() == fence
@@ -620,6 +648,9 @@ async def test_rc_reset_stays_pending_until_keymaster_confirms_free(
     )
 
     assert done.confirmed
+    # Confirmed empty now admits the intent and the preflight read resolves it.
+    assert len(prepared) == 2 and prepared[1] is not None
+    assert preflights == [_SLOT]
     assert len(presses) == 1
     provider.async_clear_usercode.assert_awaited_once()
     assert pending_clear_fences() == []
