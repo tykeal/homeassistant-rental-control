@@ -22,6 +22,9 @@ from custom_components.rental_control.coordinator_helpers import adoption_gate
 from custom_components.rental_control.keymaster_identity import CapabilityStatus
 from custom_components.rental_control.keymaster_identity import resolve_capability
 from custom_components.rental_control.keymaster_lifecycle import get_keymaster_lifecycle
+from custom_components.rental_control.keymaster_operations import (
+    async_prepare_verified_operation_intent,
+)
 from custom_components.rental_control.reconciliation import SlotStatus
 from custom_components.rental_control.state_handler_capabilities import (
     fresh_slot_capabilities,
@@ -29,6 +32,7 @@ from custom_components.rental_control.state_handler_capabilities import (
 
 from tests.integration.test_verified_consumer_dispatch import _CODE
 from tests.integration.test_verified_consumer_dispatch import _KM_ENTRY_ID
+from tests.integration.test_verified_consumer_dispatch import _OWNER_IDENTITY
 from tests.integration.test_verified_consumer_dispatch import _RC_ENTRY_ID
 from tests.integration.test_verified_consumer_dispatch import _RELEASES
 from tests.integration.test_verified_consumer_dispatch import _SLOT
@@ -312,8 +316,51 @@ async def test_feedback_rechecks_occupancy_before_clearing_live_code(
 
     The PIN event reports a confirmed empty PIN. Only the occupancy
     attributes change, either while the handler settles or while its update
-    waits on the override lock.
+    waits on the override lock. The real lifecycle listener sees the change.
     """
+    await _run_occupancy_feedback(
+        hass, tmp_path, monkeypatch, change_at, in_use, stale_lifecycle=False
+    )
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize("change_at", ("settle", "override-lock"))
+@pytest.mark.parametrize(
+    "in_use",
+    (
+        pytest.param(False, id="confirmed-control"),
+        pytest.param(None, id="unsynced"),
+        pytest.param(True, id="in-use"),
+    ),
+)
+async def test_feedback_fresh_occupancy_check_beats_stale_lifecycle(
+    hass,
+    tmp_path: Path,
+    change_at: str,
+    in_use: bool | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The feedback guard's own fresh read blocks a stale native-empty PIN.
+
+    Lifecycle invalidation is suppressed for the event window, so the cached
+    snapshot and generation still say the PIN is a readable empty value. Only
+    the fresh resolution of the real HA entity can see the new occupancy.
+    """
+    await _run_occupancy_feedback(
+        hass, tmp_path, monkeypatch, change_at, in_use, stale_lifecycle=True
+    )
+
+
+async def _run_occupancy_feedback(
+    hass,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    change_at: str,
+    in_use: bool | None,
+    *,
+    stale_lifecycle: bool,
+) -> None:
+    """Change only occupancy during PIN feedback and check the live code."""
     coordinator, _store, entity_ids = await _setup(hass, tmp_path)
     hass.states.async_set(entity_ids[f"switch.code_slots:{_SLOT}.enabled"], "on")
     await _keymaster_sync(hass, name="Visitor")
@@ -341,6 +388,15 @@ async def test_feedback_rechecks_occupancy_before_clearing_live_code(
         return accepted
 
     monkeypatch.setattr(overrides, "async_update", recording_update)
+    lifecycle = _lifecycle(hass)
+    generation = lifecycle.generation
+    if stale_lifecycle:
+
+        def keep_stale_snapshot(*_args: Any) -> None:
+            """Drop lifecycle invalidation so the cached snapshot stays stale."""
+
+        for name in ("_invalidate_and_schedule", "_refresh_native_empty_resolution"):
+            monkeypatch.setattr(lifecycle, name, keep_stale_snapshot)
     original_deps = util._state_deps()
 
     async def settle(_delay: float) -> None:
@@ -376,6 +432,17 @@ async def test_feedback_rechecks_occupancy_before_clearing_live_code(
     await hass.async_block_till_done()
 
     assert hass.states.get(pin_id).attributes["in_use"] is in_use
+    if stale_lifecycle:
+        assert lifecycle.generation == generation
+        assert lifecycle.current[_PIN_KEY].status is CapabilityStatus.UNKNOWN_STATE
+        fresh = resolve_capability(hass, _KM_ENTRY_ID, _PIN_KEY, generation=generation)
+        assert fresh.status is (
+            CapabilityStatus.UNKNOWN_STATE
+            if in_use is False
+            else _UNCONFIRMED
+            if in_use is None
+            else _MASKED
+        )
     if in_use is False:
         assert updates == [("", retained_name, True)]
         assert overrides.overrides[_SLOT]["slot_code"] == ""
@@ -444,6 +511,126 @@ async def test_real_keymaster_clear_waits_for_sync_before_free(
         "in_use": False,
         "pin_unreadable": False,
     }
+    await _assert_free(hass)
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_rc_reset_stays_pending_until_keymaster_confirms_free(
+    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rental Control's own clear keeps its fence until Keymaster syncs.
+
+    The reset dispatch runs through the verified pending-clear intent into
+    the packaged v0.7.0 ``reset_code_slot``; only the lock provider is faked.
+    """
+    coordinator, store, entity_ids = await _setup(hass, tmp_path, real_runtime=True)
+    runtime = hass.data[KEYMASTER_TEXT_FIXTURE]
+    manager, kmlock = runtime.manager, runtime.lock
+    provider = kmlock.provider
+    pin_id = entity_ids[_PIN_KEY]
+    hass.states.async_set(entity_ids[f"switch.code_slots:{_SLOT}.enabled"], "on")
+
+    async def lock_reports(*, code: str | None, in_use: bool) -> None:
+        """Feed one provider usercode report through Keymaster's sync."""
+        await manager._sync_usercode(
+            kmlock, runtime.code_slot(slot_num=_SLOT, code=code, in_use=in_use)
+        )
+        manager.async_schedule_keymaster_notifications([_KM_ENTRY_ID])
+        await hass.async_block_till_done()
+
+    kmlock.code_slots[_SLOT].name = "Guest"
+    await lock_reports(code=_CODE, in_use=True)
+    assert hass.states.get(pin_id).state == _CODE
+    assert _occupancy(hass, pin_id) == {"in_use": True, "pin_unreadable": False}
+    allocation = await async_prepare_verified_operation_intent(
+        hass,
+        _RC_ENTRY_ID,
+        slot=_SLOT,
+        owner_identity_key=_OWNER_IDENTITY,
+        required_properties=(
+            f"switch.code_slots:{_SLOT}.enabled",
+            f"text.code_slots:{_SLOT}.pin",
+            f"text.code_slots:{_SLOT}.name",
+        ),
+    )
+    assert allocation is not None
+    presses: list[str] = []
+
+    async def keymaster_reset_button(call) -> None:
+        """Run the packaged reset; its follow-up provider sync is deferred."""
+        presses.append(call.data["entity_id"])
+        await manager.reset_code_slot(_KM_ENTRY_ID, _SLOT, defer_refresh=True)
+        manager.async_schedule_keymaster_notifications([_KM_ENTRY_ID])
+        await asyncio.sleep(0)
+
+    hass.services.async_register("button", "press", keymaster_reset_button)
+    original_deps = util._keymaster_deps
+    monkeypatch.setattr(
+        util,
+        "_keymaster_deps",
+        lambda: replace(original_deps(), sleep=_immediate_sleep),
+    )
+    overrides = coordinator.event_overrides
+    reservation = _reservation()
+    overrides._overrides[_SLOT] = overrides._override_dict(
+        _CODE, "Guest", reservation.start, reservation.end
+    )
+
+    def pending_clear_fences() -> list[dict[str, Any]]:
+        """Return the durable pending-clear fences for the managed slot."""
+        loaded = store.loaded_result
+        assert loaded is not None and loaded.data is not None
+        return [
+            fence
+            for fence in loaded.data["pending_fences"]
+            if fence["fence_type"] == "pending_clear" and fence["slot"] == _SLOT
+        ]
+
+    result = await overrides._apply_clear(
+        coordinator, _SLOT, owner_identity_key=_OWNER_IDENTITY
+    )
+    await hass.async_block_till_done()
+
+    # The real reset cleared the lock, but Keymaster has not synced occupancy.
+    assert presses == [entity_ids[f"button.code_slots:{_SLOT}.reset"]]
+    provider.async_clear_usercode.assert_awaited_once_with(_SLOT)
+    assert hass.states.get(pin_id).state == "unknown"
+    assert _occupancy(hass, pin_id) == {"in_use": None, "pin_unreadable": False}
+    assert result.unconfirmed and not result.confirmed
+    fence = pending_clear_fences()
+    assert len(fence) == 1
+    assert fence[0]["original_km_entry_id"] == allocation.keymaster_entry_id
+    assert _SLOT in overrides.pending_clear_slots
+    await _assert_unreadable(hass, _UNCONFIRMED)
+
+    # A retry before sync neither confirms nor repeats the reset.
+    retry = await overrides._apply_clear(
+        coordinator, _SLOT, owner_identity_key=_OWNER_IDENTITY, preflight_read=True
+    )
+    assert retry.unconfirmed and not retry.confirmed
+    assert len(presses) == 1
+    provider.async_clear_usercode.assert_awaited_once()
+    assert pending_clear_fences() == fence
+    assert _SLOT in overrides.pending_clear_slots
+
+    await lock_reports(code=None, in_use=False)
+    assert _occupancy(hass, pin_id) == {"in_use": False, "pin_unreadable": False}
+    done = await overrides._apply_clear(
+        coordinator, _SLOT, owner_identity_key=_OWNER_IDENTITY, preflight_read=True
+    )
+
+    assert done.confirmed
+    assert len(presses) == 1
+    provider.async_clear_usercode.assert_awaited_once()
+    assert pending_clear_fences() == []
+    assert _SLOT not in overrides.pending_clear_slots
+    loaded = store.loaded_result
+    assert loaded is not None and loaded.data is not None
+    assert any(
+        tombstone["fence_id"] == fence[0]["fence_id"]
+        and tombstone["resolution_kind"] == "clear_confirmed"
+        for tombstone in loaded.data["tombstones"]
+    )
     await _assert_free(hass)
 
 
