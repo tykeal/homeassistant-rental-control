@@ -22,6 +22,7 @@ from . import adoption
 from . import adoption_reports
 from . import diagnostics
 from . import issuance
+from . import lock_holds
 from . import protection_gate
 from . import recovery
 from .allocator_lifecycle import AllocatorLifecycleMixin
@@ -89,6 +90,10 @@ class DoorCodeAllocator(AllocatorLifecycleMixin):
         self._registry_missing = False
         self._gate_warning_sent = False
         self._reported_identity_mismatches: set[tuple[str, str, str]] = set()
+        # Entries that have read their lock in full in this process, and
+        # the holds placed on a lock by an entry that has not (lock_holds).
+        self._observed_locks: dict[str, ObservedLock] = {}
+        self._lock_holds: dict[str, tuple[float, bool]] = {}
         self._conflict_verdicts: dict[str, adoption_reports.ConflictVerdict] = {}
 
     async def async_load(self) -> None:
@@ -304,7 +309,8 @@ class DoorCodeAllocator(AllocatorLifecycleMixin):
         return issuance.allocate_request(self, request)
 
     def _warn_if_gate_expired(self) -> None:
-        """Warn once when the adoption gate remains closed past its deadline."""
+        """Warn once when the adoption gate or a lock hold outlasts its deadline."""
+        lock_holds.report_lock_holds(self)
         if (
             not self._pending_adoption
             or self._gate_deadline == 0.0

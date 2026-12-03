@@ -62,6 +62,8 @@ class AllocatorLifecycleMixin(ABC):
     _gate_warning_sent: bool
     _reported_identity_mismatches: set[tuple[str, str, str]]
     _conflict_verdicts: dict[str, adoption_reports.ConflictVerdict]
+    _observed_locks: dict[str, ObservedLock]
+    _lock_holds: dict[str, tuple[float, bool]]
 
     @abstractmethod
     def _rekey_unlocked(self, old_key: str, new_key: str) -> bool:
@@ -216,6 +218,7 @@ class AllocatorLifecycleMixin(ABC):
         self._pending_adoption.discard(entry_id)
         self._pending_adoption_slots.pop(entry_id, None)
         self._adopted_locks.pop(entry_id, None)
+        self._observed_locks.pop(entry_id, None)
         if not self._pending_adoption:
             self._gate_deadline = 0.0
             self._gate_warning_sent = False
@@ -228,6 +231,7 @@ class AllocatorLifecycleMixin(ABC):
         self._pending_adoption_slots.pop(entry_id, None)
         self._readoption_barriers.pop(entry_id, None)
         self._adopted_locks.pop(entry_id, None)
+        self._observed_locks.pop(entry_id, None)
         if not self._pending_adoption:
             self._gate_deadline = 0.0
             self._gate_warning_sent = False
