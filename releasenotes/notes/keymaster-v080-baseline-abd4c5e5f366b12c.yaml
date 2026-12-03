@@ -1,6 +1,0 @@
----
-upgrade:
-  - |
-    Keymaster v0.8.0 or newer is now the tested minimum. With an older
-    Keymaster, Home Assistant shows a Repair; Rental Control keeps
-    working.
