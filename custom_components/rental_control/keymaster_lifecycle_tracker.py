@@ -28,6 +28,7 @@ from .keymaster_identity import CapabilityStatus
 from .keymaster_identity import build_capability_identity
 from .keymaster_identity import is_native_empty_slot_value
 from .keymaster_identity import resolve_capability_identity
+from .keymaster_identity import slot_value_observable
 from .keymaster_identity import supports_native_empty
 
 _EVENT_ENTITY_REGISTRY_UPDATED = er.EVENT_ENTITY_REGISTRY_UPDATED
@@ -211,8 +212,11 @@ class KeymasterEntityLifecycle:
         attributes = getattr(new_state, "attributes", {})
         identity = current.identity
         native_empty_capable = supports_native_empty(identity)
-        current_native_empty = is_native_empty_slot_value(current)
-        if not current.ready and not current_native_empty:
+        current_native_value = is_native_empty_slot_value(current) or (
+            native_empty_capable
+            and current.status is CapabilityStatus.OCCUPANCY_UNCONFIRMED
+        )
+        if not current.ready and not current_native_value:
             self._invalidate_and_schedule()
             return
         native_empty_value = native_empty_capable and state_value == "unknown"
@@ -243,12 +247,12 @@ class KeymasterEntityLifecycle:
         if unusable_state or restored_state:
             self._invalidate_and_schedule()
             return
-        if native_empty_capable and (current_native_empty or empty_value):
+        if native_empty_capable and (current_native_value or empty_value):
             self._refresh_native_empty_resolution(current)
 
     @callback
     def _refresh_native_empty_resolution(self, current: CapabilityResolution) -> None:
-        """Refresh only an exact live native-empty slot transition in place."""
+        """Refresh live slot readability without treating it as a new identity."""
         identity = current.identity
         if identity is None:
             self._invalidate_and_schedule()
@@ -257,12 +261,15 @@ class KeymasterEntityLifecycle:
         if fresh.entity_id != current.entity_id or fresh.status not in {
             CapabilityStatus.READY,
             CapabilityStatus.UNKNOWN_STATE,
+            CapabilityStatus.OCCUPANCY_UNCONFIRMED,
         }:
             self._invalidate_and_schedule()
             return
         resolutions = dict(self._resolutions)
         resolutions[identity.property_key] = fresh
         self._resolutions = MappingProxyType(resolutions)
+        if slot_value_observable(current) != slot_value_observable(fresh):
+            self._on_resolved(self._generation, self._resolutions)
 
     @callback
     def request_refresh(self) -> None:

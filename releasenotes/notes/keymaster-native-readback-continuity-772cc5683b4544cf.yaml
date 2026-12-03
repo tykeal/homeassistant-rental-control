@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: 2026 Andrew Grimberg <tykeal@bardicgrove.org>
+# SPDX-License-Identifier: Apache-2.0
+
+---
+fixes:
+  - |
+    Fix stale-token warnings and discarded booking confirmations when
+    Keymaster 0.8 briefly reports an empty slot's occupancy as unconfirmed
+    during a normal booking write.
