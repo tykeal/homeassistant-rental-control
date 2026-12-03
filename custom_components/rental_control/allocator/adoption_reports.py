@@ -15,6 +15,7 @@ from __future__ import annotations
 from collections.abc import Collection
 from collections.abc import Sequence
 from functools import partial
+import hashlib
 import logging
 import sys
 from typing import TYPE_CHECKING
@@ -255,9 +256,16 @@ def _announce_conflict(
     )
 
 
-def identity_mismatch_notification_id(observed_ref: str) -> str:
-    """Return the persistent notification id for one identity mismatch."""
-    return f"{_CONFLICT_NOTIFICATION_ID}_identity_{observed_ref}"
+def identity_mismatch_notification_id(
+    entry_id: str, identity_key: str, observed_ref: str
+) -> str:
+    """Return the persistent notification id for one booking's mismatch.
+
+    Each booking gets its own notification, because the text names its
+    slot; the booking is hashed so the id carries no booking identity.
+    """
+    booking = hashlib.sha256(f"{entry_id}:{identity_key}".encode()).hexdigest()[:8]
+    return f"{_CONFLICT_NOTIFICATION_ID}_identity_{observed_ref}_{booking}"
 
 
 def report_identity_mismatch(
@@ -308,7 +316,7 @@ def report_identity_mismatch(
             "details."
         ),
         title=f"{NAME} code registry identity mismatch",
-        notification_id=identity_mismatch_notification_id(observed_ref),
+        notification_id=identity_mismatch_notification_id(*mismatch),
     )
 
 
@@ -320,8 +328,7 @@ def clear_identity_mismatches(
     ``identity_keys`` holds the booking's current and earlier
     fingerprints, so a report made before the booking was rekeyed is
     forgotten too. A later mismatch for the booking is then reported
-    afresh. A notification is withdrawn only once no other booking's
-    unresolved mismatch still shares its observed code_ref.
+    afresh, and the resolved reports' notifications are withdrawn.
     """
     reported = getattr(allocator, "_reported_identity_mismatches", None)
     if not reported:
@@ -334,14 +341,13 @@ def clear_identity_mismatches(
     if not resolved:
         return
     reported -= resolved
-    still_open = {observed_ref for _entry, _identity, observed_ref in reported}
-    for observed_ref in {mismatch[2] for mismatch in resolved} - still_open:
+    for mismatch in resolved:
         after_commit(
             allocator,
             partial(
                 async_dismiss,
                 allocator.hass,
-                identity_mismatch_notification_id(observed_ref),
+                identity_mismatch_notification_id(*mismatch),
             ),
         )
 

@@ -973,7 +973,9 @@ async def test_identity_mismatch_warns_again_for_new_mismatch(
 
     await allocator.async_adopt(_mismatch_request("1111"))
     assert sorted(dismissed) == sorted(
-        adoption_reports.identity_mismatch_notification_id(allocator.code_ref(code))
+        adoption_reports.identity_mismatch_notification_id(
+            "entry-a", "identity-a", allocator.code_ref(code)
+        )
         for code in ("2222", "3333")
     )
 
@@ -985,7 +987,7 @@ async def test_identity_mismatch_warns_again_for_new_mismatch(
 async def test_identity_mismatch_resolution_handles_rekeys_and_shared_refs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Resolution covers earlier fingerprints and keeps shared notices open."""
+    """Resolution covers earlier fingerprints and only its own notices."""
     dismissed: list[str] = []
     monkeypatch.setattr(allocator_module, "async_create", lambda *_a, **_k: None)
     monkeypatch.setattr(
@@ -1029,13 +1031,17 @@ async def test_identity_mismatch_resolution_handles_rekeys_and_shared_refs(
         )
     )
 
-    shared_id = adoption_reports.identity_mismatch_notification_id(
-        allocator.code_ref("2222")
+    old_id, shared_id = (
+        adoption_reports.identity_mismatch_notification_id(
+            "entry-a", identity, allocator.code_ref("2222")
+        )
+        for identity in ("identity-old", "identity-b")
     )
+    assert old_id != shared_id
     assert allocator._reported_identity_mismatches == {
         ("entry-a", "identity-b", allocator.code_ref("2222"))
     }
-    assert dismissed == []
+    assert dismissed == [old_id]
 
     await allocator.async_adopt(
         AdoptionRequest(
@@ -1047,7 +1053,7 @@ async def test_identity_mismatch_resolution_handles_rekeys_and_shared_refs(
             slot=2,
         )
     )
-    assert dismissed == [shared_id]
+    assert dismissed == [old_id, shared_id]
 
 
 async def test_mismatched_alias_rekeys_on_manual_code_change(
