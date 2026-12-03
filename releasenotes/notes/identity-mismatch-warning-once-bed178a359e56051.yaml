@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    A door code on the lock that differs from the code recorded for its
+    booking is now logged once, naming the entry, lock, slot and both
+    code_refs that the notification refers to, instead of on every refresh.
