@@ -710,6 +710,10 @@ feeds, [Bookings-Only Calendars](#bookings-only-calendars). Without
 Keymaster, the integration still provides calendars, sensors and door
 codes, for example to drive a lock from a blueprint.
 
+Rental Control supports Keymaster v0.8.0 or newer, and CI tests it
+against the latest Keymaster release. With an older Keymaster, Home
+Assistant shows a Repair noting the version is outside tested support.
+
 ### Calendar Triggers in Home Assistant 2026.11
 
 From Home Assistant 2026.11, `calendar.event_started` and
@@ -997,6 +1001,13 @@ Here are some examples of automations that work with Rental Control.
 This project uses [pytest](https://docs.pytest.org/) with
 [pytest-homeassistant](https://github.com/home-assistant/core/tree/dev/packages/pytest-homeassistant)
 for testing.
+
+The Keymaster tests run against real upstream release packages: the pinned
+v0.8.0 baseline and the latest Keymaster release. Pytest never downloads
+them. Fetch them once with `tests/fixtures/keymaster_releases.py` and point
+`RC_UPSTREAM_ARTIFACTS_DIR` at the result; the
+[fixture quickstart](specs/025-resolve-keymaster-entities/quickstart.md)
+has the exact commands. Fetch again to pick up a new Keymaster release.
 
 ```bash
 # Run all tests

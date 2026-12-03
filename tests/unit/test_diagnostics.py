@@ -271,7 +271,7 @@ async def test_diagnostics_report_allocator_and_slot_state(
         keymaster_status["capabilities"]["next_step"] == "wait_for_selected_keymaster"
     )
     assert keymaster_status["version"]["status"] == "unknown"
-    assert keymaster_status["version"]["support_floor"] == "v0.6.1"
+    assert keymaster_status["version"]["support_floor"] == "v0.8.0"
     assert keymaster_status["version"]["informational_only"] is True
     assert keymaster_status["protection"]["status"] == "unavailable"
     assert (

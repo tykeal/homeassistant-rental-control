@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import base64
 from email.message import Message
 from importlib import import_module
 from io import BytesIO
@@ -16,22 +17,30 @@ from typing import cast
 from unittest.mock import patch
 from urllib.error import HTTPError
 
+from awesomeversion import AwesomeVersion
 from homeassistant.util import slugify
 import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
+from custom_components.rental_control.keymaster_version import _KEYMASTER_VERSION_FLOOR
+
 from tests.fixtures import keymaster_releases
+from tests.fixtures.keymaster_releases import KEYMASTER_BASELINE
+from tests.fixtures.keymaster_releases import KEYMASTER_LATEST
+from tests.fixtures.keymaster_releases import KEYMASTER_TARGETS
+from tests.fixtures.keymaster_releases import LATEST_SIDECAR
 from tests.fixtures.keymaster_releases import FakeKeymasterProvider
 from tests.fixtures.keymaster_releases import artifact_paths
 from tests.fixtures.keymaster_releases import extract_legacy_rental_control
 from tests.fixtures.keymaster_releases import import_keymaster_entity_module
 from tests.fixtures.keymaster_releases import import_keymaster_release
 from tests.fixtures.keymaster_releases import import_legacy_registry_store
+from tests.fixtures.keymaster_releases import keymaster_release_version
 from tests.fixtures.keymaster_releases import remove_imported_package
 from tests.fixtures.keymaster_releases import synthetic_attestation_entries
 from tests.fixtures.keymaster_releases import verify_artifacts
 
-_RELEASES = ("v0.6.1", "v0.6.5", "v0.7.0", "v0.8.0")
+_RELEASES = KEYMASTER_TARGETS
 
 
 @pytest.fixture(scope="module")
@@ -78,12 +87,9 @@ async def test_packaged_keymaster_release_loads_and_uses_ha_slugify(
         ):
             entity = upstream_entity.KeymasterEntity(description)
         assert entity.unique_id == f"{entry.entry_id}_{slugify(property_key)}"
-        assert (
-            json.loads(
-                (tmp_path / release / "manifest.json").read_text(encoding="utf-8")
-            )["version"]
-            == release
-        )
+        assert json.loads(
+            (tmp_path / release / "manifest.json").read_text(encoding="utf-8")
+        )["version"] == keymaster_release_version(release)
     finally:
         remove_imported_package(module_name)
 
@@ -108,33 +114,23 @@ async def test_supported_package_import_characterizes_fake_provider_boundary(
         remove_imported_package(module_name)
 
 
-def test_v060_packaged_integration_exposes_missing_required_constant(
-    tmp_path: Path,
+def test_manifest_pins_one_baseline_at_the_runtime_support_floor() -> None:
+    """Pin only the v0.8.0 baseline and keep it equal to the runtime floor."""
+    manifest = keymaster_releases._read_manifest()
+
+    assert [package["version"] for package in manifest["keymaster"]] == ["v0.8.0"]
+    assert keymaster_release_version(KEYMASTER_BASELINE) == "v0.8.0"
+    assert AwesomeVersion("v0.8.0") == _KEYMASTER_VERSION_FLOOR
+    assert "latest" not in json.dumps(manifest)
+
+
+def test_latest_target_names_an_acquired_release_at_or_above_baseline(
     verified_artifact_paths: dict[str, Path],  # noqa: ARG001
 ) -> None:
-    """Characterize the official v0.6.0 asset's current import failure."""
-    with pytest.raises(ImportError, match="LARGE_LOCK_ACK_STORE_VERSION"):
-        import_keymaster_release(
-            "v0.6.0", tmp_path / "v0.6.0", "custom_components.keymaster"
-        )
+    """The generated latest record is a stable release no older than baseline."""
+    latest = AwesomeVersion(keymaster_release_version(KEYMASTER_LATEST))
 
-
-def test_release_pins_distinguish_supported_floor_from_rejected_package() -> None:
-    """Keep the broken v0.6.0 fixture separate from supported test releases."""
-    manifest = keymaster_releases._read_manifest()
-    support_status = {
-        package["version"]: package["support_status"]
-        for package in manifest["keymaster"]
-    }
-
-    assert support_status == {
-        "v0.6.0": "rejected-import-characterization",
-        "v0.6.1": "supported",
-        "v0.6.5": "supported",
-        "v0.7.0": "supported",
-        "v0.8.0": "supported",
-    }
-    assert _RELEASES == ("v0.6.1", "v0.6.5", "v0.7.0", "v0.8.0")
+    assert latest >= AwesomeVersion(keymaster_release_version(KEYMASTER_BASELINE))
 
 
 def test_real_import_requirements_match_ha_component_manifests() -> None:
@@ -282,6 +278,133 @@ def test_annotated_tag_is_peeled_only_through_its_pinned_tag_object(
     assert keymaster_releases._tag_ref_commit("o/r", tag_ref, spec) is None
     lightweight = {"object": {"type": "commit", "sha": "commit-sha"}}
     assert keymaster_releases._tag_ref_commit("o/r", lightweight, {}) == "commit-sha"
+
+
+_LATEST_URL = (
+    "https://github.com/FutureTense/keymaster/releases/download/v9.9.9/keymaster.zip"
+)
+
+
+def _latest_responses(**changes: Any) -> dict[str, Any]:
+    """Return fake GitHub API documents for a stable latest Keymaster release."""
+    asset = {
+        "id": 2,
+        "name": "keymaster.zip",
+        "size": 10,
+        "digest": f"sha256:{'a' * 64}",
+        "browser_download_url": _LATEST_URL,
+    }
+    asset.update(changes.pop("asset", {}))
+    release = {
+        "id": 1,
+        "tag_name": "v9.9.9",
+        "draft": False,
+        "prerelease": False,
+        "assets": [asset],
+    }
+    release.update(changes)
+    hacs = base64.b64encode(json.dumps({"homeassistant": "2026.7.0"}).encode())
+    return {
+        "releases/latest": release,
+        "git/ref/tags/v9.9.9": {
+            "ref": "refs/tags/v9.9.9",
+            "object": {"type": "tag", "sha": "tag-sha"},
+        },
+        "git/tags/tag-sha": {"object": {"type": "commit", "sha": "commit-sha"}},
+        "contents/hacs.json?ref=commit-sha": {
+            "encoding": "base64",
+            "content": hacs.decode(),
+        },
+    }
+
+
+def _serve(monkeypatch: pytest.MonkeyPatch, responses: dict[str, Any]) -> None:
+    """Answer Keymaster API reads from ``responses`` without the network."""
+    prefix = "https://api.github.com/repos/FutureTense/keymaster/"
+
+    def read_url(url: str) -> bytes:
+        """Return the fake document for one Keymaster API path."""
+        assert url.startswith(prefix)
+        return json.dumps(responses[url.removeprefix(prefix)]).encode()
+
+    monkeypatch.setattr(keymaster_releases, "_read_url", read_url)
+
+
+def test_latest_release_resolves_digest_size_and_peeled_commit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Record the latest tag, its peeled commit and its published digest."""
+    _serve(monkeypatch, _latest_responses())
+
+    latest = keymaster_releases.resolve_latest_keymaster_release()
+
+    assert latest["tag"] == "v9.9.9"
+    assert latest["tag_commit"] == "commit-sha"
+    assert latest["url"] == _LATEST_URL
+    assert (latest["size"], latest["sha256"]) == (10, "a" * 64)
+    assert latest["homeassistant_minimum"] == "2026.7.0"
+
+
+@pytest.mark.parametrize(
+    "changes",
+    (
+        pytest.param({"prerelease": True}, id="prerelease"),
+        pytest.param({"draft": True}, id="draft"),
+        pytest.param({"tag_name": "main"}, id="non-release-tag"),
+        pytest.param({"assets": []}, id="no-asset"),
+        pytest.param({"asset": {"digest": None}}, id="no-digest"),
+        pytest.param({"asset": {"digest": "sha1:abc"}}, id="non-sha256-digest"),
+        pytest.param({"asset": {"size": 0}}, id="empty-size"),
+        pytest.param(
+            {"asset": {"browser_download_url": "https://example.com/km.zip"}},
+            id="foreign-url",
+        ),
+    ),
+)
+def test_latest_release_resolution_fails_closed(
+    monkeypatch: pytest.MonkeyPatch, changes: dict[str, Any]
+) -> None:
+    """Refuse a latest release without stable, digest-backed provenance."""
+    _serve(monkeypatch, _latest_responses(**changes))
+
+    with pytest.raises(ValueError, match="latest Keymaster"):
+        keymaster_releases.resolve_latest_keymaster_release()
+
+
+def test_latest_release_fails_closed_when_tag_ref_does_not_match(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Refuse a latest tag whose ref names a different tag."""
+    responses = _latest_responses()
+    responses["git/ref/tags/v9.9.9"]["ref"] = "refs/tags/v9.9.9-moved"
+    _serve(monkeypatch, responses)
+
+    with pytest.raises(ValueError, match="does not resolve to a commit"):
+        keymaster_releases.resolve_latest_keymaster_release()
+
+
+def test_artifact_verification_requires_the_latest_record(
+    tmp_path: Path,
+    verified_artifact_paths: dict[str, Path],
+) -> None:
+    """A directory without the generated latest record fails closed."""
+    for path in verified_artifact_paths.values():
+        (tmp_path / path.name).write_bytes(path.read_bytes())
+    assert not (tmp_path / LATEST_SIDECAR).exists()
+
+    with pytest.raises(FileNotFoundError, match=LATEST_SIDECAR):
+        verify_artifacts(tmp_path)
+
+
+def test_newer_keymaster_ha_minimum_is_named_in_probe_failures() -> None:
+    """A latest release needing newer HA than the probe lock says so plainly."""
+    note = keymaster_releases._homeassistant_requirement_note("2099.1.0")
+
+    assert "requires Home Assistant 2099.1.0" in note
+    assert "keymaster_import_probe" in note
+    assert "requires" not in keymaster_releases._homeassistant_requirement_note(
+        "2026.7.0"
+    )
 
 
 def test_github_token_is_scoped_to_exact_api_origin(

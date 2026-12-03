@@ -62,6 +62,7 @@ from custom_components.rental_control.keymaster_operations import (
     async_resolve_verified_clear_fence,
 )
 
+from tests.fixtures.keymaster_releases import KEYMASTER_TARGETS
 from tests.integration.test_verified_consumer_dispatch import _KM_ENTRY_ID
 from tests.integration.test_verified_consumer_dispatch import _OWNER_IDENTITY
 from tests.integration.test_verified_consumer_dispatch import _RC_ENTRY_ID
@@ -71,7 +72,7 @@ from tests.integration.test_verified_consumer_dispatch import (
 )
 from tests.integration.test_verified_consumer_dispatch import _setup_verified_consumer
 
-_RELEASES = ("v0.6.1", "v0.6.5", "v0.7.0")
+_RELEASES = KEYMASTER_TARGETS
 _CLEAR_PROPERTIES = (
     f"button.code_slots:{_SLOT}.reset",
     f"text.code_slots:{_SLOT}.name",

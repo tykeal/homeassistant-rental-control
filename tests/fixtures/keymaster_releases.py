@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 from contextlib import nullcontext
 from dataclasses import dataclass
 from dataclasses import field
@@ -19,6 +20,7 @@ import math
 import os
 from pathlib import Path
 from pathlib import PurePosixPath
+import re
 import sys
 import tempfile
 import time
@@ -35,6 +37,19 @@ import zipfile
 
 _MANIFEST = Path(__file__).with_name("upstream_artifacts.json")
 _ARTIFACT_ENV = "RC_UPSTREAM_ARTIFACTS_DIR"
+_KEYMASTER_REPOSITORY = "FutureTense/keymaster"
+_KEYMASTER_ASSET_NAME = "keymaster.zip"
+_PROBE_HOMEASSISTANT_VERSION = "2026.11.0"
+# The checked-in v0.8.0 pin is the tested minimum; "latest" is resolved from
+# GitHub's latest stable release by ``acquire`` and recorded only in the
+# generated artifact directory, never in the repository.
+KEYMASTER_BASELINE = "baseline"
+KEYMASTER_LATEST = "latest"
+KEYMASTER_TARGETS = (KEYMASTER_BASELINE, KEYMASTER_LATEST)
+LATEST_SIDECAR = "latest.json"
+_LATEST_FILENAME = "keymaster-latest.zip"
+_RELEASE_TAG = re.compile(r"v?\d+\.\d+\.\d+")
+_SHA256_DIGEST = re.compile(r"sha256:([0-9a-f]{64})")
 _TOKEN_ENV = "GH_TOKEN"
 _USER_AGENT = "homeassistant-rental-control-test-fixtures"
 _URL_TIMEOUT_SECONDS = 15
@@ -87,7 +102,14 @@ def _read_manifest() -> dict[str, Any]:
     data = json.loads(_MANIFEST.read_text(encoding="utf-8"))
     if data.get("schema_version") != 1:
         raise ValueError("unsupported upstream-artifact manifest")
+    if len(data.get("keymaster", ())) != 1:
+        raise ValueError("upstream-artifact manifest must pin one Keymaster baseline")
     return cast(dict[str, Any], data)
+
+
+def _baseline_spec(manifest: dict[str, Any]) -> dict[str, Any]:
+    """Return the single checked-in Keymaster baseline pin."""
+    return cast(dict[str, Any], manifest["keymaster"][0])
 
 
 def _is_github_api_origin(url: str) -> bool:
@@ -246,12 +268,19 @@ def _artifact_specs(manifest: dict[str, Any]) -> list[dict[str, Any]]:
     return specs
 
 
-def _write_verified_file(directory: Path, filename: str, data: bytes) -> Path:
-    """Atomically save bytes only after their pinned digest and size match."""
-    manifest = _read_manifest()
-    spec = next(
-        item for item in _artifact_specs(manifest) if item["filename"] == filename
-    )
+def _write_verified_file(
+    directory: Path,
+    filename: str,
+    data: bytes,
+    spec: dict[str, Any] | None = None,
+) -> Path:
+    """Atomically save bytes only after their expected digest and size match."""
+    if spec is None:
+        spec = next(
+            item
+            for item in _artifact_specs(_read_manifest())
+            if item["filename"] == filename
+        )
     if len(data) != spec["size"] or hashlib.sha256(data).hexdigest() != spec["sha256"]:
         raise ValueError(f"upstream artifact integrity check failed: {filename}")
     directory.mkdir(parents=True, exist_ok=True)
@@ -307,11 +336,7 @@ def verify_artifacts(directory: Path) -> dict[str, Path]:
                         raise ValueError("tagged-source Keymaster manifest mismatch")
                     if f"{prefix}/LICENSE" not in archive.namelist():
                         raise ValueError("tagged source archive is missing its license")
-                    package_spec = next(
-                        item
-                        for item in manifest["keymaster"]
-                        if item["tag"] == spec["tag"]
-                    )
+                    package_spec = _baseline_spec(manifest)
                     package_path = directory / package_spec["filename"]
                     with zipfile.ZipFile(package_path) as package_archive:
                         package_files = _zip_files(package_archive)
@@ -341,7 +366,57 @@ def verify_artifacts(directory: Path) -> dict[str, Path]:
         except (KeyError, json.JSONDecodeError, zipfile.BadZipFile) as err:
             raise ValueError(f"invalid upstream archive contents: {path.name}") from err
         verified[path.stem] = path
+    latest = _verify_latest_package(directory)
+    verified[latest.stem] = latest
     return verified
+
+
+def read_latest_sidecar(directory: Path) -> dict[str, Any]:
+    """Read the generated record of the acquired latest Keymaster release."""
+    path = directory / LATEST_SIDECAR
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"required upstream artifact is absent: {LATEST_SIDECAR}; "
+            "rerun keymaster_releases.py acquire"
+        )
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as err:
+        raise ValueError(f"invalid latest Keymaster record: {LATEST_SIDECAR}") from err
+    if (
+        not isinstance(data, dict)
+        or data.get("schema_version") != 1
+        or data.get("filename") != _LATEST_FILENAME
+        or not isinstance(data.get("tag"), str)
+        or not _RELEASE_TAG.fullmatch(data["tag"])
+        or not isinstance(data.get("size"), int)
+        or not isinstance(data.get("sha256"), str)
+        or not re.fullmatch(r"[0-9a-f]{64}", data["sha256"])
+    ):
+        raise ValueError(f"invalid latest Keymaster record: {LATEST_SIDECAR}")
+    return data
+
+
+def _verify_latest_package(directory: Path) -> Path:
+    """Verify the acquired latest package against its recorded release digest."""
+    spec = read_latest_sidecar(directory)
+    path: Path = directory / spec["filename"]
+    if not path.is_file():
+        raise FileNotFoundError(f"required upstream artifact is absent: {path.name}")
+    data = path.read_bytes()
+    if len(data) != spec["size"] or hashlib.sha256(data).hexdigest() != spec["sha256"]:
+        raise ValueError(f"upstream artifact integrity check failed: {path.name}")
+    try:
+        with zipfile.ZipFile(path) as archive:
+            _verify_zip_member_paths(archive)
+            if archive.testzip() is not None:
+                raise ValueError(f"invalid upstream archive: {path.name}")
+            release_manifest = json.loads(archive.read("manifest.json"))
+    except (KeyError, json.JSONDecodeError, zipfile.BadZipFile) as err:
+        raise ValueError(f"invalid upstream archive contents: {path.name}") from err
+    if release_manifest.get("version") != spec["tag"]:
+        raise ValueError(f"Keymaster version mismatch: {path.name}")
+    return path
 
 
 def _zip_files(archive: zipfile.ZipFile, *, prefix: str = "") -> dict[str, bytes]:
@@ -363,11 +438,34 @@ def artifact_paths() -> dict[str, Path]:
     return verify_artifacts(Path(directory))
 
 
-def extract_keymaster_release(version: str, destination: Path) -> Path:
-    """Extract one verified packaged Keymaster release into a test directory."""
-    manifest = _read_manifest()
-    spec = next(item for item in manifest["keymaster"] if item["version"] == version)
-    archive_path = artifact_paths()[Path(spec["filename"]).stem]
+def _keymaster_package_spec(release: str) -> dict[str, Any]:
+    """Map a ``baseline``/``latest`` target to its verified package record."""
+    if release == KEYMASTER_BASELINE:
+        return _baseline_spec(_read_manifest())
+    if release == KEYMASTER_LATEST:
+        directory = os.environ.get(_ARTIFACT_ENV)
+        if not directory:
+            raise RuntimeError(f"{_ARTIFACT_ENV} must point to pre-acquired fixtures")
+        return read_latest_sidecar(Path(directory))
+    raise ValueError(
+        f"unknown Keymaster target {release!r}; expected one of {KEYMASTER_TARGETS}"
+    )
+
+
+def keymaster_release_version(release: str) -> str:
+    """Return the concrete Keymaster tag a ``baseline``/``latest`` target names."""
+    return cast(str, _keymaster_package_spec(release)["tag"])
+
+
+def keymaster_package_path(release: str) -> Path:
+    """Return the verified packaged archive for a Keymaster target."""
+    spec = _keymaster_package_spec(release)
+    return artifact_paths()[Path(spec["filename"]).stem]
+
+
+def extract_keymaster_release(release: str, destination: Path) -> Path:
+    """Extract one verified packaged Keymaster target into a test directory."""
+    archive_path = keymaster_package_path(release)
     destination.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(archive_path) as archive:
         _verify_zip_member_paths(archive)
@@ -426,9 +524,9 @@ def _read_import_requirements() -> dict[str, str]:
 def _verify_authentic_import_environment() -> None:
     """Require the locked HA line and each manifest-pinned provider dependency."""
     homeassistant_version = importlib.metadata.version("homeassistant")
-    if homeassistant_version != "2026.11.0":
+    if homeassistant_version != _PROBE_HOMEASSISTANT_VERSION:
         raise RuntimeError(
-            "authentic Keymaster imports require HA 2026.11.0, "
+            f"authentic Keymaster imports require HA {_PROBE_HOMEASSISTANT_VERSION}, "
             f"found {homeassistant_version}"
         )
     requirements = _read_import_requirements()
@@ -441,15 +539,30 @@ def _verify_authentic_import_environment() -> None:
             )
 
 
-def probe_authentic_keymaster_import(version: str) -> None:
-    """Import a pinned package with real providers, or verify v0.6.0 rejection.
+def _homeassistant_requirement_note(minimum: Any) -> str:
+    """Describe a Keymaster HA minimum relative to the pinned probe HA line."""
+    if not isinstance(minimum, str) or not minimum:
+        return "Keymaster declares no Home Assistant minimum in hacs.json"
+    from awesomeversion import AwesomeVersion
+
+    if AwesomeVersion(minimum) > AwesomeVersion(_PROBE_HOMEASSISTANT_VERSION):
+        return (
+            f"Keymaster now requires Home Assistant {minimum}, newer than the "
+            f"pinned {_PROBE_HOMEASSISTANT_VERSION}; refresh "
+            "keymaster_import_probe.in/.lock and the project HA pin"
+        )
+    return f"Keymaster declares Home Assistant {minimum} or newer in hacs.json"
+
+
+def probe_authentic_keymaster_import(release: str) -> None:
+    """Import a verified baseline or latest package with real providers.
 
     Run this command in a fresh HA process with the exact optional integration
     requirements installed. The only namespace initialized here is
     ``custom_components``; no Keymaster/provider/constant module is replaced.
     """
-    if version not in {"v0.6.0", "v0.6.1"}:
-        raise ValueError("authentic import probe only covers v0.6.0 and v0.6.1")
+    if release not in KEYMASTER_TARGETS:
+        raise ValueError(f"authentic import probe only covers {KEYMASTER_TARGETS}")
     _verify_authentic_import_environment()
     module_name = "custom_components.keymaster"
     if any(
@@ -460,8 +573,10 @@ def probe_authentic_keymaster_import(version: str) -> None:
             "Keymaster modules were loaded before the fresh-process probe"
         )
 
+    release_spec = _keymaster_package_spec(release)
+    version = release_spec["tag"]
     package_root = extract_keymaster_release(
-        version, Path(tempfile.mkdtemp(prefix=f"keymaster-{version}-"))
+        release, Path(tempfile.mkdtemp(prefix=f"keymaster-{release}-"))
     )
     namespace = ModuleType("custom_components")
     namespace.__path__ = []
@@ -477,22 +592,17 @@ def probe_authentic_keymaster_import(version: str) -> None:
     sys.modules[module_name] = module
     try:
         spec.loader.exec_module(module)
-    except ImportError as error:
-        if (
-            version == "v0.6.0"
-            and "LARGE_LOCK_ACK_STORE_VERSION" in str(error)
-            and str(package_root / "const.py") in str(error)
-        ):
-            print(
-                "IMPORT=EXPECTED-REJECTION",
-                version,
-                "missing LARGE_LOCK_ACK_STORE_VERSION",
-                package_root / "const.py",
-            )
-            return
-        raise
-    if version == "v0.6.0":
-        raise RuntimeError("v0.6.0 unexpectedly imported successfully")
+    except Exception as error:
+        if release != KEYMASTER_LATEST:
+            raise
+        note = _homeassistant_requirement_note(
+            release_spec.get("homeassistant_minimum")
+        )
+        raise RuntimeError(
+            f"latest Keymaster {version} failed to import under the pinned "
+            f"Home Assistant {_PROBE_HOMEASSISTANT_VERSION} probe environment "
+            f"({note}): {error!r}"
+        ) from error
 
     provider_modules = (
         "custom_components.keymaster.providers",
@@ -506,7 +616,7 @@ def probe_authentic_keymaster_import(version: str) -> None:
         if not origin.is_relative_to(package_root.resolve()):
             raise RuntimeError(f"provider did not load from pinned package: {name}")
         provider_origins.append(origin)
-    print("IMPORT=PASS", version, module.__file__)
+    print("IMPORT=PASS", release, version, module.__file__)
     for origin in provider_origins:
         print("PROVIDER", origin)
 
@@ -610,10 +720,101 @@ def _tag_ref_commit(
     return commit
 
 
+def _keymaster_homeassistant_minimum(commit: str) -> str | None:
+    """Read the HA minimum Keymaster declares in hacs.json at one commit."""
+    url = (
+        f"https://api.github.com/repos/{_KEYMASTER_REPOSITORY}/contents/hacs.json"
+        f"?ref={commit}"
+    )
+    try:
+        metadata = json.loads(_read_url(url))
+    except HTTPError as error:
+        if error.code == 404:
+            return None
+        raise
+    if metadata.get("encoding") != "base64" or not isinstance(
+        metadata.get("content"), str
+    ):
+        raise ValueError("unexpected Keymaster hacs.json metadata")
+    minimum = json.loads(base64.b64decode(metadata["content"])).get("homeassistant")
+    return minimum if isinstance(minimum, str) and minimum else None
+
+
+def resolve_latest_keymaster_release() -> dict[str, Any]:
+    """Resolve Keymaster's latest stable release and its published digest.
+
+    GitHub's ``/releases/latest`` excludes drafts and prereleases. Fail closed
+    unless the release publishes exactly one package asset with an API-reported
+    sha256 digest and its tag resolves to a commit.
+    """
+    repository = _KEYMASTER_REPOSITORY
+    release = json.loads(
+        _read_url(f"https://api.github.com/repos/{repository}/releases/latest")
+    )
+    tag = release.get("tag_name")
+    if (
+        not isinstance(tag, str)
+        or not _RELEASE_TAG.fullmatch(tag)
+        or release.get("draft") is not False
+        or release.get("prerelease") is not False
+        or not isinstance(release.get("id"), int)
+    ):
+        raise ValueError(f"latest Keymaster release is not a stable tag: {tag!r}")
+    assets = [
+        asset
+        for asset in release.get("assets", [])
+        if asset.get("name") == _KEYMASTER_ASSET_NAME
+    ]
+    if len(assets) != 1:
+        raise ValueError(
+            f"latest Keymaster release {tag} must publish one {_KEYMASTER_ASSET_NAME}"
+        )
+    asset = assets[0]
+    digest = _SHA256_DIGEST.fullmatch(str(asset.get("digest") or ""))
+    if digest is None:
+        raise ValueError(f"latest Keymaster asset has no sha256 digest: {tag}")
+    url = f"https://github.com/{repository}/releases/download/{tag}/{_KEYMASTER_ASSET_NAME}"
+    size = asset.get("size")
+    if (
+        not isinstance(size, int)
+        or isinstance(size, bool)
+        or size <= 0
+        or not isinstance(asset.get("id"), int)
+        or asset.get("browser_download_url") != url
+    ):
+        raise ValueError(f"latest Keymaster release provenance mismatch: {tag}")
+
+    tag_ref = json.loads(
+        _read_url(f"https://api.github.com/repos/{repository}/git/ref/tags/{tag}")
+    )
+    target = tag_ref.get("object", {})
+    # Nothing is pinned for latest, so peel whichever tag object the ref names.
+    commit = (
+        _tag_ref_commit(repository, tag_ref, {"tag_object": target.get("sha")})
+        if tag_ref.get("ref") == f"refs/tags/{tag}"
+        else None
+    )
+    if commit is None:
+        raise ValueError(f"latest Keymaster tag does not resolve to a commit: {tag}")
+    return {
+        "schema_version": 1,
+        "repository": repository,
+        "tag": tag,
+        "tag_commit": commit,
+        "release_id": release["id"],
+        "asset_id": asset["id"],
+        "url": url,
+        "filename": _LATEST_FILENAME,
+        "size": size,
+        "sha256": digest.group(1),
+        "homeassistant_minimum": _keymaster_homeassistant_minimum(commit),
+    }
+
+
 def acquire_artifacts(directory: Path) -> dict[str, Path]:
     """Acquire pinned files after verifying GitHub release and commit metadata."""
     manifest = _read_manifest()
-    keymaster_repo = "FutureTense/keymaster"
+    keymaster_repo = _KEYMASTER_REPOSITORY
     rc_repo = "tykeal/homeassistant-rental-control"
     _verify_repository_license(keymaster_repo, "MIT")
     _verify_repository_license(rc_repo, "Apache-2.0")
@@ -663,6 +864,21 @@ def acquire_artifacts(directory: Path) -> dict[str, Path]:
             directory, legacy["filename"], _read_url(legacy["archive_url"])
         )
     )
+
+    latest = resolve_latest_keymaster_release()
+    latest["baseline_tag"] = _baseline_spec(manifest)["tag"]
+    acquired.append(
+        _write_verified_file(
+            directory, latest["filename"], _read_url(latest["url"]), latest
+        )
+    )
+    with tempfile.NamedTemporaryFile(
+        "w", dir=directory, delete=False, encoding="utf-8"
+    ) as temporary:
+        json.dump(latest, temporary, indent=2, sort_keys=True)
+        temporary.write("\n")
+        sidecar = Path(temporary.name)
+    sidecar.replace(directory / LATEST_SIDECAR)
     verify_artifacts(directory)
     return {path.stem: path for path in acquired}
 
@@ -676,10 +892,13 @@ def _main() -> None:
     verify = actions.add_parser("verify")
     verify.add_argument("--directory", type=Path, required=True)
     probe = actions.add_parser("probe-import")
-    probe.add_argument("--release", choices=("v0.6.0", "v0.6.1"), required=True)
+    probe.add_argument("--release", choices=KEYMASTER_TARGETS, required=True)
     args = parser.parse_args()
     if args.action == "acquire":
-        paths = acquire_artifacts(args.output_dir)
+        acquire_artifacts(args.output_dir)
+        latest = read_latest_sidecar(args.output_dir)
+        print("KEYMASTER_BASELINE", latest["baseline_tag"])
+        print("KEYMASTER_LATEST", latest["tag"], latest["sha256"])
     elif args.action == "verify":
         paths = verify_artifacts(args.directory)
         for path in paths.values():

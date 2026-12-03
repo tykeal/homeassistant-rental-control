@@ -100,12 +100,14 @@ from custom_components.rental_control.keymaster_version import (
     diagnose_keymaster_version,
 )
 
-from tests.fixtures.keymaster_releases import artifact_paths
+from tests.fixtures.keymaster_releases import KEYMASTER_BASELINE
+from tests.fixtures.keymaster_releases import KEYMASTER_TARGETS
 from tests.fixtures.keymaster_releases import import_keymaster_release
+from tests.fixtures.keymaster_releases import keymaster_package_path
 from tests.fixtures.keymaster_releases import remove_imported_package
 from tests.fixtures.stubs import stub_method
 
-_RELEASES = ("v0.6.1", "v0.6.5", "v0.7.0")
+_RELEASES = KEYMASTER_TARGETS
 _RC_ENTRY_ID = "consumer-rc"
 _KM_ENTRY_ID = "consumer-km"
 _SLOT = 21
@@ -163,7 +165,7 @@ async def test_verified_consumers_recheck_reservation_before_dispatch(
     )
 
     coordinator, store, entity_ids = await _setup_verified_consumer(
-        hass, tmp_path / ".storage", "v0.6.1"
+        hass, tmp_path / ".storage", KEYMASTER_BASELINE
     )
     events: list[dict[str, Any]] = []
     await _register_recording_services(hass, store, entity_ids, events)
@@ -265,7 +267,7 @@ async def test_verified_consumers_accept_their_own_feedback_echo(
     )
 
     coordinator, store, entity_ids = await _setup_verified_consumer(
-        hass, tmp_path / ".storage", "v0.6.1"
+        hass, tmp_path / ".storage", KEYMASTER_BASELINE
     )
     km_entry = hass.config_entries.async_get_entry(_KM_ENTRY_ID)
     assert km_entry is not None
@@ -379,7 +381,7 @@ async def test_verified_consumers_keep_replacement_written_after_dispatch(
     from custom_components.rental_control import event_overrides as module
 
     coordinator, store, entity_ids = await _setup_verified_consumer(
-        hass, tmp_path / ".storage", "v0.6.1"
+        hass, tmp_path / ".storage", KEYMASTER_BASELINE
     )
     events: list[dict[str, Any]] = []
     await _register_recording_services(hass, store, entity_ids, events)
@@ -433,7 +435,7 @@ async def test_verified_already_empty_clear_keeps_replacement(
 ) -> None:
     """The already-empty clear path must not free a replacement reservation."""
     coordinator, store, entity_ids = await _setup_verified_consumer(
-        hass, tmp_path / ".storage", "v0.6.1"
+        hass, tmp_path / ".storage", KEYMASTER_BASELINE
     )
     events: list[dict[str, Any]] = []
     await _register_recording_services(hass, store, entity_ids, events)
@@ -485,7 +487,7 @@ async def test_code_publication_is_withheld_only_while_selected_entry_is_removed
     )
 
     coordinator, _store, _entity_ids = await _setup_verified_consumer(
-        hass, tmp_path / ".storage", "v0.6.1"
+        hass, tmp_path / ".storage", KEYMASTER_BASELINE
     )
     assert coordinator_code_publication_allowed(coordinator)
     km_entry = hass.config_entries.async_get_entry(_KM_ENTRY_ID)
@@ -525,7 +527,7 @@ async def test_failed_refresh_withholds_cached_code_after_selection_removed(
     )
 
     coordinator, _store, _entity_ids = await _setup_verified_consumer(
-        hass, tmp_path / ".storage", "v0.6.1"
+        hass, tmp_path / ".storage", KEYMASTER_BASELINE
     )
     start = datetime.now(UTC) + timedelta(days=1)
     coordinator.unique_id = "consumer-unique"
@@ -794,7 +796,7 @@ KEYMASTER_TEXT_FIXTURE = "rental_control_test_keymaster_text_fixture"
 async def _setup_verified_consumer(
     hass,
     storage: Path,
-    release: str = "v0.6.1",
+    release: str = KEYMASTER_BASELINE,
     *,
     parented: bool = False,
     shared_owner: bool = False,
@@ -982,7 +984,7 @@ async def _setup_verified_consumer(
 
     entity_ids: dict[str, str] = {}
     module_name = "custom_components.keymaster"
-    assert f"keymaster-{release}" in artifact_paths()
+    assert keymaster_package_path(release).is_file()
     assert module_name not in sys.modules
     import_keymaster_release(release, storage.parent / release, module_name)
     try:
@@ -1644,8 +1646,8 @@ async def test_real_set_and_clear_consumers_acknowledge_before_exact_dispatch(
 @pytest.mark.parametrize(
     ("reported_version", "expected_status"),
     [
-        ("v0.6.0", KeymasterVersionStatus.OUTSIDE_SUPPORT),
-        ("v0.6.1+local", KeymasterVersionStatus.UNKNOWN),
+        ("v0.7.0", KeymasterVersionStatus.OUTSIDE_SUPPORT),
+        ("v0.8.0+local", KeymasterVersionStatus.UNKNOWN),
     ],
 )
 async def test_version_diagnosis_alone_does_not_block_real_set_consumer(
@@ -1713,8 +1715,8 @@ async def test_version_diagnosis_alone_does_not_block_real_set_consumer(
 @pytest.mark.parametrize(
     ("reported_version", "expected_status"),
     [
-        ("v0.6.0", KeymasterVersionStatus.OUTSIDE_SUPPORT),
-        ("v0.6.1+local", KeymasterVersionStatus.UNKNOWN),
+        ("v0.7.0", KeymasterVersionStatus.OUTSIDE_SUPPORT),
+        ("v0.8.0+local", KeymasterVersionStatus.UNKNOWN),
     ],
 )
 async def test_version_diagnosis_cannot_bypass_protective_unknown(
@@ -1783,8 +1785,8 @@ async def test_keymaster_diagnostics_separate_identity_capability_and_version(
         loader,
         "async_get_loaded_integration",
         lambda _hass, _domain: SimpleNamespace(
-            manifest={"version": "v0.6.1+local"},
-            version=AwesomeVersion("v0.6.1+local"),
+            manifest={"version": "v0.8.0+local"},
+            version=AwesomeVersion("v0.8.0+local"),
         ),
     )
 

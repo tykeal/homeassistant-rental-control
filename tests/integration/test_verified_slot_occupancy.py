@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Andrew Grimberg <tykeal@bardicgrove.org>
 # SPDX-License-Identifier: Apache-2.0
-"""Keymaster 0.7+ slot occupancy attributes gate empty verified reads."""
+"""Keymaster slot occupancy attributes gate empty verified reads."""
 
 from __future__ import annotations
 
@@ -31,6 +31,7 @@ from custom_components.rental_control.state_handler_capabilities import (
     fresh_slot_capabilities,
 )
 
+from tests.fixtures.keymaster_releases import KEYMASTER_BASELINE
 from tests.integration.test_verified_consumer_dispatch import _CODE
 from tests.integration.test_verified_consumer_dispatch import _KM_ENTRY_ID
 from tests.integration.test_verified_consumer_dispatch import _OWNER_IDENTITY
@@ -49,7 +50,6 @@ from tests.integration.test_verified_native_empty_read import _install_real_kmlo
 from tests.integration.test_verified_native_empty_read import _observe
 from tests.integration.test_verified_native_empty_read import _reservation
 
-_V070 = "v0.7.0"
 _PIN_KEY = _TEXT_KEYS[1]
 _MASKED = CapabilityStatus.MASKED
 _UNCONFIRMED = CapabilityStatus.OCCUPANCY_UNCONFIRMED
@@ -64,7 +64,11 @@ def _lifecycle(hass) -> Any:
 
 
 async def _setup(
-    hass, tmp_path: Path, release: str = _V070, *, real_runtime: bool = False
+    hass,
+    tmp_path: Path,
+    release: str = KEYMASTER_BASELINE,
+    *,
+    real_runtime: bool = False,
 ) -> tuple[Any, Any, Any]:
     """Create a verified consumer backed by real Keymaster text entities."""
     coordinator, store, entity_ids = await _setup_verified_consumer(
@@ -182,7 +186,7 @@ async def test_occupied_empty_looking_slot_is_never_written(
 ) -> None:
     """Published occupancy blocks reads and writes without a private mask."""
     coordinator, store, entity_ids = await _setup(hass, tmp_path)
-    kmlock = _install_real_kmlock(hass, tmp_path / "km", _V070)
+    kmlock = _install_real_kmlock(hass, tmp_path / "km", KEYMASTER_BASELINE)
     await _keymaster_sync(hass, pin=empty_pin, in_use=in_use, unreadable=unreadable)
     assert kmlock.masked_code_slots == set()
 
@@ -210,7 +214,7 @@ async def test_private_mask_overrides_stale_published_free(
 ) -> None:
     """A newly masked slot is not freed by a stale ``in_use: false``."""
     await _setup(hass, tmp_path)
-    kmlock = _install_real_kmlock(hass, tmp_path / "km", _V070)
+    kmlock = _install_real_kmlock(hass, tmp_path / "km", KEYMASTER_BASELINE)
     await _assert_free(hass)
 
     kmlock.masked_code_slots.add(_SLOT)
@@ -461,7 +465,7 @@ async def _run_occupancy_feedback(
 async def test_real_keymaster_clear_waits_for_sync_before_free(
     hass, tmp_path: Path
 ) -> None:
-    """Drive the packaged v0.7.0 coordinator through mask, clear and sync.
+    """Drive the packaged baseline coordinator through mask, clear and sync.
 
     Only the lock provider is faked. Keymaster's own ``_sync_usercode`` and
     ``clear_pin_from_lock`` update the slot, and its per-lock coordinator
@@ -524,7 +528,7 @@ async def test_rc_reset_stays_pending_until_keymaster_confirms_free(
     """While occupancy is unconfirmed, a clear is neither confirmed nor repeated.
 
     The reset dispatch runs through the verified pending-clear intent into
-    the packaged v0.7.0 ``reset_code_slot`` through a stubbed button service
+    the packaged baseline ``reset_code_slot`` through a stubbed button service
     with a fake provider.
     Once Keymaster confirms the slot empty, the same clear completes.
     """
@@ -673,12 +677,12 @@ async def test_rc_reset_stays_pending_until_keymaster_confirms_free(
 async def test_occupancy_attributes_follow_the_keymaster_release(
     hass, tmp_path: Path, release: str
 ) -> None:
-    """Older Keymaster publishes no occupancy and keeps empty slots free."""
+    """Supported Keymaster publishes occupancy and keeps empty slots free."""
     await _setup(hass, tmp_path, release)
     attributes = hass.states.get(
         _lifecycle(hass).current[_PIN_KEY].entity_id
     ).attributes
 
-    assert ("in_use" in attributes) is (release == _V070)
-    assert ("pin_unreadable" in attributes) is (release == _V070)
+    assert "in_use" in attributes
+    assert "pin_unreadable" in attributes
     await _assert_free(hass)

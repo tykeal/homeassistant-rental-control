@@ -17,15 +17,15 @@ from custom_components.rental_control.keymaster_version import (
 )
 
 _VERSION_CASES = (
-    ("v0.6.0", KeymasterVersionStatus.OUTSIDE_SUPPORT),
-    ("v0.6.1", KeymasterVersionStatus.SUPPORTED),
-    ("v0.6.5", KeymasterVersionStatus.SUPPORTED),
+    ("v0.7.0", KeymasterVersionStatus.OUTSIDE_SUPPORT),
+    ("v0.8.0", KeymasterVersionStatus.SUPPORTED),
+    ("v0.8.1", KeymasterVersionStatus.SUPPORTED),
     ("0.0.0", KeymasterVersionStatus.DEVELOPMENT),
     ("v0.0.0", KeymasterVersionStatus.DEVELOPMENT),
     ("v0.0.0-dev", KeymasterVersionStatus.OUTSIDE_SUPPORT),
-    ("v0.6.1rc1", KeymasterVersionStatus.OUTSIDE_SUPPORT),
-    ("v0.6.2rc1", KeymasterVersionStatus.SUPPORTED),
-    ("v0.6.1+local", KeymasterVersionStatus.UNKNOWN),
+    ("v0.8.0rc1", KeymasterVersionStatus.OUTSIDE_SUPPORT),
+    ("v0.8.1rc1", KeymasterVersionStatus.SUPPORTED),
+    ("v0.8.0+local", KeymasterVersionStatus.UNKNOWN),
     ("7", KeymasterVersionStatus.UNKNOWN),
     ("2026.11", KeymasterVersionStatus.UNKNOWN),
     ("20260101", KeymasterVersionStatus.UNKNOWN),
@@ -57,17 +57,17 @@ def test_loaded_keymaster_version_matrix(
     diagnosis = diagnose_keymaster_version(hass)
 
     assert diagnosis.status is expected
-    assert diagnosis.support_floor == "v0.6.1"
+    assert diagnosis.support_floor == "v0.8.0"
     if version in {
-        "v0.6.0",
-        "v0.6.1",
-        "v0.6.5",
+        "v0.7.0",
+        "v0.8.0",
+        "v0.8.1",
         "0.0.0",
         "v0.0.0",
         "v0.0.0-dev",
-        "v0.6.1rc1",
-        "v0.6.2rc1",
-        "v0.6.1+local",
+        "v0.8.0rc1",
+        "v0.8.1rc1",
+        "v0.8.0+local",
     }:
         assert diagnosis.version == version
     else:
@@ -77,7 +77,7 @@ def test_loaded_keymaster_version_matrix(
 
 @pytest.mark.parametrize(
     "version",
-    ["7", "2026.11", "20260101", "0.6", "0.0", "v.0.0.71", "v0.6.1 "],
+    ["7", "2026.11", "20260101", "0.6", "0.0", "v.0.0.71", "v0.8.0 "],
 )
 def test_non_release_shapes_do_not_export_untrusted_metadata(
     hass, monkeypatch: pytest.MonkeyPatch, version: str
@@ -132,7 +132,7 @@ def test_comparator_failure_is_unknown(hass, monkeypatch: pytest.MonkeyPatch) ->
     class BrokenVersionIntegration:
         """Integration object whose comparator property is unavailable."""
 
-        manifest = {"version": "v0.6.1"}
+        manifest = {"version": "v0.8.0"}
 
         @property
         def version(self):

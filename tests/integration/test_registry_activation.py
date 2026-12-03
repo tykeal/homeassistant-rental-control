@@ -84,6 +84,8 @@ from custom_components.rental_control.keymaster_operations import (
     async_prepare_verified_operation_intent,
 )
 
+from tests.fixtures.keymaster_releases import KEYMASTER_BASELINE
+from tests.fixtures.keymaster_releases import KEYMASTER_TARGETS
 from tests.integration.test_lockless_end_to_end import _entry as _lockless_entry
 from tests.integration.test_lockless_end_to_end import _setup as _setup_lockless_entry
 from tests.integration.test_verified_consumer_dispatch import _CODE
@@ -96,7 +98,7 @@ from tests.integration.test_verified_consumer_dispatch import (
 )
 from tests.integration.test_verified_consumer_dispatch import _setup_verified_consumer
 
-_RELEASES = ("v0.6.1", "v0.6.5", "v0.7.0")
+_RELEASES = KEYMASTER_TARGETS
 _CREATED = "2026-11-21T00:00:00+00:00"
 _V1_STORE_VERSION = 1
 
@@ -220,7 +222,7 @@ async def test_v1_legacy_owner_is_attested_refenced_before_release_without_repro
     from custom_components.rental_control.allocator.models import ProtectionLoadState
 
     coordinator, _initial_store, entity_ids = await _setup_verified_consumer(
-        hass, tmp_path / ".storage", "v0.6.1"
+        hass, tmp_path / ".storage", KEYMASTER_BASELINE
     )
     rc_entry = coordinator.config_entry
     selected_id = "consumer-km"
@@ -1565,7 +1567,7 @@ async def test_protected_restart_retains_pending_clear_without_hardware_replay(
 ) -> None:
     """An acknowledged pending-clear fence remains after loading fresh bytes."""
     coordinator, store, entity_ids = await _setup_verified_consumer(
-        hass, tmp_path / ".storage", "v0.6.1"
+        hass, tmp_path / ".storage", KEYMASTER_BASELINE
     )
     events: list[dict[str, Any]] = []
     await _register_recording_services(hass, store, entity_ids, events)

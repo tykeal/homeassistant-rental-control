@@ -1,15 +1,15 @@
 # SPDX-FileCopyrightText: 2026 Andrew Grimberg <tykeal@bardicgrove.org>
 # SPDX-License-Identifier: Apache-2.0
-"""Real Keymaster v0.7.0 virtual-slot providers never confirm vacancy.
+"""Real Keymaster virtual-slot providers confirm vacancy only on full reads.
 
-Akuvox and Schlage store Keymaster slots as tagged device users, and their
-published v0.7.0 ``async_get_usercodes`` reports only slots that hold a user.
-A successful empty read and a failed read both return ``[]``, so the packaged
-coordinator never syncs a vacant slot and ``in_use`` stays ``None``. These
-tests drive the packaged providers against fake device services and prove
-Rental Control keeps such slots unconfirmed and holds issuance instead of
-treating the empty-looking PIN as free.
-FutureTense/keymaster#874 tracks the upstream fix.
+Akuvox and Schlage store Keymaster slots as tagged device users. Since
+Keymaster v0.8.0 (FutureTense/keymaster#874) a complete read reports every
+managed slot, so a vacant slot arrives with ``in_use=False``, while an
+incomplete read raises ``UsercodeReadError`` and the coordinator marks the
+lock's occupancy unconfirmed. These tests drive the packaged providers of
+the baseline and latest releases against fake device services and prove
+Rental Control frees a slot only after a confirmed vacant read and holds
+issuance again as soon as a read fails.
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ import pytest
 
 from custom_components.rental_control.reconciliation import SlotStatus
 
+from tests.fixtures.keymaster_releases import KEYMASTER_TARGETS
 from tests.fixtures.keymaster_releases import extract_keymaster_release
 from tests.fixtures.keymaster_releases import remove_imported_package
 from tests.integration.test_verified_consumer_dispatch import _CODE
@@ -39,7 +40,7 @@ from tests.integration.test_verified_consumer_dispatch import KEYMASTER_TEXT_FIX
 from tests.integration.test_verified_native_empty_read import _observe
 from tests.integration.test_verified_slot_occupancy import _PIN_KEY
 from tests.integration.test_verified_slot_occupancy import _UNCONFIRMED
-from tests.integration.test_verified_slot_occupancy import _V070
+from tests.integration.test_verified_slot_occupancy import _assert_free
 from tests.integration.test_verified_slot_occupancy import _assert_unreadable
 from tests.integration.test_verified_slot_occupancy import _occupancy
 from tests.integration.test_verified_slot_occupancy import _setup
@@ -47,6 +48,8 @@ from tests.integration.test_verified_slot_occupancy import _setup
 _PACKAGE = "custom_components.keymaster"
 _LOCK_ENTITY_ID = "lock.selected_physical_lock"
 _UNCONFIRMED_ATTRIBUTES = {"in_use": None, "pin_unreadable": False}
+_VACANT_ATTRIBUTES = {"in_use": False, "pin_unreadable": False}
+_RELEASES = KEYMASTER_TARGETS
 
 
 class _FakeDevice:
@@ -102,9 +105,9 @@ class _FakeDevice:
         self.records.clear()
 
 
-def _packaged_provider_class(tmp_path: Path, platform: str) -> Any:
-    """Load a provider class from the pinned packaged v0.7.0 release."""
-    package_root = extract_keymaster_release(_V070, tmp_path / "provider-src")
+def _packaged_provider_class(tmp_path: Path, release: str, platform: str) -> Any:
+    """Load a provider class from one verified packaged release."""
+    package_root = extract_keymaster_release(release, tmp_path / "provider-src")
     assert not any(
         name == _PACKAGE or name.startswith(f"{_PACKAGE}.") for name in sys.modules
     )
@@ -124,11 +127,15 @@ def _packaged_provider_class(tmp_path: Path, platform: str) -> Any:
     return getattr(module, name)
 
 
-async def _install(hass, tmp_path: Path, platform: str) -> tuple[Any, _FakeDevice, str]:
+async def _install(
+    hass, tmp_path: Path, release: str, platform: str
+) -> tuple[Any, _FakeDevice, str]:
     """Set up a verified consumer whose Keymaster lock uses a real provider."""
-    _coordinator, _store, entity_ids = await _setup(hass, tmp_path, real_runtime=True)
+    _coordinator, _store, entity_ids = await _setup(
+        hass, tmp_path, release, real_runtime=True
+    )
     runtime = hass.data[KEYMASTER_TEXT_FIXTURE]
-    provider_class = _packaged_provider_class(tmp_path, platform)
+    provider_class = _packaged_provider_class(tmp_path, release, platform)
     runtime.lock.provider = provider_class(
         hass=hass,
         lock_entity_id=_LOCK_ENTITY_ID,
@@ -139,25 +146,53 @@ async def _install(hass, tmp_path: Path, platform: str) -> tuple[Any, _FakeDevic
     return runtime, _FakeDevice(hass, platform), entity_ids[_PIN_KEY]
 
 
-async def _poll(hass, runtime) -> list[Any]:
-    """Run one packaged Keymaster usercode poll and publish the result."""
-    usercodes: list[Any] = await runtime.lock.provider.async_get_usercodes()
-    await runtime.manager._update_code_slots(kmlock=runtime.lock, usercodes=usercodes)
-    runtime.manager.async_schedule_keymaster_notifications([_KM_ENTRY_ID])
+async def _poll(hass, runtime) -> list[tuple[int, bool | None]]:
+    """Run one packaged Keymaster usercode poll and publish the result.
+
+    Mirrors the packaged coordinator: an incomplete read is handed to its
+    occupancy invalidation, which returns only the slots actually read.
+    """
+    manager = runtime.manager
+    try:
+        usercodes: list[Any] = await runtime.lock.provider.async_get_usercodes()
+    except Exception as err:
+        if type(err).__name__ != "UsercodeReadError":
+            raise
+        usercodes = manager._invalidate_lock_occupancy(runtime.lock, err)
+    await manager._update_code_slots(kmlock=runtime.lock, usercodes=usercodes)
+    manager.async_schedule_keymaster_notifications([_KM_ENTRY_ID])
     await hass.async_block_till_done()
-    return usercodes
+    return [(slot.slot_num, slot.in_use) for slot in usercodes]
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
 @pytest.mark.parametrize("platform", ("akuvox", "schlage"))
-@pytest.mark.parametrize("fail_reads", (False, True), ids=("empty", "read-error"))
-async def test_sparse_vacancy_stays_unconfirmed(
-    hass, tmp_path: Path, platform: str, fail_reads: bool
+@pytest.mark.parametrize("release", _RELEASES)
+async def test_complete_empty_read_confirms_vacancy(
+    hass, tmp_path: Path, release: str, platform: str
 ) -> None:
-    """An empty device and a failed read both leave the slot unconfirmed."""
-    runtime, device, pin_id = await _install(hass, tmp_path, platform)
-    device.fail_reads = fail_reads
+    """A complete read of an empty device frees the slot for issuance."""
+    runtime, _device, pin_id = await _install(hass, tmp_path, release, platform)
 
+    for _ in range(3):
+        assert await _poll(hass, runtime) == [(_SLOT, False)]
+
+    assert _occupancy(hass, pin_id) == _VACANT_ATTRIBUTES
+    await _assert_free(hass)
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize("platform", ("akuvox", "schlage"))
+@pytest.mark.parametrize("release", _RELEASES)
+async def test_failed_read_revokes_confirmed_vacancy(
+    hass, tmp_path: Path, release: str, platform: str
+) -> None:
+    """A failed read after a confirmed vacancy holds issuance again."""
+    runtime, device, pin_id = await _install(hass, tmp_path, release, platform)
+    assert await _poll(hass, runtime) == [(_SLOT, False)]
+    await _assert_free(hass)
+
+    device.fail_reads = True
     for _ in range(3):
         assert await _poll(hass, runtime) == []
 
@@ -167,19 +202,19 @@ async def test_sparse_vacancy_stays_unconfirmed(
 
 @pytest.mark.usefixtures("enable_custom_integrations")
 @pytest.mark.parametrize("platform", ("akuvox", "schlage"))
-async def test_cleared_virtual_slot_stays_unconfirmed(
-    hass, tmp_path: Path, platform: str
+@pytest.mark.parametrize("release", _RELEASES)
+async def test_cleared_virtual_slot_frees_only_after_vacant_read(
+    hass, tmp_path: Path, release: str, platform: str
 ) -> None:
-    """After a real reset, later sparse polls never confirm the slot free.
+    """After a real reset, only a complete vacant read confirms the slot free.
 
     The packaged reset deletes the device user and clears the slot; its
     refresh is deferred so each poll below is an explicit provider read.
     """
-    runtime, device, pin_id = await _install(hass, tmp_path, platform)
+    runtime, device, pin_id = await _install(hass, tmp_path, release, platform)
     device.add(_SLOT, _CODE)
 
-    reported = await _poll(hass, runtime)
-    assert [(slot.slot_num, slot.in_use) for slot in reported] == [(_SLOT, True)]
+    assert await _poll(hass, runtime) == [(_SLOT, True)]
     assert hass.states.get(pin_id).state == _CODE
     assert _occupancy(hass, pin_id) == {"in_use": True, "pin_unreadable": False}
     _lifecycle, managed_slot, _observation = await _observe(hass)
@@ -189,9 +224,13 @@ async def test_cleared_virtual_slot_stays_unconfirmed(
     await hass.async_block_till_done()
     assert device.records == {}
 
-    for _ in range(3):
-        assert await _poll(hass, runtime) == []
-
-    assert hass.states.get(pin_id).state in {"", "unknown"}
+    device.fail_reads = True
+    assert await _poll(hass, runtime) == []
     assert _occupancy(hass, pin_id) == _UNCONFIRMED_ATTRIBUTES
     await _assert_unreadable(hass, _UNCONFIRMED)
+
+    device.fail_reads = False
+    assert await _poll(hass, runtime) == [(_SLOT, False)]
+    assert hass.states.get(pin_id).state in {"", "unknown"}
+    assert _occupancy(hass, pin_id) == _VACANT_ATTRIBUTES
+    await _assert_free(hass)
