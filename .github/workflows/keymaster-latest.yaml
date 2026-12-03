@@ -1,0 +1,110 @@
+---
+# SPDX-FileCopyrightText: 2026 Andrew Grimberg <tykeal@bardicgrove.org>
+# SPDX-License-Identifier: Apache-2.0
+
+# Daily check of main against the pinned Keymaster baseline and
+# Keymaster's latest stable release. A failure opens, or comments on,
+# one tracking issue; a later success closes it.
+name: 'Keymaster Latest'
+
+# yamllint disable-line rule:truthy
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  keymaster-latest:
+    name: 'Keymaster Baseline and Latest Tests'
+    if: ${{ github.repository == 'tykeal/homeassistant-rental-control' }}
+    runs-on: 'ubuntu-latest'
+    outputs:
+      latest-tag: "${{ steps.upstream.outputs.latest-tag }}"
+    permissions:
+      contents: read
+    timeout-minutes: 15
+    steps:
+      # Harden the runner used by this workflow
+      # yamllint disable-line rule:line-length
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: 'audit'
+
+      # yamllint disable-line rule:line-length
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: 'Acquire and probe upstream test fixtures'
+        id: upstream
+        uses: $/.github/actions/upstream-fixtures
+        with:
+          github-token: ${{ github.token }}
+
+      - name: 'Python tests [pytest] 3.14'
+        # yamllint disable-line rule:line-length
+        uses: lfreleng-actions/python-test-action@557659d868428b3c4dac32df3bca0ce49f23c4f8  # v2.0.0
+        with:
+          python_version: '3.14'
+        env:
+          RC_UPSTREAM_ARTIFACTS_DIR: "${{ steps.upstream.outputs.artifacts-dir }}"
+          # CPython 3.14 strict AST validation breaks pytest assertion
+          # rewriting; disable until pytest upstream fixes the issue
+          PYTEST_ADDOPTS: '--assert=plain'
+
+  report:
+    name: 'Report Keymaster Compatibility'
+    needs: 'keymaster-latest'
+    if: >-
+      ${{ !cancelled()
+      && github.repository == 'tykeal/homeassistant-rental-control'
+      && (needs.keymaster-latest.result == 'success'
+      || needs.keymaster-latest.result == 'failure') }}
+    runs-on: 'ubuntu-latest'
+    permissions:
+      issues: write  # Opens, comments on and closes the tracking issue
+    timeout-minutes: 5
+    steps:
+      # Harden the runner used by this workflow
+      # yamllint disable-line rule:line-length
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: 'audit'
+
+      - name: 'Open, update or close the tracking issue'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULT: ${{ needs.keymaster-latest.result }}
+          LATEST_TAG: ${{ needs.keymaster-latest.outputs.latest-tag }}
+          # yamllint disable-line rule:line-length
+          RUN_URL: "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+        run: |
+          title='Keymaster latest-release compatibility failure'
+          number=$(gh issue list --state open --search "\"$title\" in:title" \
+            --json number,title \
+            --jq "map(select(.title == \"$title\")) | first | .number // empty")
+          if [ "$RESULT" = 'success' ]; then
+            if [ -n "$number" ]; then
+              gh issue close "$number" --comment \
+                "Keymaster ${LATEST_TAG:-latest} passes again: $RUN_URL"
+            fi
+            exit 0
+          fi
+          body="Tests against Keymaster's latest release failed.
+
+          - Keymaster latest release: \`${LATEST_TAG:-not resolved}\`
+          - Run: $RUN_URL"
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body "$body"
+          else
+            gh issue create --title "$title" --label bug --body "$body"
+          fi
+          echo "Reported failure for Keymaster ${LATEST_TAG:-latest}" \
+            >> "$GITHUB_STEP_SUMMARY"

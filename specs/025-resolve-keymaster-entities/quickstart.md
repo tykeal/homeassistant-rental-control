@@ -386,12 +386,24 @@ capability and remedy.
 
 ## Upstream fixture acquisition and re-pinning
 
-The upstream characterization tests require the pinned Keymaster v0.6.1 and
-v0.6.5 release/tagged-source archives, the v0.6.0 rejection-characterization
-archives, and the Rental Control v4.0.3 archive. Pytest never downloads them:
-it requires `RC_UPSTREAM_ARTIFACTS_DIR` and verifies every artifact before
-use. CI acquires into the runner's temporary directory before pytest and
-exports that variable only to the test step.
+The upstream characterization tests require the pinned Keymaster v0.8.0
+baseline release/tagged-source archives, the latest stable Keymaster release
+package, and the Rental Control v4.0.3 archive. Keymaster tests parametrize
+over `baseline` and `latest`. Pytest never downloads them: it requires
+`RC_UPSTREAM_ARTIFACTS_DIR` and verifies every artifact before use. CI runs
+the shared `.github/actions/upstream-fixtures` action before pytest, which
+acquires into the runner's temporary directory, runs both authentic import
+probes and exports that variable for the test step.
+
+`acquire` resolves the latest release through GitHub's `/releases/latest`
+API, which excludes drafts and prereleases. It downloads that release's
+`keymaster.zip`, verifies it against the asset's API `sha256` digest and size,
+resolves its tag to a commit, and writes the generated `latest.json` record
+next to the archives. Nothing about the latest release is committed; a new
+Keymaster release is tested on the next acquisition without manifest or
+workflow changes. A missing digest or record fails closed. When latest equals
+the baseline, the latest cases still run. The scheduled **Keymaster Latest**
+workflow repeats this daily and opens or updates an issue on failure.
 
 For a local online run, acquire once and then use the same verified directory:
 
@@ -428,18 +440,19 @@ uv pip sync --require-hashes --python "$UV_PROJECT_ENVIRONMENT/bin/python" \
 uv pip sync --check --require-hashes --python "$UV_PROJECT_ENVIRONMENT/bin/python" \
   tests/fixtures/keymaster_import_probe.lock
 "$UV_PROJECT_ENVIRONMENT/bin/python" -I \
-  tests/fixtures/keymaster_releases.py probe-import --release v0.6.1
+  tests/fixtures/keymaster_releases.py probe-import --release baseline
 "$UV_PROJECT_ENVIRONMENT/bin/python" -I \
-  tests/fixtures/keymaster_releases.py probe-import --release v0.6.0
+  tests/fixtures/keymaster_releases.py probe-import --release latest
 ```
 
 The optional requirements are the exact direct dependencies declared by HA
-2026.11.0's ZHA, Z-Wave JS, USB, hardware, and supervisor manifests. The first
-fresh process must import the authentic v0.6.1 package and its real providers;
-the second must identify v0.6.0's missing
-`LARGE_LOCK_ACK_STORE_VERSION`. Missing dependencies or any other import
-failure are test failures, not evidence against the support floor. This
-disposable environment does not modify `uv.lock`.
+2026.11.0's ZHA, Z-Wave JS, USB, hardware, and supervisor manifests. Each
+fresh process must import the authentic baseline or latest package and its
+real providers. Missing dependencies or any other import failure are test
+failures. If the latest release fails, the error reports the Home Assistant
+minimum from its `hacs.json`; when that is newer than the pinned HA line,
+refresh this probe lock and the project HA pin. This disposable environment
+does not modify `uv.lock`.
 
 `GH_TOKEN` is optional for public acquisition. When set, the downloader uses
 it only for requests whose exact origin is `https://api.github.com`; it
@@ -453,7 +466,8 @@ authentication, provenance or digest failures stop without fallback.
 For an offline test run, point `RC_UPSTREAM_ARTIFACTS_DIR` at an already
 acquired directory, run the `verify` command above, then run the desired
 pytest command. Verification and pytest do not access the network. Missing or
-changed files fail closed; there is no skip or latest-release fallback.
+changed files, including a missing `latest.json`, fail closed; there is no
+skip. Re-run `acquire` to pick up a new latest release.
 
 GitHub-generated codeload ZIP bytes can change even when their source commit
 does not. Do not respond by weakening hash checks or blindly replacing a
@@ -466,8 +480,9 @@ URL and provenance check, document old/new digests and evidence in the review,
 and rerun clean acquisition, verification and characterization tests. A
 release-package asset mismatch is different: verify its exact release ID,
 asset ID, URL and published digest, and stop for upstream/review resolution
-if any differ. Never repin it to another asset or latest release as a
-workaround.
+if any differ. Never repin the baseline to another asset or to the latest
+release as a workaround; raising the baseline is a deliberate support-floor
+change that also updates `_KEYMASTER_VERSION_FLOOR`.
 
 ## Commands for the implementation stage
 
