@@ -7,6 +7,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import datetime
 from datetime import timedelta
+import logging
 from types import SimpleNamespace
 from typing import Any
 from typing import cast
@@ -14,6 +15,7 @@ from typing import cast
 from homeassistant.util import dt as dt_util
 import pytest
 
+from custom_components.rental_control.allocator import adoption_reports
 from custom_components.rental_control.allocator import allocator as allocator_module
 from custom_components.rental_control.allocator import recovery
 from custom_components.rental_control.allocator.allocator import DoorCodeAllocator
@@ -891,6 +893,94 @@ async def test_identity_mismatch_keeps_observed_code(
     assert len(notifications) == 2
 
 
+def _mismatch_request(code: str, identity_key: str = "identity-a") -> AdoptionRequest:
+    """Return an adoption request for slot 1 of the front lock."""
+    return AdoptionRequest(
+        entry_id="entry-a",
+        identity_key=identity_key,
+        code=code,
+        code_length=4,
+        lockname="front",
+        slot=1,
+    )
+
+
+def _mismatch_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """Return the WARNING messages logged by the allocator package."""
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno == logging.WARNING
+        and record.name.startswith("custom_components.rental_control.allocator")
+    ]
+
+
+async def test_identity_mismatch_warns_once_with_identifiers(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A repeating mismatch logs one actionable warning and one notification."""
+    notifications: list[str] = []
+    monkeypatch.setattr(
+        allocator_module,
+        "async_create",
+        lambda _hass, message, **_kwargs: notifications.append(message),
+    )
+    allocator = _allocator()
+    await allocator.async_adopt(_mismatch_request("1111"))
+    caplog.set_level(logging.DEBUG)
+
+    for _ in range(3):
+        await allocator.async_adopt(_mismatch_request("2222"))
+
+    warnings = _mismatch_warnings(caplog)
+    assert len(warnings) == 1
+    assert len(notifications) == 1
+    observed_ref = allocator.code_ref("2222")
+    recorded_ref = allocator.code_ref("1111")
+    warning = warnings[0]
+    for expected in ("entry-a", "front", "slot 1", observed_ref, recorded_ref):
+        assert expected in warning
+    assert "2222" not in warning.replace(observed_ref, "")
+    assert "1111" not in warning.replace(recorded_ref, "")
+    assert f"code_ref {observed_ref}" in notifications[0]
+    assert f"code_ref {observed_ref}" in warning
+
+
+async def test_identity_mismatch_warns_again_for_new_mismatch(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A different or recurring mismatch after resolution is reported again."""
+    notifications: list[str] = []
+    dismissed: list[str] = []
+    monkeypatch.setattr(
+        allocator_module,
+        "async_create",
+        lambda _hass, message, **_kwargs: notifications.append(message),
+    )
+    monkeypatch.setattr(
+        adoption_reports,
+        "async_dismiss",
+        lambda _hass, notification_id: dismissed.append(notification_id),
+    )
+    allocator = _allocator()
+    await allocator.async_adopt(_mismatch_request("1111"))
+    caplog.set_level(logging.WARNING)
+
+    await allocator.async_adopt(_mismatch_request("2222"))
+    await allocator.async_adopt(_mismatch_request("3333"))
+    assert len(_mismatch_warnings(caplog)) == 2
+
+    await allocator.async_adopt(_mismatch_request("1111"))
+    assert sorted(dismissed) == sorted(
+        adoption_reports.identity_mismatch_notification_id(allocator.code_ref(code))
+        for code in ("2222", "3333")
+    )
+
+    await allocator.async_adopt(_mismatch_request("2222"))
+    assert len(_mismatch_warnings(caplog)) == 3
+    assert len(notifications) == 3
+
+
 async def test_mismatched_alias_rekeys_on_manual_code_change(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -980,6 +1070,7 @@ async def test_mismatched_alias_releases_when_code_returns(
         "async_create",
         lambda _hass, message, **_kwargs: notifications.append(message),
     )
+    monkeypatch.setattr(adoption_reports, "async_dismiss", lambda *_args: None)
     allocator = _allocator()
     await allocator.async_adopt(
         AdoptionRequest(
