@@ -1,0 +1,80 @@
+---
+# SPDX-FileCopyrightText: 2026 Andrew Grimberg <tykeal@bardicgrove.org>
+# SPDX-License-Identifier: Apache-2.0
+
+# Shared upstream fixture setup for every workflow that runs the tests.
+# Acquires the pinned Keymaster baseline, the rental_control registry
+# artifact and Keymaster's latest stable release, then proves both
+# Keymaster packages import under the hash-pinned Home Assistant probe
+# environment. Requires the repository to be checked out in the
+# workspace. Callers pass the 'artifacts-dir' output to the test step
+# as RC_UPSTREAM_ARTIFACTS_DIR.
+name: 'Upstream Test Fixtures'
+description: >-
+  Acquire verified Keymaster baseline and latest release fixtures and
+  probe their authentic imports.
+
+inputs:
+  github-token:
+    description: 'Token used for GitHub API reads during acquisition'
+    required: true
+
+outputs:
+  artifacts-dir:
+    description: 'Directory holding the verified upstream artifacts'
+    value: "${{ steps.acquire.outputs.artifacts-dir }}"
+  latest-tag:
+    description: 'Keymaster latest release tag resolved for this run'
+    value: "${{ steps.acquire.outputs.latest-tag }}"
+
+runs:
+  using: 'composite'
+  steps:
+    - name: 'Set up fixture acquisition Python'
+      # yamllint disable-line rule:line-length
+      uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+      with:
+        version: '0.13.5'
+        enable-cache: false
+        python-version: '3.14.2'
+
+    - name: 'Acquire Keymaster baseline and latest fixtures'
+      id: acquire
+      shell: bash
+      env:
+        GH_TOKEN: "${{ inputs.github-token }}"
+      run: |
+        artifacts_dir="$RUNNER_TEMP/rc-upstream-artifacts"
+        uv run --no-project --python 3.14 \
+          python tests/fixtures/keymaster_releases.py acquire \
+          --output-dir "$artifacts_dir"
+        latest_tag=$(jq -r '.tag' "$artifacts_dir/latest.json")
+        {
+          echo "artifacts-dir=$artifacts_dir"
+          echo "latest-tag=$latest_tag"
+        } >> "$GITHUB_OUTPUT"
+        echo "Keymaster latest release under test: \`$latest_tag\`" \
+          >> "$GITHUB_STEP_SUMMARY"
+
+    - name: 'Install hash-pinned authentic import environment'
+      shell: bash
+      run: |
+        import_env="$RUNNER_TEMP/rc-keymaster-import-env"
+        lock="tests/fixtures/keymaster_import_probe.lock"
+        uv venv --python 3.14.2 "$import_env"
+        uv pip sync --require-hashes \
+          --python "$import_env/bin/python" "$lock"
+        uv pip sync --check --require-hashes \
+          --python "$import_env/bin/python" "$lock"
+
+    - name: 'Probe authentic Keymaster imports'
+      shell: bash
+      env:
+        RC_UPSTREAM_ARTIFACTS_DIR: "${{ steps.acquire.outputs.artifacts-dir }}"
+      run: |
+        import_env="$RUNNER_TEMP/rc-keymaster-import-env"
+        for release in baseline latest; do
+          "$import_env/bin/python" -I \
+            tests/fixtures/keymaster_releases.py probe-import \
+            --release "$release"
+        done

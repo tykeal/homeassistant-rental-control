@@ -29,11 +29,12 @@ from custom_components.rental_control.keymaster_identity import reset_capabiliti
 from custom_components.rental_control.keymaster_identity import resolve_capability
 from custom_components.rental_control.keymaster_identity import slot_value_observable
 
+from tests.fixtures.keymaster_releases import KEYMASTER_TARGETS
 from tests.fixtures.keymaster_releases import artifact_paths
 from tests.fixtures.keymaster_releases import import_keymaster_release
 from tests.fixtures.keymaster_releases import remove_imported_package
 
-_RELEASES = ("v0.6.1", "v0.6.5", "v0.7.0")
+_RELEASES = KEYMASTER_TARGETS
 _PROPERTY_KEYS = (
     "text.code_slots:21.name",
     "text.code_slots:21.pin",

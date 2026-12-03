@@ -15,7 +15,7 @@ from homeassistant import loader
 from homeassistant.core import HomeAssistant
 
 _KEYMASTER_DOMAIN: Final = "keymaster"
-_KEYMASTER_VERSION_FLOOR: Final = AwesomeVersion("v0.6.1")
+_KEYMASTER_VERSION_FLOOR: Final = AwesomeVersion("v0.8.0")
 _KEYMASTER_RELEASE: Final = re.compile(
     r"^v?(?P<major>[0-9]+)\.(?P<minor>[0-9]+)\.(?P<patch>[0-9]+)"
     r"(?P<suffix>(?:[-+._]?[A-Za-z][0-9A-Za-z.-]*|[-+][0-9A-Za-z.-]+))?$"

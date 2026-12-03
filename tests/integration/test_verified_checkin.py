@@ -79,12 +79,14 @@ from custom_components.rental_control.switch import (
     async_setup_entry as async_setup_switches,
 )
 
-from tests.fixtures.keymaster_releases import artifact_paths
+from tests.fixtures.keymaster_releases import KEYMASTER_BASELINE
+from tests.fixtures.keymaster_releases import KEYMASTER_TARGETS
 from tests.fixtures.keymaster_releases import import_keymaster_release
+from tests.fixtures.keymaster_releases import keymaster_package_path
 from tests.fixtures.keymaster_releases import remove_imported_package
 from tests.integration.test_verified_consumer_dispatch import _setup_verified_consumer
 
-_RELEASES = ("v0.6.1", "v0.6.5", "v0.7.0")
+_RELEASES = KEYMASTER_TARGETS
 _SLOT = 21
 _RC_ID = "verified-checkin-rc"
 _KM_ID = "verified-checkin-km"
@@ -466,7 +468,7 @@ def _emit_real_release_event(
     slot_name: str,
 ) -> dict[str, Any]:
     """Call the actual pinned release event emitter and capture its payload."""
-    assert f"keymaster-{release}" in artifact_paths()
+    assert keymaster_package_path(release).is_file()
     module_name = "custom_components.keymaster"
     package_root = Path(tempfile.mkdtemp(prefix=f"km-event-{release}-"))
     import_keymaster_release(release, package_root, module_name)
@@ -484,36 +486,16 @@ def _emit_real_release_event(
         code_slots={slot: SimpleNamespace(name=slot_name)},
     )
     try:
-        if release == "v0.6.1":
-            coordinator = importlib.import_module(
-                f"{module_name}.coordinator"
-            ).KeymasterCoordinator.__new__(
-                importlib.import_module(
-                    f"{module_name}.coordinator"
-                ).KeymasterCoordinator
-            )
-            coordinator.hass = hass
-            coordinator._fire_lock_state_changed_event(
-                keymaster_lock,
-                "unlocked",
-                code_slot_num=slot,
-                source="event",
-                event_label="Keypad Unlock",
-                action_code=5,
-            )
-        else:
-            bus_events: ModuleType = importlib.import_module(
-                f"{module_name}.bus_events"
-            )
-            event = bus_events.LockStateChangedEvent(
-                code_slot_num=slot,
-                source="event",
-                event_label="Keypad Unlock",
-                action_code=5,
-            )
-            bus_events.fire_lock_state_changed_event(
-                hass, keymaster_lock, "unlocked", event
-            )
+        bus_events: ModuleType = importlib.import_module(f"{module_name}.bus_events")
+        event = bus_events.LockStateChangedEvent(
+            code_slot_num=slot,
+            source="event",
+            event_label="Keypad Unlock",
+            action_code=5,
+        )
+        bus_events.fire_lock_state_changed_event(
+            hass, keymaster_lock, "unlocked", event
+        )
     finally:
         remove_imported_package(module_name)
     assert len(fired) == 1
@@ -1423,7 +1405,7 @@ async def test_verified_early_checkout_retry_uses_real_dispatch_and_timer(
     from pytest_homeassistant.common import async_fire_time_changed
 
     coordinator, _store, entity_ids = await _setup_verified_consumer(
-        hass, tmp_path / ".storage", "v0.6.5"
+        hass, tmp_path / ".storage", KEYMASTER_BASELINE
     )
     km_entry = hass.config_entries.async_get_entry("consumer-km")
     assert km_entry is not None
@@ -1544,7 +1526,7 @@ async def test_verified_expiry_fails_closed_when_current_datetime_is_unreadable(
     from datetime import timedelta
 
     coordinator, _store, entity_ids = await _setup_verified_consumer(
-        hass, tmp_path / ".storage", "v0.6.5"
+        hass, tmp_path / ".storage", KEYMASTER_BASELINE
     )
     km_entry = hass.config_entries.async_get_entry("consumer-km")
     assert km_entry is not None
@@ -1620,7 +1602,7 @@ async def test_initial_update_is_not_dispatched_after_state_override(
     from datetime import timedelta
 
     coordinator, _store, entity_ids = await _setup_verified_consumer(
-        hass, tmp_path / ".storage", "v0.6.5"
+        hass, tmp_path / ".storage", KEYMASTER_BASELINE
     )
     km_entry = hass.config_entries.async_get_entry("consumer-km")
     assert km_entry is not None
@@ -1724,7 +1706,7 @@ async def test_legacy_pending_expiry_waits_for_verified_routing_then_dispatches(
     from pytest_homeassistant.common import async_fire_time_changed
 
     coordinator, _store, entity_ids = await _setup_verified_consumer(
-        hass, tmp_path / ".storage", "v0.6.5"
+        hass, tmp_path / ".storage", KEYMASTER_BASELINE
     )
     km_entry = hass.config_entries.async_get_entry("consumer-km")
     assert km_entry is not None
@@ -1866,7 +1848,7 @@ async def test_verified_expiry_fails_closed_without_active_lifecycle(
     from datetime import timedelta
 
     coordinator, _store, entity_ids = await _setup_verified_consumer(
-        hass, tmp_path / ".storage", "v0.6.5"
+        hass, tmp_path / ".storage", KEYMASTER_BASELINE
     )
     km_entry = hass.config_entries.async_get_entry("consumer-km")
     assert km_entry is not None
@@ -1945,7 +1927,7 @@ async def test_early_checkout_rejects_stale_slot_assignment(
     from datetime import timedelta
 
     coordinator, store, entity_ids = await _setup_verified_consumer(
-        hass, tmp_path / ".storage", "v0.6.1"
+        hass, tmp_path / ".storage", KEYMASTER_BASELINE
     )
     km_entry = hass.config_entries.async_get_entry("consumer-km")
     assert km_entry is not None
@@ -2079,7 +2061,7 @@ async def test_failed_early_checkout_does_not_restore_replaced_reservation(
     from datetime import timedelta
 
     coordinator, _store, _entity_ids = await _setup_verified_consumer(
-        hass, tmp_path / ".storage", "v0.6.1"
+        hass, tmp_path / ".storage", KEYMASTER_BASELINE
     )
     km_entry = hass.config_entries.async_get_entry("consumer-km")
     assert km_entry is not None
@@ -2146,7 +2128,7 @@ async def test_early_checkout_confirms_its_own_date_feedback(
     from custom_components.rental_control.coordinator import RentalControlCoordinator
 
     coordinator, _store, entity_ids = await _setup_verified_consumer(
-        hass, tmp_path / ".storage", "v0.6.1"
+        hass, tmp_path / ".storage", KEYMASTER_BASELINE
     )
     km_entry = hass.config_entries.async_get_entry("consumer-km")
     assert km_entry is not None
@@ -2240,7 +2222,7 @@ async def test_early_checkout_ignores_pin_only_feedback_before_dispatch(
     from datetime import timedelta
 
     coordinator, store, entity_ids = await _setup_verified_consumer(
-        hass, tmp_path / ".storage", "v0.6.1"
+        hass, tmp_path / ".storage", KEYMASTER_BASELINE
     )
     km_entry = hass.config_entries.async_get_entry("consumer-km")
     assert km_entry is not None
@@ -2332,7 +2314,7 @@ async def test_early_checkout_rolls_back_only_when_nothing_was_sent(
     from homeassistant.exceptions import HomeAssistantError
 
     coordinator, _store, entity_ids = await _setup_verified_consumer(
-        hass, tmp_path / ".storage", "v0.6.1"
+        hass, tmp_path / ".storage", KEYMASTER_BASELINE
     )
     km_entry = hass.config_entries.async_get_entry("consumer-km")
     assert km_entry is not None

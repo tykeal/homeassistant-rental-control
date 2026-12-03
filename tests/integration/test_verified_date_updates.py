@@ -31,6 +31,7 @@ from custom_components.rental_control.sensors.checkin.verified_date import (
     async_update_verified_lock_code_expiry,
 )
 
+from tests.fixtures.keymaster_releases import KEYMASTER_TARGETS
 from tests.integration.test_verified_consumer_dispatch import _CODE
 from tests.integration.test_verified_consumer_dispatch import _OWNER_IDENTITY
 from tests.integration.test_verified_consumer_dispatch import _SLOT
@@ -39,7 +40,7 @@ from tests.integration.test_verified_consumer_dispatch import (
 )
 from tests.integration.test_verified_consumer_dispatch import _setup_verified_consumer
 
-_RELEASES = ("v0.6.1", "v0.6.5", "v0.7.0")
+_RELEASES = KEYMASTER_TARGETS
 
 
 @pytest.mark.parametrize("release", _RELEASES)

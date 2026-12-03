@@ -91,13 +91,17 @@ from custom_components.rental_control.keymaster_version import (
     diagnose_keymaster_version,
 )
 
-from tests.fixtures.keymaster_releases import artifact_paths
+from tests.fixtures.keymaster_releases import KEYMASTER_BASELINE
+from tests.fixtures.keymaster_releases import KEYMASTER_TARGETS
 from tests.fixtures.keymaster_releases import extract_keymaster_release
 from tests.fixtures.keymaster_releases import import_keymaster_release
+from tests.fixtures.keymaster_releases import keymaster_package_path
 from tests.fixtures.keymaster_releases import remove_imported_package
 from tests.integration.test_verified_consumer_dispatch import _setup_verified_consumer
 
-_RELEASES = ("v0.6.1", "v0.6.5", "v0.7.0")
+_RELEASES = KEYMASTER_TARGETS
+# Real package files reporting a release below the v0.8.0 support floor.
+_BELOW_FLOOR = "v0.7.0"
 _PROPERTIES = (
     "button.code_slots:21.reset",
     "switch.code_slots:21.enabled",
@@ -274,8 +278,7 @@ async def test_selected_entry_routes_overlapping_slots_by_upstream_identity(
     object_style: str,
 ) -> None:
     """Release identities survive default, area, and arbitrary object IDs."""
-    artifacts = artifact_paths()
-    assert f"keymaster-{release}" in artifacts
+    assert keymaster_package_path(release).is_file()
     rc_ids = ("rc-0", "rc-1")
     km_ids = ("km-0", "km-1")
     associations = {
@@ -677,14 +680,20 @@ async def test_reset_readiness_does_not_trigger_outdated_version_warning(
 
 
 def _cache_real_keymaster_fixture_metadata(
-    hass, release: str, destination: Path
+    hass, release: str, destination: Path, reported_version: str | None = None
 ) -> None:
-    """Expose the exact pinned package manifest as HA's already-loaded cache."""
+    """Expose the pinned package manifest as HA's already-loaded cache.
+
+    ``reported_version`` replaces only the manifest version, so the real
+    package can stand in for an installation below the support floor.
+    """
     package_root = extract_keymaster_release(release, destination)
     manifest = cast(
         loader.Manifest,
         json.loads((package_root / "manifest.json").read_text(encoding="utf-8")),
     )
+    if reported_version is not None:
+        manifest["version"] = reported_version
     integration = loader.Integration(
         hass,
         "fixture.keymaster",
@@ -738,7 +747,7 @@ async def test_setup_unload_entry_tracks_selected_keymaster_version_issue(
         repeat=True,
     )
     _cache_real_keymaster_fixture_metadata(
-        hass, "v0.6.0", tmp_path / "old-keymaster-manifest"
+        hass, KEYMASTER_BASELINE, tmp_path / "old-keymaster-manifest", _BELOW_FLOOR
     )
 
     assert await hass.config_entries.async_setup(verified_entry.entry_id)
@@ -952,7 +961,7 @@ async def test_legacy_keymaster_entry_gets_actionable_repair_issue(
 ) -> None:
     """An unresolved tuple prompts even when registry history is unverified."""
     coordinator, store, _entity_ids = await _setup_verified_consumer(
-        hass, tmp_path / ".storage", "v0.6.1"
+        hass, tmp_path / ".storage", KEYMASTER_BASELINE
     )
     if protected_unready:
         store._enter_protective_unknown(
@@ -1014,7 +1023,7 @@ async def test_invalid_association_repair_preserves_history_until_cleared(
 ) -> None:
     """Malformed tuples raise a distinct Repair even with unknown provenance."""
     coordinator, store, _entity_ids = await _setup_verified_consumer(
-        hass, tmp_path / ".storage", "v0.6.1"
+        hass, tmp_path / ".storage", KEYMASTER_BASELINE
     )
     if protected_unready:
         store._enter_protective_unknown(
@@ -1074,7 +1083,7 @@ async def test_verified_association_without_lock_name_copy_stays_linked(
 ) -> None:
     """A linked entry needs only its Keymaster ID; the retired Repair is removed."""
     coordinator, _store, _entity_ids = await _setup_verified_consumer(
-        hass, tmp_path / ".storage", "v0.6.1"
+        hass, tmp_path / ".storage", KEYMASTER_BASELINE
     )
     entry = coordinator.config_entry
     entry._async_set_state(hass, ConfigEntryState.LOADED, None)
@@ -1123,7 +1132,7 @@ async def test_version_issue_tracks_late_selected_entry_and_shared_selection(
 ) -> None:
     """Loaded selected-entry events diagnose and deduplicate one shared issue."""
     coordinator, store, _entity_ids = await _setup_verified_consumer(
-        hass, tmp_path / ".storage", "v0.6.1"
+        hass, tmp_path / ".storage", KEYMASTER_BASELINE
     )
     association = AssociationTuple.from_config(coordinator.config_entry.data)
     assert association is not None
@@ -1134,7 +1143,9 @@ async def test_version_issue_tracks_late_selected_entry_and_shared_selection(
     assert selected is not None
     coordinator.config_entry._async_set_state(hass, ConfigEntryState.LOADED, None)
     selected._async_set_state(hass, ConfigEntryState.NOT_LOADED, None)
-    _cache_real_keymaster_fixture_metadata(hass, "v0.6.0", tmp_path / "old-manifest")
+    _cache_real_keymaster_fixture_metadata(
+        hass, KEYMASTER_BASELINE, tmp_path / "old-manifest", _BELOW_FLOOR
+    )
 
     second_entry: MockConfigEntry | None = None
     second_entry_id = "consumer-rc-second"
@@ -1240,7 +1251,7 @@ async def test_removed_selected_keymaster_entry_raises_clearable_repair(
 ) -> None:
     """Only a removed selection is reported; restore or reselection clears it."""
     coordinator, _store, _entity_ids = await _setup_verified_consumer(
-        hass, tmp_path / ".storage", "v0.6.1"
+        hass, tmp_path / ".storage", KEYMASTER_BASELINE
     )
     rc_entry = coordinator.config_entry
     association = AssociationTuple.from_config(rc_entry.data)
@@ -1366,7 +1377,9 @@ async def test_explicit_lockless_entry_never_gets_keymaster_version_issue(
     km_entry.add_to_hass(hass)
     hass.data.setdefault(DOMAIN, {})[rc_entry.entry_id] = {"coordinator": object()}
     rc_entry._async_set_state(hass, ConfigEntryState.LOADED, None)
-    _cache_real_keymaster_fixture_metadata(hass, "v0.6.0", tmp_path / "manifest")
+    _cache_real_keymaster_fixture_metadata(
+        hass, KEYMASTER_BASELINE, tmp_path / "manifest", _BELOW_FLOOR
+    )
 
     keymaster_version_issue.register_keymaster_version_tracking(hass, rc_entry.entry_id)
     try:

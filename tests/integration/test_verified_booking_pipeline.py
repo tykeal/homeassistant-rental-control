@@ -52,6 +52,7 @@ from custom_components.rental_control.startup_readability import (
     reset_startup_readability_watcher,
 )
 
+from tests.fixtures.keymaster_releases import KEYMASTER_BASELINE
 from tests.integration.test_verified_consumer_dispatch import _KM_ENTRY_ID
 from tests.integration.test_verified_consumer_dispatch import _RC_ENTRY_ID
 from tests.integration.test_verified_consumer_dispatch import _SLOT
@@ -263,7 +264,7 @@ async def test_booking_pipeline_with_packaged_controls_and_feedback(
     previous, store, entity_ids = await _setup_verified_consumer(
         hass,
         tmp_path / ".storage",
-        "v0.8.0",
+        KEYMASTER_BASELINE,
         native_empty_text=True,
         real_keymaster_runtime=True,
         empty_registry=True,
@@ -539,7 +540,7 @@ async def test_booking_into_vacant_slot_with_live_keymaster_feedback(
     previous, store, entity_ids = await _setup_verified_consumer(
         hass,
         tmp_path / ".storage",
-        "v0.8.0",
+        KEYMASTER_BASELINE,
         native_empty_text=True,
         real_keymaster_runtime=True,
         empty_registry=True,

@@ -54,11 +54,12 @@ from custom_components.rental_control.keymaster_runtime import (
 from custom_components.rental_control.keymaster_runtime import lock_tracking_key
 
 from tests.fixtures import calendar_data
+from tests.fixtures.keymaster_releases import KEYMASTER_TARGETS
 from tests.integration.helpers import FROZEN_START_OF_DAY
 from tests.integration.helpers import FROZEN_TIME
 from tests.integration.test_verified_consumer_dispatch import _setup_verified_consumer
 
-_RELEASES = ("v0.6.1", "v0.6.5", "v0.7.0")
+_RELEASES = KEYMASTER_TARGETS
 _RC_ENTRY_ID = "consumer-rc"
 _KM_ENTRY_ID = "consumer-km"
 _SLOT = 21
