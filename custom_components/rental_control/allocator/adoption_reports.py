@@ -12,12 +12,16 @@ keeps one masked code_ref as the handle tying it back to the log.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from collections.abc import Sequence
+from functools import partial
+import hashlib
 import logging
 import sys
 from typing import TYPE_CHECKING
 
 from homeassistant.components.persistent_notification import async_create
+from homeassistant.components.persistent_notification import async_dismiss
 
 from ..const import NAME
 from . import code_origin
@@ -42,7 +46,9 @@ _LAST_FOUR_CODE_LENGTH = 4
 
 __all__ = [
     "ConflictVerdict",
+    "clear_identity_mismatches",
     "conflict_notification_id",
+    "identity_mismatch_notification_id",
     "rejudge_conflicts",
     "report_adoption_conflict",
     "report_identity_mismatch",
@@ -250,23 +256,55 @@ def _announce_conflict(
     )
 
 
+def identity_mismatch_notification_id(
+    entry_id: str, identity_key: str, observed_ref: str
+) -> str:
+    """Return the persistent notification id for one booking's mismatch.
+
+    Each booking gets its own notification, because the text names its
+    slot; the booking is hashed so the id carries no booking identity.
+    """
+    booking = hashlib.sha256(f"{entry_id}:{identity_key}".encode()).hexdigest()[:8]
+    return f"{_CONFLICT_NOTIFICATION_ID}_identity_{observed_ref}_{booking}"
+
+
 def report_identity_mismatch(
     allocator: DoorCodeAllocator,
     request: AdoptionRequest,
     existing: AllocationRecord,
     observed_ref: str,
 ) -> None:
-    """Log and notify that one identity has conflicting observed code refs."""
+    """Log and notify, once, that a booking's lock code differs from its record.
+
+    The mismatch is seen again on every refresh for as long as it lasts,
+    so it is reported once per entry, booking and observed code. The log
+    line names the entry, lock, slot and both code_refs so that the
+    notification's code_ref can be found in it; no code is ever logged.
+    """
     mismatch = (request.entry_id, request.identity_key, observed_ref)
     if mismatch in allocator._reported_identity_mismatches:
+        _LOGGER.debug(
+            "Identity mismatch for observed code_ref %s was already reported",
+            observed_ref,
+        )
         return
     allocator._reported_identity_mismatches.add(mismatch)
-    _LOGGER.warning(
-        "Shared code registry identity mismatch; observed lock code was "
-        "retained and no code was rotated"
-    )
     where = entry_info.describe_slot(
         allocator.hass, request.entry_id, request.lockname, request.slot
+    )
+    _LOGGER.warning(
+        "The code on the lock for a booking in %s (entry_id %s, lock %s, "
+        "slot %s) is observed code_ref %s, but the code registry recorded "
+        "code_ref %s for that booking. The observed code was kept and will "
+        "not be rotated. If the code was changed on the lock on purpose no "
+        "action is needed; otherwise use the force_reissue service for this "
+        "slot to replace it.",
+        where,
+        request.entry_id,
+        request.lockname,
+        request.slot,
+        observed_ref,
+        existing.code_ref,
     )
     _notify(
         allocator,
@@ -278,8 +316,40 @@ def report_identity_mismatch(
             "details."
         ),
         title=f"{NAME} code registry identity mismatch",
-        notification_id=f"{_CONFLICT_NOTIFICATION_ID}_identity",
+        notification_id=identity_mismatch_notification_id(*mismatch),
     )
+
+
+def clear_identity_mismatches(
+    allocator: DoorCodeAllocator, entry_id: str, identity_keys: Collection[str]
+) -> None:
+    """Forget a booking's reported mismatches once its codes agree again.
+
+    ``identity_keys`` holds the booking's current and earlier
+    fingerprints, so a report made before the booking was rekeyed is
+    forgotten too. A later mismatch for the booking is then reported
+    afresh, and the resolved reports' notifications are withdrawn.
+    """
+    reported = getattr(allocator, "_reported_identity_mismatches", None)
+    if not reported:
+        return
+    resolved = {
+        mismatch
+        for mismatch in reported
+        if mismatch[0] == entry_id and mismatch[1] in identity_keys
+    }
+    if not resolved:
+        return
+    reported -= resolved
+    for mismatch in resolved:
+        after_commit(
+            allocator,
+            partial(
+                async_dismiss,
+                allocator.hass,
+                identity_mismatch_notification_id(*mismatch),
+            ),
+        )
 
 
 def _notify(allocator: DoorCodeAllocator, message: str, **kwargs: str) -> None:

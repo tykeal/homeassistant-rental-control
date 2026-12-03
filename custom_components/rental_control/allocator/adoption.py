@@ -129,10 +129,6 @@ def adopt_unlocked(
                 reason="reissue_pending",
             )
         observed_ref = allocator.code_ref(request.code)
-        _LOGGER.warning(
-            "A reservation's recorded allocation differs from its observed "
-            "slot; the observed code will be retained and not rotated"
-        )
         _record_mismatched_observed_owner(allocator, request, observed_ref, now)
         adoption_reports.report_identity_mismatch(
             allocator, request, existing, observed_ref
@@ -144,6 +140,11 @@ def adopt_unlocked(
         )
 
     _release_observed_alias(allocator, request)
+    adoption_reports.clear_identity_mismatches(
+        allocator,
+        request.entry_id,
+        {request.identity_key, *request.fingerprint_history},
+    )
     origin = (
         next(
             owner.origin
