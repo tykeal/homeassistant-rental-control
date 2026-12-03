@@ -22,6 +22,7 @@ from custom_components.rental_control.keymaster_identity import CapabilityStatus
 from custom_components.rental_control.keymaster_identity import (
     build_capability_identity,
 )
+from custom_components.rental_control.keymaster_identity import slot_value_observable
 from custom_components.rental_control.keymaster_lifecycle import (
     KeymasterEntityLifecycle,
 )
@@ -320,6 +321,56 @@ async def test_native_empty_text_refreshes_without_rebinding_other_properties(
     assert lifecycle.generation == initial_generation
     assert lifecycle.current[_NAME].status is CapabilityStatus.READY
     assert lifecycle.current[_NAME].entity_id == entity_id
+    lifecycle.stop()
+
+
+@pytest.mark.parametrize(
+    ("state", "attributes", "expected_status"),
+    (
+        ("unavailable", {}, CapabilityStatus.UNAVAILABLE),
+        (
+            "unknown",
+            {"in_use": True, "pin_unreadable": True},
+            CapabilityStatus.MASKED,
+        ),
+        ("unknown", {"restored": True}, CapabilityStatus.RESTORED),
+    ),
+)
+async def test_uncertain_pin_readability_keeps_identity_but_not_unsafe_authority(
+    hass, state: str, attributes: dict[str, Any], expected_status: CapabilityStatus
+) -> None:
+    """Uncertainty stays unreadable; real loss still invalidates prior intents."""
+    entry = _entry(hass)
+    _create_property(hass, entry, _NAME)
+    pin_id = _create_property(hass, entry, _PIN)
+    hass.states.async_set(pin_id, "unknown", {"in_use": False, "pin_unreadable": False})
+    updates: list[tuple[int, dict[str, Any]]] = []
+    lifecycle = _lifecycle(hass, entry.entry_id, updates)
+    lifecycle.start()
+    await hass.async_block_till_done()
+    initial = lifecycle.generation
+    name = lifecycle.current[_NAME]
+
+    hass.states.async_set(pin_id, "unknown", {"in_use": None, "pin_unreadable": False})
+    await hass.async_block_till_done()
+    assert lifecycle.generation == initial
+    assert lifecycle.current[_NAME] is name
+    assert lifecycle.current[_PIN].status is CapabilityStatus.OCCUPANCY_UNCONFIRMED
+    assert not slot_value_observable(lifecycle.current[_PIN])
+    assert updates[-1][0] == initial
+    assert updates[-1][1][_PIN].status is CapabilityStatus.OCCUPANCY_UNCONFIRMED
+
+    hass.states.async_set(pin_id, state, attributes)
+    await hass.async_block_till_done()
+    assert lifecycle.generation > initial
+    assert lifecycle.current[_PIN].status is expected_status
+    assert not slot_value_observable(lifecycle.current[_PIN])
+
+    unsafe_generation = lifecycle.generation
+    hass.states.async_set(pin_id, "unknown", {"in_use": False, "pin_unreadable": False})
+    await hass.async_block_till_done()
+    assert lifecycle.generation > unsafe_generation
+    assert slot_value_observable(lifecycle.current[_PIN])
     lifecycle.stop()
 
 

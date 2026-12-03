@@ -270,7 +270,7 @@ async def test_attribute_only_change_revokes_free_pin(
     unreadable: bool,
     expected: CapabilityStatus,
 ) -> None:
-    """Occupancy attributes alone move a free PIN out of the cached snapshot."""
+    """Occupancy attributes revoke vacancy, retaining identity only for uncertainty."""
     _coordinator, _store, entity_ids = await _setup(hass, tmp_path)
     await _keymaster_sync(hass, pin=empty_pin)
     await _assert_free(hass)
@@ -289,8 +289,10 @@ async def test_attribute_only_change_revokes_free_pin(
     after = hass.states.get(entity_ids[_PIN_KEY])
     assert after.state == before.state
     assert after.attributes != before.attributes
-    # The snapshot was invalidated and rebuilt, not refreshed in place.
-    assert lifecycle.generation > generation
+    if expected is _UNCONFIRMED:
+        assert lifecycle.generation == generation
+    else:
+        assert lifecycle.generation > generation
     await _assert_unreadable(hass, expected)
     assert _PIN_KEY not in fresh_slot_capabilities(hass, cached, _SLOT)
     assert _TEXT_KEYS[0] in fresh_slot_capabilities(hass, cached, _SLOT)

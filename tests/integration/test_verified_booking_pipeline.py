@@ -12,13 +12,17 @@ from datetime import datetime
 from datetime import timedelta
 from pathlib import Path
 import secrets
+from typing import Any
 from unittest.mock import AsyncMock
 
 from homeassistant.components.calendar import CalendarEvent
+from homeassistant.core import callback
 from homeassistant.helpers.event import async_track_state_change_event
 import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
+from custom_components.rental_control import keymaster_feedback_listener
+from custom_components.rental_control import state_handlers
 from custom_components.rental_control import util
 from custom_components.rental_control.allocator.models import (
     ProtectionAuthorizationState,
@@ -29,12 +33,23 @@ from custom_components.rental_control.allocator.protected_store import (
 )
 from custom_components.rental_control.const import ALLOCATOR
 from custom_components.rental_control.const import DOMAIN
+from custom_components.rental_control.const import UNSUB_LISTENERS
 from custom_components.rental_control.coordinator import RentalControlCoordinator
+from custom_components.rental_control.keymaster_lifecycle import get_keymaster_lifecycle
 from custom_components.rental_control.keymaster_lifecycle import (
     start_keymaster_lifecycle,
 )
 from custom_components.rental_control.keymaster_lifecycle import (
     stop_keymaster_lifecycle,
+)
+from custom_components.rental_control.keymaster_lifecycle_tracker import (
+    KeymasterEntityLifecycle,
+)
+from custom_components.rental_control.keymaster_operation_models import (
+    VerifiedOperationIntent,
+)
+from custom_components.rental_control.startup_readability import (
+    reset_startup_readability_watcher,
 )
 
 from tests.integration.test_verified_consumer_dispatch import _KM_ENTRY_ID
@@ -44,11 +59,207 @@ from tests.integration.test_verified_consumer_dispatch import KEYMASTER_TEXT_FIX
 from tests.integration.test_verified_consumer_dispatch import _setup_verified_consumer
 
 
-@pytest.mark.parametrize("manual_edit", (False, True), ids=("own-echo", "real-edit"))
-async def test_second_booking_with_packaged_controls_and_feedback(
-    hass, tmp_path: Path, mock_config_entry, monkeypatch, caplog, manual_edit: bool
+def _install_native_event_trace(
+    monkeypatch: pytest.MonkeyPatch,
+    trace: list[tuple[Any, ...]],
+    active_intents: dict[int, VerifiedOperationIntent],
 ) -> None:
-    """A second vacant slot confirms without changing the existing booking."""
+    """Observe both original listeners and dispatches without changing their order."""
+    original_handler = KeymasterEntityLifecycle._handle_state_change
+
+    @callback
+    def trace_lifecycle(tracker, event) -> None:
+        """Record the exact native PIN event and identity epoch before and after."""
+        entity_id = event.data["entity_id"]
+        resolution = next(
+            (
+                item
+                for item in tracker._resolutions.values()
+                if item.entity_id == entity_id
+            ),
+            None,
+        )
+        before = tracker.generation
+        original_handler(tracker, event)
+        if resolution is not None and resolution.identity.property_key.endswith(".pin"):
+            trace.append(
+                (
+                    event,
+                    "lifecycle",
+                    before,
+                    tracker.generation,
+                    resolution.status.value,
+                )
+            )
+
+    monkeypatch.setattr(
+        KeymasterEntityLifecycle, "_handle_state_change", trace_lifecycle
+    )
+    original_suppression = state_handlers._should_ignore_suppressed_feedback
+
+    def trace_suppression(context, deps) -> bool:
+        """Record whether the regular listener recognizes that same native echo."""
+        suppressed = original_suppression(context, deps)
+        trace.append((context.event, "suppression", suppressed))
+        return suppressed
+
+    monkeypatch.setattr(
+        state_handlers, "_should_ignore_suppressed_feedback", trace_suppression
+    )
+    original_dispatch = VerifiedOperationIntent.async_call
+
+    async def trace_dispatch(intent, *args, **kwargs) -> None:
+        """Retain the real operation for readiness checks during native feedback."""
+        active_intents[intent.slot] = intent
+        await original_dispatch(intent, *args, **kwargs)
+
+    monkeypatch.setattr(VerifiedOperationIntent, "async_call", trace_dispatch)
+
+
+async def _settle_native_clear(
+    *,
+    call: Any,
+    runtime: Any,
+    entity_ids: dict[str, str],
+    settle_slot: int,
+    readiness_checks: list[bool],
+    active_intents: dict[int, VerifiedOperationIntent],
+    poll: Any,
+) -> None:
+    """Let native empty occupancy become unconfirmed and then read back normally."""
+    if call.data["entity_id"] != entity_ids["switch.code_slots:8.enabled"]:
+        return
+    if call.service != ("turn_off" if settle_slot == 8 else "turn_on"):
+        return
+    if settle_slot == 9:
+        await runtime.entities[
+            entity_ids["switch.code_slots:9.enabled"]
+        ].async_turn_off()
+    await runtime.manager.hass.async_block_till_done()
+    readiness_checks.append(await active_intents[8].async_is_current())
+    await poll()
+    readiness_checks.append(await active_intents[8].async_is_current())
+
+
+async def _assert_third_booking_continuity(
+    *,
+    coordinator: RentalControlCoordinator,
+    runtime: Any,
+    entity_ids: dict[str, str],
+    now: datetime,
+    calendar: list[CalendarEvent],
+    trace: list[tuple[Any, ...]],
+    readiness_checks: list[bool],
+    settle_slot: int,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Verify clear/readback and fill events preserve only the valid identity."""
+    hass = coordinator.hass
+    lifecycle = get_keymaster_lifecycle(hass, _RC_ENTRY_ID)
+    assert lifecycle is not None
+    before_generation = lifecycle.generation
+    previous_states = {
+        key: state.state if (state := hass.states.get(value)) is not None else None
+        for key, value in entity_ids.items()
+        if any(f"code_slots:{number}." in key for number in (6, 7))
+    }
+    trace.clear()
+    third = CalendarEvent(
+        start=now + timedelta(days=6),
+        end=now + timedelta(days=9),
+        summary="Reserved: Third Synthetic Guest",
+        uid="third-synthetic",
+    )
+    calendar = [*calendar, third]
+    monkeypatch.setattr(
+        coordinator, "_async_fetch_calendar", AsyncMock(return_value=calendar)
+    )
+    caplog.clear()
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert lifecycle.generation == before_generation, [
+        (record[0].data["entity_id"], record[4], record[2:4])
+        for record in trace
+        if record[1] == "lifecycle" and record[2] != record[3]
+    ]
+    assert runtime.lock.code_slots[8].pin
+    assert readiness_checks == [settle_slot != 8, True]
+    assert "Stale set token" not in caplog.text
+    assert "Set confirmed for slot 8" in caplog.text
+    assert {
+        key: state.state
+        if (state := hass.states.get(entity_ids[key])) is not None
+        else None
+        for key in previous_states
+    } == previous_states
+    pin_id = entity_ids[f"text.code_slots:{settle_slot}.pin"]
+    pin_events = [
+        record[0]
+        for record in trace
+        if record[1] == "lifecycle" and record[0].data["entity_id"] == pin_id
+    ]
+    assert any(
+        event.data["old_state"].state == event.data["new_state"].state
+        and event.data["old_state"].attributes["in_use"] is False
+        and event.data["new_state"].attributes["in_use"] is None
+        for event in pin_events
+    )
+    assert any(
+        event.data["old_state"].attributes["in_use"] is None
+        and event.data["new_state"].attributes["in_use"] is False
+        for event in pin_events
+    )
+    own_pin_id = entity_ids["text.code_slots:8.pin"]
+    own_echoes = [
+        record[0]
+        for record in trace
+        if record[1] == "lifecycle"
+        and record[0].data["entity_id"] == own_pin_id
+        and record[0].data["old_state"].state in {"", "unknown"}
+        and record[0].data["new_state"].state == runtime.lock.code_slots[8].pin
+    ]
+    assert own_echoes
+    for event in own_echoes:
+        stages = [record[1] for record in trace if record[0] is event]
+        assert stages.count("lifecycle") == 1
+        assert [stage for stage in stages if stage != "lifecycle"] == [
+            "feedback_start",
+            "suppression",
+            "feedback_end",
+        ]
+        records = {record[1]: record for record in trace if record[0] is event}
+        assert records["suppression"][2] is True
+        assert records["feedback_start"][2] == records["feedback_end"][2]
+        assert records["lifecycle"][2] == records["lifecycle"][3] == before_generation
+    await coordinator._run_reconciliation(calendar)
+    plan = coordinator.latest_plan
+    assert plan is not None
+    assert set(plan.selected.values()) == {6, 7, 8}
+    assert {res.code_provenance for res in coordinator._latest_res_by_key.values()} == {
+        "generated"
+    }
+
+
+@pytest.mark.parametrize(
+    ("manual_edit", "settle_slot"),
+    ((False, 8), (False, 9), (True, 8)),
+    ids=("own-slot-readback", "other-slot-readback", "real-edit"),
+)
+async def test_booking_pipeline_with_packaged_controls_and_feedback(
+    hass,
+    tmp_path: Path,
+    mock_config_entry,
+    monkeypatch,
+    caplog,
+    manual_edit: bool,
+    settle_slot: int,
+) -> None:
+    """Three bookings keep identity continuity through native empty-slot readback."""
+    trace: list[tuple[Any, ...]] = []
+    active_intents: dict[int, VerifiedOperationIntent] = {}
+    _install_native_event_trace(monkeypatch, trace, active_intents)
+    readiness_checks: list[bool] = []
     previous, store, entity_ids = await _setup_verified_consumer(
         hass,
         tmp_path / ".storage",
@@ -57,7 +268,7 @@ async def test_second_booking_with_packaged_controls_and_feedback(
         real_keymaster_runtime=True,
         empty_registry=True,
         start_slot=6,
-        slot_count=2,
+        slot_count=5,
         native_controls=True,
     )
     entry = previous.config_entry
@@ -67,7 +278,7 @@ async def test_second_booking_with_packaged_controls_and_feedback(
             **mock_config_entry.data,
             **entry.data,
             "start_slot": 6,
-            "max_events": 2,
+            "max_events": 5,
             "timezone": "UTC",
             "honor_event_times": True,
         },
@@ -81,7 +292,15 @@ async def test_second_booking_with_packaged_controls_and_feedback(
     hass.data[DOMAIN][_RC_ENTRY_ID]["coordinator"] = coordinator
     request_refresh = coordinator.async_request_refresh
     monkeypatch.setattr(coordinator, "async_request_refresh", AsyncMock())
-    start_keymaster_lifecycle(hass, entry, coordinator)
+    hass.data[DOMAIN][_RC_ENTRY_ID][UNSUB_LISTENERS] = []
+    start_keymaster_lifecycle(
+        hass,
+        entry,
+        coordinator,
+        on_resolved=keymaster_feedback_listener.lifecycle_listener_callback(
+            hass, entry, coordinator
+        ),
+    )
     runtime = hass.data[KEYMASTER_TEXT_FIXTURE]
     device: dict[int, str] = {}
 
@@ -100,7 +319,7 @@ async def test_second_booking_with_packaged_controls_and_feedback(
     runtime.lock.provider.async_set_usercode = write
     runtime.lock.provider.async_clear_usercode = clear
 
-    async def poll() -> None:
+    async def poll(numbers=range(6, 11)) -> None:
         """Publish verified physical readback through packaged KM synchronization."""
         await runtime.manager._update_code_slots(
             kmlock=runtime.lock,
@@ -108,7 +327,7 @@ async def test_second_booking_with_packaged_controls_and_feedback(
                 runtime.code_slot(
                     slot_num=number, code=device.get(number), in_use=number in device
                 )
-                for number in (6, 7)
+                for number in numbers
             ],
         )
         runtime.manager.async_schedule_keymaster_notifications([_KM_ENTRY_ID])
@@ -128,6 +347,15 @@ async def test_second_booking_with_packaged_controls_and_feedback(
             )
         else:
             await getattr(target, f"async_{call.service}")()
+        await _settle_native_clear(
+            call=call,
+            runtime=runtime,
+            entity_ids=entity_ids,
+            settle_slot=settle_slot,
+            readiness_checks=readiness_checks,
+            active_intents=active_intents,
+            poll=poll,
+        )
         if (
             target.entity_id == entity_ids["switch.code_slots:7.enabled"]
             and call.service == "turn_on"
@@ -158,9 +386,18 @@ async def test_second_booking_with_packaged_controls_and_feedback(
     ):
         hass.services.async_register(domain, service, handle)
 
-    async def feedback(event) -> None:
+    async def feedback(_hass, _entry, event) -> None:
         """Use the production RC feedback listener for every managed capability."""
+        generation = coordinator.event_overrides.get_feedback_generation(8)
+        trace.append((event, "feedback_start", generation))
         await util.handle_state_change(hass, entry, event)
+        trace.append(
+            (
+                event,
+                "feedback_end",
+                coordinator.event_overrides.get_feedback_generation(8),
+            )
+        )
         if (
             event.data["entity_id"] == entity_ids["switch.code_slots:7.enabled"]
             and event.data["new_state"].state == "on"
@@ -172,10 +409,13 @@ async def test_second_booking_with_packaged_controls_and_feedback(
         ):
             manual_feedback_done.set()
 
-    unsub = async_track_state_change_event(hass, list(entity_ids.values()), feedback)
+    monkeypatch.setattr(keymaster_feedback_listener, "handle_state_change", feedback)
     try:
         await poll()
         assert [slot.status.value for slot in coordinator._observe_managed_slots()] == [
+            "free",
+            "free",
+            "free",
             "free",
             "free",
         ]
@@ -270,8 +510,23 @@ async def test_second_booking_with_packaged_controls_and_feedback(
                 "allocated",
                 "collision_resolved",
             }
+            await _assert_third_booking_continuity(
+                coordinator=coordinator,
+                runtime=runtime,
+                entity_ids=entity_ids,
+                now=now,
+                calendar=[first, second],
+                trace=trace,
+                readiness_checks=readiness_checks,
+                settle_slot=settle_slot,
+                monkeypatch=monkeypatch,
+                caplog=caplog,
+            )
     finally:
-        unsub()
+        stop_keymaster_lifecycle(hass, _RC_ENTRY_ID)
+        reset_startup_readability_watcher(hass, _RC_ENTRY_ID)
+        for unsubscribe in hass.data[DOMAIN][_RC_ENTRY_ID][UNSUB_LISTENERS]:
+            unsubscribe()
         await coordinator.async_shutdown()
         await runtime.manager.async_shutdown()
 
