@@ -782,6 +782,7 @@ async def test_fingerprint_history_removes_old_observed_alias(
         "async_create",
         lambda _hass, message, **_kwargs: notifications.append(message),
     )
+    monkeypatch.setattr(adoption_reports, "async_dismiss", lambda *_args: None)
     allocator = _allocator()
     await allocator.async_adopt(
         AdoptionRequest(
@@ -979,6 +980,74 @@ async def test_identity_mismatch_warns_again_for_new_mismatch(
     await allocator.async_adopt(_mismatch_request("2222"))
     assert len(_mismatch_warnings(caplog)) == 3
     assert len(notifications) == 3
+
+
+async def test_identity_mismatch_resolution_handles_rekeys_and_shared_refs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Resolution covers earlier fingerprints and keeps shared notices open."""
+    dismissed: list[str] = []
+    monkeypatch.setattr(allocator_module, "async_create", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        adoption_reports,
+        "async_dismiss",
+        lambda _hass, notification_id: dismissed.append(notification_id),
+    )
+    allocator = _allocator()
+    await allocator.async_adopt(_mismatch_request("1111", "identity-old"))
+    await allocator.async_adopt(
+        AdoptionRequest(
+            entry_id="entry-a",
+            identity_key="identity-b",
+            code="3333",
+            code_length=4,
+            lockname="front",
+            slot=2,
+        )
+    )
+    await allocator.async_adopt(_mismatch_request("2222", "identity-old"))
+    await allocator.async_adopt(
+        AdoptionRequest(
+            entry_id="entry-a",
+            identity_key="identity-b",
+            code="2222",
+            code_length=4,
+            lockname="front",
+            slot=2,
+        )
+    )
+
+    await allocator.async_adopt(
+        AdoptionRequest(
+            entry_id="entry-a",
+            identity_key="identity-new",
+            code="1111",
+            code_length=4,
+            lockname="front",
+            slot=1,
+            fingerprint_history=frozenset({"identity-old"}),
+        )
+    )
+
+    shared_id = adoption_reports.identity_mismatch_notification_id(
+        allocator.code_ref("2222")
+    )
+    assert allocator._reported_identity_mismatches == {
+        ("entry-a", "identity-b", allocator.code_ref("2222"))
+    }
+    assert dismissed == []
+
+    await allocator.async_adopt(
+        AdoptionRequest(
+            entry_id="entry-a",
+            identity_key="identity-b",
+            code="3333",
+            code_length=4,
+            lockname="front",
+            slot=2,
+        )
+    )
+    assert dismissed == [shared_id]
 
 
 async def test_mismatched_alias_rekeys_on_manual_code_change(

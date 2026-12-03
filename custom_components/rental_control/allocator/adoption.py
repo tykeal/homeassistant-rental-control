@@ -141,7 +141,9 @@ def adopt_unlocked(
 
     _release_observed_alias(allocator, request)
     adoption_reports.clear_identity_mismatches(
-        allocator, request.entry_id, request.identity_key
+        allocator,
+        request.entry_id,
+        {request.identity_key, *request.fingerprint_history},
     )
     origin = (
         next(

@@ -12,6 +12,7 @@ keeps one masked code_ref as the handle tying it back to the log.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from collections.abc import Sequence
 from functools import partial
 import logging
@@ -312,12 +313,15 @@ def report_identity_mismatch(
 
 
 def clear_identity_mismatches(
-    allocator: DoorCodeAllocator, entry_id: str, identity_key: str
+    allocator: DoorCodeAllocator, entry_id: str, identity_keys: Collection[str]
 ) -> None:
     """Forget a booking's reported mismatches once its codes agree again.
 
-    A later mismatch for the same booking is then reported afresh, and
-    the notification for the resolved one is withdrawn.
+    ``identity_keys`` holds the booking's current and earlier
+    fingerprints, so a report made before the booking was rekeyed is
+    forgotten too. A later mismatch for the booking is then reported
+    afresh. A notification is withdrawn only once no other booking's
+    unresolved mismatch still shares its observed code_ref.
     """
     reported = getattr(allocator, "_reported_identity_mismatches", None)
     if not reported:
@@ -325,12 +329,13 @@ def clear_identity_mismatches(
     resolved = {
         mismatch
         for mismatch in reported
-        if mismatch[0] == entry_id and mismatch[1] == identity_key
+        if mismatch[0] == entry_id and mismatch[1] in identity_keys
     }
     if not resolved:
         return
-    allocator._reported_identity_mismatches -= resolved
-    for _entry_id, _identity_key, observed_ref in resolved:
+    reported -= resolved
+    still_open = {observed_ref for _entry, _identity, observed_ref in reported}
+    for observed_ref in {mismatch[2] for mismatch in resolved} - still_open:
         after_commit(
             allocator,
             partial(
