@@ -1,0 +1,7 @@
+---
+fixes:
+  - |
+    Entries sharing a lock no longer get a new door code while another
+    enabled entry on that lock, whose setup failed or is being retried,
+    has not yet read the codes already in its slots. A hold that lasts
+    past the adoption grace period is logged and notified once.
