@@ -3,8 +3,8 @@
 """Lockless entries publish codes while the shared registry is unverified.
 
 Issue #1005: after upgrading from v4.0.x, an installation whose storage
-directory leaves the registry's process lock file looking unsafe (for
-example a mount that reports every file as ``0644``) never verifies the
+directory leaves the registry's process lock file unsafe (here a second
+hard link, which Rental Control never repairs) never verifies the
 protected registry. Activation then leaves it ``unverified`` with
 ``unsafe_lock`` and marks the registry lost. That state exists to keep
 physical lock slots safe, yet it also withheld every lockless entry's
@@ -27,6 +27,7 @@ from typing import Any
 from aioresponses import aioresponses
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.storage import STORAGE_MANAGER
 import homeassistant.util.dt as dt_util
 import pytest
@@ -35,12 +36,16 @@ from pytest_homeassistant.common import MockConfigEntry
 from custom_components.rental_control.allocator import singleton
 from custom_components.rental_control.allocator.registry_files import _IO_LOCK_NAME
 from custom_components.rental_control.allocator.singleton import get_allocator
+from custom_components.rental_control.allocator.storage_repair import ISSUE_ID
 from custom_components.rental_control.const import COORDINATOR
 from custom_components.rental_control.const import DOMAIN
 from custom_components.rental_control.const import PROTECTED_REGISTRY_STORE
 from custom_components.rental_control.const import STORE_CODE_REGISTRY_KEY
 from custom_components.rental_control.coordinator_helpers.diagnostics import (
     _association_status_diagnostics,
+)
+from custom_components.rental_control.coordinator_helpers.diagnostics import (
+    _protection_status_diagnostics,
 )
 
 from tests.fixtures.keymaster_releases import artifact_paths
@@ -76,16 +81,24 @@ def storage_dir(
 ) -> Path:
     """Isolate HA storage and leave the registry I/O lock file unsafe.
 
-    The lock file exists but is not private, which is what a storage
-    mount that does not keep POSIX modes presents to Rental Control.
+    A second hard link shares the lock file's inode, which Rental Control
+    reports but never repairs, so the registry stays unverified.
     """
+    storage = _isolated_storage(hass, tmp_path, monkeypatch)
+    lock_file = storage / _IO_LOCK_NAME
+    lock_file.touch(mode=0o600)
+    os.link(lock_file, tmp_path / "lock-alias")
+    return storage
+
+
+def _isolated_storage(
+    hass: HomeAssistant, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    """Point HA's configuration and storage at an empty test directory."""
     monkeypatch.setattr(hass.config, "config_dir", str(tmp_path))
     hass.data.pop(STORAGE_MANAGER, None)
     storage = tmp_path / ".storage"
     storage.mkdir(parents=True, exist_ok=True)
-    lock_file = storage / _IO_LOCK_NAME
-    lock_file.touch()
-    os.chmod(lock_file, 0o644)
     return storage
 
 
@@ -398,7 +411,64 @@ async def test_lockless_code_still_withheld_beside_an_unread_lock(
         record
         for record in caplog.records
         if record.levelno == logging.WARNING
+        # The lock file WARNING names a path that contains this test's name.
+        and not record.name.endswith(".storage_repair")
         and lockless.entry_id in record.getMessage()
         and "withh" in record.getMessage()
     ]
     assert len(withheld) == 1
+
+
+async def test_unsafe_lock_file_names_the_failed_check_once(
+    hass: HomeAssistant,
+    storage_dir: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The WARNING, Repair and diagnostics name the check, path and fix."""
+    entry = _entry("repair")
+    lock_path = str(storage_dir / _IO_LOCK_NAME)
+
+    with caplog.at_level(logging.WARNING):
+        await _setup_all(hass, [entry])
+        await _refresh(hass, entry)
+
+    _assert_unverified_registry(hass)
+    issue = ir.async_get(hass).async_get_issue(DOMAIN, ISSUE_ID)
+    assert issue is not None
+    assert issue.translation_key == f"{ISSUE_ID}_lock_link_count"
+    assert issue.translation_placeholders is not None
+    assert issue.translation_placeholders["path"] == lock_path
+    assert issue.translation_placeholders["uid"] == str(os.geteuid())
+    warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if "cannot use its door code registry lock file" in record.getMessage()
+    ]
+    assert len(warnings) == 1
+    assert "lock_link_count" in warnings[0]
+    assert lock_path in warnings[0]
+    assert f"rm {lock_path}" in warnings[0]
+    assert _LAST_FOUR not in caplog.text
+    assert _protection_status_diagnostics(hass)["lock_check"] == "lock_link_count"
+
+
+async def test_lock_file_with_wrong_mode_heals_at_startup(
+    hass: HomeAssistant,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A lock file left 0644 by a restore is made private and verifies."""
+    storage = _isolated_storage(hass, tmp_path, monkeypatch)
+    lock_file = storage / _IO_LOCK_NAME
+    lock_file.touch(mode=0o600)
+    os.chmod(lock_file, 0o644)
+    entry = _entry("healed")
+
+    await _setup_all(hass, [entry])
+
+    store = hass.data[DOMAIN][PROTECTED_REGISTRY_STORE]
+    assert store.authorization_state.value == "ready"
+    assert lock_file.stat().st_mode & 0o777 == 0o600
+    assert ir.async_get(hass).async_get_issue(DOMAIN, ISSUE_ID) is None
+    assert "lock_check" not in _protection_status_diagnostics(hass)
+    assert _event_attributes(hass, entry)["slot_code"] == _LAST_FOUR

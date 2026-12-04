@@ -19,9 +19,63 @@ from .models import IOLockAttempt
 from .models import StorageRunResult
 from .models import StorageRunState
 from .registry_files import _IO_LOCK_NAME
-from .registry_files import _safe_storage_directory
+from .registry_files import storage_directory_condition
 
 _LOGGER = logging.getLogger(__name__)
+
+# Why the last lock attempt for each storage directory was unsafe. The OS
+# lock is process-wide, so this is too; a later safe attempt clears it.
+_UNSAFE_LOCK_CONDITIONS: dict[str, str] = {}
+
+
+def unsafe_lock_condition(storage_dir: Path) -> str | None:
+    """Return the fixed condition that last made the lock unsafe, if any."""
+    return _UNSAFE_LOCK_CONDITIONS.get(str(storage_dir))
+
+
+def _unsafe_lock(storage_dir: Path, condition: str) -> IOLockAttempt:
+    """Record one fixed unsafe-lock condition and fail closed."""
+    _UNSAFE_LOCK_CONDITIONS[str(storage_dir)] = condition
+    return IOLockAttempt(None, failure_code="unsafe_lock")
+
+
+def _private_lock_condition(descriptor: int) -> str | None:
+    """Make an RC-only lock file private, or return why it cannot be.
+
+    Only a regular file with a single link is ever changed: it is then
+    RC's fixed-name file in HA's storage directory and nothing else. A
+    foreign owner is taken over only by root, and a wrong mode is reset
+    by its owner. A filesystem that ignores the change (such as an SMB
+    share with fixed modes) fails closed: registry writes need private
+    files too, so accepting the lock would only defer the failure.
+    """
+    file_stat = os.fstat(descriptor)
+    if not stat.S_ISREG(file_stat.st_mode):
+        return "lock_not_regular"
+    if file_stat.st_nlink != 1:
+        return "lock_link_count"
+    euid = os.geteuid()
+    if file_stat.st_uid != euid:
+        if euid != 0:
+            return "lock_owner"
+        try:
+            os.fchown(descriptor, euid, -1)
+            file_stat = os.fstat(descriptor)
+        except OSError:
+            return "lock_owner"
+        if file_stat.st_uid != euid:
+            return "lock_owner"
+        _LOGGER.info("Took ownership of the shared door code registry lock file")
+    if stat.S_IMODE(file_stat.st_mode) != 0o600:
+        try:
+            os.fchmod(descriptor, 0o600)
+            file_stat = os.fstat(descriptor)
+        except OSError:
+            return "filesystem"
+        if stat.S_IMODE(file_stat.st_mode) != 0o600:
+            return "filesystem"
+        _LOGGER.info("Restored private permissions on the registry lock file")
+    return None
 
 
 def try_acquire_io_lock(
@@ -30,8 +84,9 @@ def try_acquire_io_lock(
     """Try the stable private POSIX lock file once without blocking."""
     if os.name != "posix" or not hasattr(os, "O_NOFOLLOW"):
         return IOLockAttempt(None, failure_code="lock_unavailable")
-    if not _safe_storage_directory(storage_dir):
-        return IOLockAttempt(None, failure_code="unsafe_lock")
+    directory_condition = storage_directory_condition(storage_dir)
+    if directory_condition is not None:
+        return _unsafe_lock(storage_dir, directory_condition)
     path = storage_dir / _IO_LOCK_NAME
     flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW
     if hasattr(os, "O_CLOEXEC"):
@@ -39,16 +94,12 @@ def try_acquire_io_lock(
     descriptor: int | None = None
     try:
         descriptor = os.open(path, flags, 0o600)
-        file_stat = os.fstat(descriptor)
-        if (
-            not stat.S_ISREG(file_stat.st_mode)
-            or stat.S_IMODE(file_stat.st_mode) != 0o600
-            or file_stat.st_nlink != 1
-            or file_stat.st_uid != os.geteuid()
-        ):
+        condition = _private_lock_condition(descriptor)
+        if condition is not None:
             os.close(descriptor)
             descriptor = None
-            return IOLockAttempt(None, failure_code="unsafe_lock")
+            return _unsafe_lock(storage_dir, condition)
+        _UNSAFE_LOCK_CONDITIONS.pop(str(storage_dir), None)
         import fcntl
 
         while True:
@@ -72,7 +123,7 @@ def try_acquire_io_lock(
         if descriptor is not None:
             _close_descriptor(descriptor)
         if error.errno in {errno.ELOOP, errno.EMLINK}:
-            return IOLockAttempt(None, failure_code="unsafe_lock")
+            return _unsafe_lock(storage_dir, "lock_symlink")
         return IOLockAttempt(None, failure_code="lock_unavailable")
     except ImportError:
         if descriptor is not None:

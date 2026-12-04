@@ -90,37 +90,131 @@ def test_process_lock_reports_actual_second_process_contention(
     assert store_module.release_io_lock(retry.descriptor)
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX permission check")
-def test_unsafe_existing_lock_file_is_not_repaired(tmp_path: Path) -> None:
-    """Fail closed without chmodding an unsafe lock file."""
-    storage = tmp_path / ".storage"
+def _lock_file(storage: Path, mode: int = 0o600) -> Path:
+    """Create the RC lock file in a fresh storage directory with ``mode``."""
     storage.mkdir()
-    lock_file = storage / "rental_control.code_registry.io_lock"
+    lock_file = storage / store_module._IO_LOCK_NAME
     lock_file.touch(mode=0o600)
-    lock_file.chmod(0o644)
+    lock_file.chmod(mode)
+    return lock_file
 
-    result = store_module.try_acquire_io_lock(storage)
 
+def _assert_unsafe(storage: Path, result: IOLockAttempt, condition: str) -> None:
+    """Assert a closed, unsafe attempt that recorded exactly ``condition``."""
     assert result.descriptor is None
     assert not result.busy
     assert result.failure_code == "unsafe_lock"
+    assert registry_locks.unsafe_lock_condition(storage) == condition
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission check")
+def test_owned_lock_file_with_wrong_mode_is_made_private(tmp_path: Path) -> None:
+    """A lock file we own but left 0644 (e.g. by a restore) heals to 0600."""
+    storage = tmp_path / ".storage"
+    lock_file = _lock_file(storage, 0o644)
+
+    result = store_module.try_acquire_io_lock(storage)
+
+    assert result.descriptor is not None
+    assert result.failure_code is None
+    assert lock_file.stat().st_mode & 0o777 == 0o600
+    assert registry_locks.unsafe_lock_condition(storage) is None
+    assert store_module.release_io_lock(result.descriptor)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission check")
+@pytest.mark.parametrize("refuse", [False, True])
+def test_filesystem_ignoring_chmod_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refuse: bool
+) -> None:
+    """A share that ignores or refuses chmod reports the filesystem."""
+    storage = tmp_path / ".storage"
+    lock_file = _lock_file(storage, 0o644)
+
+    def ineffective_fchmod(_descriptor: int, _mode: int) -> None:
+        """Model an SMB/CIFS mount with fixed file modes."""
+        if refuse:
+            raise OSError(errno.EPERM, "fixed mode")
+
+    monkeypatch.setattr(registry_locks.os, "fchmod", ineffective_fchmod)
+
+    _assert_unsafe(storage, store_module.try_acquire_io_lock(storage), "filesystem")
     assert lock_file.stat().st_mode & 0o777 == 0o644
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership check")
+def test_foreign_owned_lock_file_is_left_alone_when_not_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another user's lock file is neither shared nor changed."""
+    storage = tmp_path / ".storage"
+    lock_file = _lock_file(storage, 0o644)
+    foreign = os.geteuid() + 1 if os.geteuid() else 1
+    monkeypatch.setattr(registry_locks.os, "geteuid", lambda: foreign)
+
+    def no_chown(*_args: object) -> None:
+        """Fail if a non-root process tries to take the file over."""
+        raise AssertionError("must not chown")
+
+    monkeypatch.setattr(registry_locks.os, "fchown", no_chown)
+
+    _assert_unsafe(storage, store_module.try_acquire_io_lock(storage), "lock_owner")
+    assert lock_file.stat().st_mode & 0o777 == 0o644
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership check")
+@pytest.mark.parametrize("chown_works", [True, False])
+def test_root_takes_over_a_foreign_owned_lock_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chown_works: bool
+) -> None:
+    """Root chowns and chmods a single-link lock file it does not own."""
+    storage = tmp_path / ".storage"
+    lock_file = _lock_file(storage, 0o644)
+    real_fstat = os.fstat
+    owner = {"uid": 1000}
+    chowned: list[int] = []
+
+    def fstat(descriptor: int) -> os.stat_result:
+        """Report the simulated owner of the opened lock file."""
+        values = list(real_fstat(descriptor))
+        values[4] = owner["uid"]
+        return os.stat_result(values)
+
+    def fchown(_descriptor: int, uid: int, gid: int) -> None:
+        """Record the takeover; a squashed share leaves the owner unchanged."""
+        assert gid == -1
+        chowned.append(uid)
+        if chown_works:
+            owner["uid"] = uid
+
+    monkeypatch.setattr(registry_locks.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(registry_locks.os, "fstat", fstat)
+    monkeypatch.setattr(registry_locks.os, "fchown", fchown)
+
+    result = store_module.try_acquire_io_lock(storage)
+
+    assert chowned == [0]
+    if chown_works:
+        assert result.descriptor is not None
+        assert lock_file.stat().st_mode & 0o777 == 0o600
+        assert store_module.release_io_lock(result.descriptor)
+    else:
+        _assert_unsafe(storage, result, "lock_owner")
+        assert lock_file.stat().st_mode & 0o777 == 0o644
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX hard-link check")
 def test_hardlinked_lock_file_is_not_accepted(tmp_path: Path) -> None:
     """A second hard-link name cannot alias the stable lock inode."""
     storage = tmp_path / ".storage"
-    storage.mkdir()
-    lock_file = storage / store_module._IO_LOCK_NAME
-    lock_file.touch(mode=0o600)
+    lock_file = _lock_file(storage, 0o644)
     os.link(lock_file, tmp_path / "outside-lock")
 
     result = store_module.try_acquire_io_lock(storage)
 
-    assert result.descriptor is None
-    assert result.failure_code == "unsafe_lock"
+    _assert_unsafe(storage, result, "lock_link_count")
     assert lock_file.stat().st_nlink == 2
+    assert lock_file.stat().st_mode & 0o777 == 0o644
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX no-follow lock path check")
@@ -130,21 +224,34 @@ def test_symlinked_lock_file_is_not_followed(tmp_path: Path) -> None:
     storage.mkdir()
     outside = tmp_path / "outside-lock"
     outside.touch(mode=0o600)
+    outside.chmod(0o644)
     lock_file = storage / "rental_control.code_registry.io_lock"
     lock_file.symlink_to(outside)
 
     result = store_module.try_acquire_io_lock(storage)
 
-    assert result.descriptor is None
-    assert result.failure_code == "unsafe_lock"
+    _assert_unsafe(storage, result, "lock_symlink")
     assert outside.stat().st_size == 0
+    assert outside.stat().st_mode & 0o777 == 0o644
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX non-regular lock check")
+def test_non_regular_lock_path_is_rejected(tmp_path: Path) -> None:
+    """A FIFO at the lock path is reported, not opened for locking."""
+    storage = tmp_path / ".storage"
+    storage.mkdir()
+    os.mkfifo(storage / store_module._IO_LOCK_NAME, 0o600)
+
+    result = store_module.try_acquire_io_lock(storage)
+
+    _assert_unsafe(storage, result, "lock_not_regular")
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX storage path check")
 def test_symlinked_storage_directory_is_not_used_for_locking(
     tmp_path: Path,
 ) -> None:
-    """Reject the storage directory alias before creating a lock through it."""
+    """Reject a storage alias that is not HA's fixed .storage name."""
     real_storage = tmp_path / "real-storage"
     real_storage.mkdir()
     aliased_storage = tmp_path / "aliased-storage"
@@ -152,8 +259,63 @@ def test_symlinked_storage_directory_is_not_used_for_locking(
 
     result = store_module.try_acquire_io_lock(aliased_storage)
 
-    assert result.descriptor is None
-    assert result.failure_code == "unsafe_lock"
+    _assert_unsafe(aliased_storage, result, "storage_directory")
+    assert not (real_storage / store_module._IO_LOCK_NAME).exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX storage path check")
+def test_symlinked_dot_storage_to_owned_directory_is_used(tmp_path: Path) -> None:
+    """HA's .storage may link to a real directory the HA user owns."""
+    real_storage = tmp_path / "real-storage"
+    real_storage.mkdir()
+    storage = tmp_path / ".storage"
+    storage.symlink_to(real_storage, target_is_directory=True)
+
+    result = store_module.try_acquire_io_lock(storage)
+
+    assert result.descriptor is not None
+    assert result.failure_code is None
+    lock_file = real_storage / store_module._IO_LOCK_NAME
+    assert lock_file.stat().st_mode & 0o777 == 0o600
+    assert store_module.release_io_lock(result.descriptor)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX storage path check")
+@pytest.mark.parametrize("target", ["file", "missing"])
+def test_symlinked_dot_storage_to_non_directory_is_rejected(
+    tmp_path: Path, target: str
+) -> None:
+    """A .storage link to a file or nothing never gets a lock file."""
+    destination = tmp_path / "destination"
+    if target == "file":
+        destination.write_bytes(b"untouched")
+    storage = tmp_path / ".storage"
+    storage.symlink_to(destination)
+
+    result = store_module.try_acquire_io_lock(storage)
+
+    _assert_unsafe(storage, result, "storage_directory")
+    if target == "file":
+        assert destination.read_bytes() == b"untouched"
+    else:
+        assert not destination.exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX storage path check")
+def test_symlinked_dot_storage_to_foreign_directory_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A .storage link to another user's directory is not used."""
+    real_storage = tmp_path / "real-storage"
+    real_storage.mkdir()
+    storage = tmp_path / ".storage"
+    storage.symlink_to(real_storage, target_is_directory=True)
+    foreign = os.geteuid() + 1 if os.geteuid() else 1
+    monkeypatch.setattr(registry_locks.os, "geteuid", lambda: foreign)
+
+    result = store_module.try_acquire_io_lock(storage)
+
+    _assert_unsafe(storage, result, "storage_owner")
     assert not (real_storage / store_module._IO_LOCK_NAME).exists()
 
 

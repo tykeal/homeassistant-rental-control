@@ -164,6 +164,38 @@
     "protected_registry_scan_incomplete": {
       "title": "Protected registry evidence scan is incomplete",
       "description": "The bounded evidence scan was incomplete or exceeded its limit; the incomplete scan cannot establish that quarantine evidence is absent. Preserve the current registry, protection marker, and quarantine evidence. With Home Assistant stopped, resolve the storage scan problem without editing or restoring files, then reload Rental Control. This release has no supported external restore or override. Issuance, reuse, and release remain blocked until history can be verified."
+    },
+    "protected_registry_unsafe_storage_lock_symlink": {
+      "title": "The lock file is a symbolic link",
+      "description": "Rental Control's private lock file `{path}` is a symbolic link, and Rental Control never follows links there. Fix: stop Home Assistant, run `rm {path}`, then start Home Assistant; Rental Control recreates the file privately. Until then, entries with a lock cannot program codes; entries without a lock still publish theirs. Rental Control checks again only when Home Assistant restarts, so restart it after the fix."
+    },
+    "protected_registry_unsafe_storage_lock_not_regular": {
+      "title": "The lock file is not a regular file",
+      "description": "Rental Control's private lock file `{path}` is not a regular file (for example a directory or device). Fix: stop Home Assistant, remove `{path}`, then start Home Assistant; Rental Control recreates the file privately. Until then, entries with a lock cannot program codes; entries without a lock still publish theirs. Rental Control checks again only when Home Assistant restarts, so restart it after the fix."
+    },
+    "protected_registry_unsafe_storage_lock_link_count": {
+      "title": "The lock file has more than one hard link",
+      "description": "Rental Control's private lock file `{path}` has more than one hard link, so another file name shares it. Fix: stop Home Assistant, run `rm {path}` and remove the other link, then start Home Assistant; Rental Control recreates the file privately. Until then, entries with a lock cannot program codes; entries without a lock still publish theirs. Rental Control checks again only when Home Assistant restarts, so restart it after the fix."
+    },
+    "protected_registry_unsafe_storage_lock_owner": {
+      "title": "The lock file is owned by another user",
+      "description": "Rental Control's private lock file `{path}` is owned by another user, not the user Home Assistant runs as (uid {uid}). Fix: run `chown {uid}:{gid} {path} && chmod 600 {path}`, then restart Home Assistant. If `{storage}` is on a network share that maps every file to another owner, move the configuration to local storage instead. Until then, entries with a lock cannot program codes; entries without a lock still publish theirs. Rental Control checks again only when Home Assistant restarts, so restart it after the fix."
+    },
+    "protected_registry_unsafe_storage_filesystem": {
+      "title": "The storage filesystem does not keep private permissions",
+      "description": "The filesystem holding `{storage}` refused or ignored `chmod 600` on Rental Control's lock file `{path}`. This is common for SMB/CIFS and some NFS shares, and Rental Control keeps its door-code registry only in private files. Fix: move the Home Assistant configuration to local storage, or mount the share so files are owned by uid {uid} with mode 0600 (for CIFS, for example `uid={uid},forceuid,file_mode=0600,dir_mode=0700`), then restart Home Assistant. Until then, entries with a lock cannot program codes; entries without a lock still publish theirs. Rental Control checks again only when Home Assistant restarts, so restart it after the fix."
+    },
+    "protected_registry_unsafe_storage_storage_directory": {
+      "title": "The storage directory is not a directory",
+      "description": "`{storage}` is not a directory, or is a symbolic link that does not lead to one, so Rental Control cannot create its lock file `{path}`. Fix: make `{storage}` a directory (or a link to one), then restart Home Assistant. Until then, entries with a lock cannot program codes; entries without a lock still publish theirs. Rental Control checks again only when Home Assistant restarts, so restart it after the fix."
+    },
+    "protected_registry_unsafe_storage_storage_owner": {
+      "title": "The storage directory belongs to another user",
+      "description": "`{storage}` is a symbolic link to a directory owned by another user, not the user Home Assistant runs as (uid {uid}), so Rental Control does not create its lock file `{path}` there. Fix: run `chown {uid}:{gid}` on the link's target directory, or replace the link with a directory, then restart Home Assistant. Until then, entries with a lock cannot program codes; entries without a lock still publish theirs. Rental Control checks again only when Home Assistant restarts, so restart it after the fix."
+    },
+    "protected_registry_unsafe_storage_unknown": {
+      "title": "The lock file failed a safety check",
+      "description": "Rental Control's private lock file `{path}` failed a safety check. Fix: stop Home Assistant, run `rm {path}`, then start Home Assistant; Rental Control recreates the file privately. Until then, entries with a lock cannot program codes; entries without a lock still publish theirs. Rental Control checks again only when Home Assistant restarts, so restart it after the fix."
     }
   },
   "options": {

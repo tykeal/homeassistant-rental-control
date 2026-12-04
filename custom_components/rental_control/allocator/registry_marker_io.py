@@ -11,6 +11,7 @@ import stat
 from .models import RawFileState
 from .registry_files import MAX_MARKER_BYTES
 from .registry_files import atomic_write_bytes
+from .registry_files import open_storage_directory
 from .registry_files import read_bounded_bytes
 
 
@@ -31,10 +32,7 @@ def _sync_storage_directory(storage_dir: Path) -> bool:
     """Acknowledge a marker unlink by syncing its containing directory."""
     descriptor: int | None = None
     try:
-        flags = os.O_RDONLY | os.O_NOFOLLOW
-        if hasattr(os, "O_DIRECTORY"):
-            flags |= os.O_DIRECTORY
-        descriptor = os.open(storage_dir, flags)
+        descriptor = open_storage_directory(storage_dir)
         if not stat.S_ISDIR(os.fstat(descriptor).st_mode):
             return False
         os.fsync(descriptor)

@@ -39,19 +39,63 @@ _QUARANTINE_PREFIXES = (
 )
 
 
-def _safe_storage_directory(storage_dir: Path) -> bool:
-    """Require the fixed storage directory to be an actual POSIX directory."""
+def storage_directory_condition(storage_dir: Path) -> str | None:
+    """Return why the fixed storage directory is unsafe, or None when it is safe.
+
+    ``.storage`` may be a symlink: whoever can create one inside the HA
+    configuration directory can already run code as HA, and HA's own
+    Store writes every other ``.storage`` file through it. The alias must
+    resolve to a directory owned by the HA process user, and every file
+    inside it is still opened without following a final symlink.
+    """
     if (
         os.name != "posix"
         or not hasattr(os, "O_NOFOLLOW")
         or storage_dir.name != ".storage"
     ):
-        return False
+        return "storage_directory"
     try:
         storage_stat = os.lstat(storage_dir)
+        if not stat.S_ISLNK(storage_stat.st_mode):
+            return None if stat.S_ISDIR(storage_stat.st_mode) else "storage_directory"
+        target_stat = os.stat(storage_dir)
     except OSError:
-        return False
-    return stat.S_ISDIR(storage_stat.st_mode) and not stat.S_ISLNK(storage_stat.st_mode)
+        return "storage_directory"
+    if not stat.S_ISDIR(target_stat.st_mode):
+        return "storage_directory"
+    if target_stat.st_uid != os.geteuid():
+        return "storage_owner"
+    return None
+
+
+def _safe_storage_directory(storage_dir: Path) -> bool:
+    """Require the fixed storage directory to be a POSIX directory we own."""
+    return storage_directory_condition(storage_dir) is None
+
+
+def open_storage_directory(storage_dir: Path) -> int:
+    """Open the storage directory for fsync, following only a validated alias.
+
+    Callers still verify the descriptor is a directory before syncing it.
+    """
+    if not _safe_storage_directory(storage_dir):
+        raise OSError(errno.ENOTDIR, "unsafe storage directory")
+    flags = os.O_RDONLY
+    if hasattr(os, "O_DIRECTORY"):
+        flags |= os.O_DIRECTORY
+    aliased = stat.S_ISLNK(os.lstat(storage_dir).st_mode)
+    if not aliased:
+        flags |= os.O_NOFOLLOW
+    descriptor = os.open(storage_dir, flags)
+    if not aliased:
+        return descriptor
+    try:
+        if os.fstat(descriptor).st_uid != os.geteuid():
+            raise OSError(errno.EPERM, "unsafe storage directory")
+    except BaseException:
+        os.close(descriptor)
+        raise
+    return descriptor
 
 
 def read_bounded_bytes(path: Path, *, maximum: int) -> RawFileRead:
@@ -228,10 +272,7 @@ def atomic_write_bytes(
                 raise _AtomicWriteFailure("unsafe_temp")
             if file.write(data) != len(data):
                 raise _AtomicWriteFailure("write_failed")
-        directory_flags = os.O_RDONLY | os.O_NOFOLLOW
-        if hasattr(os, "O_DIRECTORY"):
-            directory_flags |= os.O_DIRECTORY
-        directory_fd = os.open(path.parent, directory_flags)
+        directory_fd = open_storage_directory(path.parent)
         try:
             directory_stat = os.fstat(directory_fd)
             if not stat.S_ISDIR(directory_stat.st_mode):
