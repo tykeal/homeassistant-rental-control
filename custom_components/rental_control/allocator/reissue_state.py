@@ -14,9 +14,11 @@ from typing import Callable
 from .models import AllocationOwner
 from .models import AllocationRecord
 from .models import ForcedReissueDirective
+from .registry import is_slot_alias_suffix
 
 if TYPE_CHECKING:
     from .allocator import DoorCodeAllocator
+    from .models import CycleObservation
     from .models import ReissueOutcome
 
 
@@ -47,6 +49,7 @@ def select_reissue_owner(
     allocator: DoorCodeAllocator,
     directive: ForcedReissueDirective,
     rekeys: list[tuple[str, str]],
+    observation: CycleObservation | None = None,
 ) -> tuple[AllocationRecord | None, AllocationOwner | None]:
     """Select the physical owner to retain as the release hold."""
     primary_record = None
@@ -69,8 +72,13 @@ def select_reissue_owner(
             )
     if directive.identity_key is not None and primary_record is None:
         return None, None
-    alias_record, alias_owner = find_observed_alias(allocator, directive)
-    if alias_record is not None and alias_owner is not None:
+    alias_record, alias_owner = find_observed_alias(allocator, directive, observation)
+    if (
+        alias_record is not None
+        and alias_owner is not None
+        and not (alias_record is primary_record and primary_owner is not None)
+    ):
+        # An alias of the primary's own code is left to guarded retirement.
         return alias_record, alias_owner
     if primary_record is not None and primary_owner is not None:
         return primary_record, primary_owner
@@ -137,13 +145,42 @@ def owner_for_identity(
 def find_observed_alias(
     allocator: DoorCodeAllocator,
     directive: ForcedReissueDirective,
+    observation: CycleObservation | None = None,
 ) -> tuple[AllocationRecord | None, AllocationOwner | None]:
-    """Find an observed alias for the directive's physical slot."""
-    for record in allocator._registry.records.values():
-        for owner in record.owners:
-            if is_matching_observed_alias(owner, directive):
-                return record, owner
-    return None, None
+    """Find the observed alias for the code the directive's slot presents.
+
+    A slot whose code was edited again before its older alias retired has
+    several. When the slot is read this cycle, only an alias for the code
+    it presents qualifies, so a slot returned to its booking's own code
+    selects no alias; otherwise the one refreshed most recently names the
+    current code.
+    """
+    matches = [
+        (record, owner)
+        for record in allocator._registry.records.values()
+        for owner in record.owners
+        if is_matching_observed_alias(owner, directive)
+    ]
+    shown = _presented_code(observation, directive.slot)
+    if shown is not None:
+        matches = [match for match in matches if match[0].code == shown]
+    if not matches:
+        return None, None
+    return max(matches, key=lambda match: (match[1].lock_observed, match[1].last_seen))
+
+
+def _presented_code(
+    observation: CycleObservation | None, slot: int | None
+) -> str | None:
+    """Return the code a slot presents this cycle, when it was read."""
+    if observation is None or slot is None:
+        return None
+    if slot in observation.slot_codes:
+        return observation.slot_codes[slot]
+    return next(
+        (code for code, held in observation.observed_codes.items() if held == slot),
+        None,
+    )
 
 
 def find_slot_owner(
@@ -177,7 +214,7 @@ def is_matching_observed_alias(
         and owner.slot == directive.slot
         and parts[2] == directive.entry_id
         and parts[3] == (directive.lockname or "None")
-        and parts[4] == str(directive.slot)
+        and is_slot_alias_suffix(parts[4], directive.slot)
     )
 
 

@@ -60,7 +60,7 @@ def apply_forced_reissues(
             )
             continue
         record, owner = reissue_state.select_reissue_owner(
-            allocator, directive, request.rekeys
+            allocator, directive, request.rekeys, request.observation
         )
         if record is None or owner is None:
             outcomes.append(

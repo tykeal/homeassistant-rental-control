@@ -12,6 +12,8 @@ from homeassistant.components.datetime import DOMAIN as DATETIME
 from .helpers import OperationResult
 from .keymaster_operations import VerifiedOperationIntent
 from .keymaster_operations import VerifiedOperationRejected
+from .keymaster_ownership_reports import clear_slot_ownership_mismatch
+from .keymaster_ownership_reports import report_slot_ownership_mismatch
 from .keymaster_runtime import coordinator_keymaster_runtime_enabled
 from .keymaster_service_helpers import KeymasterServiceDeps
 from .keymaster_service_helpers import (
@@ -58,11 +60,9 @@ async def _async_fire_update_times_locked(
         except VerifiedOperationRejected:
             return OperationResult(kind="update_times", slot=slot, unconfirmed=True)
     if not coordinator.event_overrides.verify_slot_ownership(slot, slot_name):
-        deps.logger.warning(
-            "Slot %d ownership verification failed; aborting update_times",
-            slot,
-        )
+        report_slot_ownership_mismatch(coordinator, slot, "update_times", deps.logger)
         return OperationResult(kind="update_times", slot=slot, unconfirmed=True)
+    clear_slot_ownership_mismatch(coordinator, slot, "update_times")
     try:
         window = _buffered_window(coordinator, event, deps)
     except (TypeError, ValueError) as exc:

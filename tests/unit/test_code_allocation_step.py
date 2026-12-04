@@ -772,10 +772,25 @@ async def test_fingerprint_history_moves_from_old_code(
     assert len(notifications) == 2
 
 
-async def test_fingerprint_history_removes_old_observed_alias(
+async def _sweep_slot_showing(
+    allocator: DoorCodeAllocator, code: str, active_key: str
+) -> None:
+    """Sweep entry-a twice while its front slot 1 shows ``code``."""
+    observation = CycleObservation(
+        entry_id="entry-a",
+        lockname="front",
+        managed_slots=frozenset({1}),
+        observed_codes={code: 1},
+        unreadable_slots=frozenset(),
+    )
+    for _cycle in range(2):
+        await allocator.async_sweep(observation, {active_key})
+
+
+async def test_fingerprint_history_retires_old_observed_alias(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Identity coalescing drops stale observed aliases for prior keys."""
+    """Identity coalescing retires prior keys' aliases once they are unseen."""
     notifications: list[str] = []
     monkeypatch.setattr(
         allocator_module,
@@ -828,6 +843,10 @@ async def test_fingerprint_history_removes_old_observed_alias(
     )
 
     old_alias = "identity-old:observed:entry-a:front:1"
+    assert allocator._registry.code_for_identity(old_alias) == "2222"
+
+    await _sweep_slot_showing(allocator, "3333", "identity-new")
+
     assert allocator._registry.code_for_identity(old_alias) is None
     assert allocator._registry.code_for_identity("identity-old") is None
     assert allocator._registry.code_for_identity("identity-new") == "3333"
@@ -984,6 +1003,50 @@ async def test_identity_mismatch_warns_again_for_new_mismatch(
     assert len(notifications) == 3
 
 
+async def test_identity_mismatch_adds_no_second_owner_for_a_held_slot(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A slot whose observed code is already owned there gains no alias."""
+    notifications: list[str] = []
+    monkeypatch.setattr(
+        allocator_module,
+        "async_create",
+        lambda _hass, message, **_kwargs: notifications.append(message),
+    )
+    allocator = _allocator()
+    await allocator.async_adopt(_mismatch_request("1111"))
+    await allocator.async_adopt(_mismatch_request("2222", "identity-b"))
+    caplog.set_level(logging.WARNING)
+
+    results = [await allocator.async_adopt(_mismatch_request("2222")) for _ in "ab"]
+
+    assert [(result.code, result.reason) for result in results] == [
+        ("2222", "identity_code_mismatch")
+    ] * 2
+    assert allocator._registry.code_for_identity("identity-a") == "1111"
+    assert [
+        owner.identity_key for owner in allocator._registry.records["2222"].owners
+    ] == ["identity-b"]
+    assert len(_mismatch_warnings(caplog)) == 1
+    assert len(notifications) == 1
+
+    await allocator.async_adopt(
+        AdoptionRequest(
+            entry_id="entry-b",
+            identity_key="identity-c",
+            code="3333",
+            code_length=4,
+            lockname="front",
+            slot=2,
+        )
+    )
+    await allocator.async_adopt(_mismatch_request("3333"))
+    assert any(
+        owner.identity_key.startswith("identity-a:observed:")
+        for owner in allocator._registry.records["3333"].owners
+    )
+
+
 async def test_identity_mismatch_resolution_handles_rekeys_and_shared_refs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1059,7 +1122,7 @@ async def test_identity_mismatch_resolution_handles_rekeys_and_shared_refs(
 async def test_mismatched_alias_rekeys_on_manual_code_change(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Manual code changes move only the observed alias bookkeeping."""
+    """Manual code changes move the alias once its old code is recorded unseen."""
     notifications: list[str] = []
     monkeypatch.setattr(
         allocator_module,
@@ -1120,8 +1183,15 @@ async def test_mismatched_alias_rekeys_on_manual_code_change(
     repeated = await allocator.async_adopt(changed)
 
     alias_key = "identity-a:observed:entry-a:front:1"
+    successor = f"{alias_key}-1"
     assert result.code == repeated.code == "3333"
-    assert allocator._registry.code_for_identity(alias_key) == "3333"
+    assert allocator._registry.code_for_identity(successor) == "3333"
+    assert allocator._registry.code_for_identity(alias_key) == "2222"
+
+    await _sweep_slot_showing(allocator, "3333", "identity-a")
+
+    assert allocator._registry.code_for_identity(alias_key) is None
+    assert allocator._registry.code_for_identity(successor) == "3333"
     assert allocator._registry.code_for_identity("identity-a") == "1111"
     assert [
         owner.identity_key for owner in allocator._registry.records["2222"].owners
@@ -1130,15 +1200,102 @@ async def test_mismatched_alias_rekeys_on_manual_code_change(
         owner.identity_key for owner in allocator._registry.records["3333"].owners
     } == {
         "identity-b",
-        alias_key,
+        successor,
     }
     assert len(notifications) == 4
+
+
+async def test_repeated_slot_edits_keep_every_observed_code_reserved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each edit still shown elsewhere keeps its code under its own alias."""
+    from custom_components.rental_control.allocator.models import ForcedReissueDirective
+    from custom_components.rental_control.allocator.reissue_state import (
+        find_observed_alias,
+    )
+
+    monkeypatch.setattr(allocator_module, "async_create", lambda *_a, **_k: None)
+    allocator = _allocator()
+    for code in ("1111", "2222", "3333", "4444"):
+        await allocator.async_adopt(
+            AdoptionRequest(
+                entry_id="entry-a",
+                identity_key="identity-a",
+                code=code,
+                code_length=4,
+                lockname="front",
+                slot=1,
+            )
+        )
+
+    alias_key = "identity-a:observed:entry-a:front:1"
+    assert {
+        key: allocator._registry.code_for_identity(key)
+        for key in (alias_key, f"{alias_key}-1", f"{alias_key}-2")
+    } == {alias_key: "2222", f"{alias_key}-1": "3333", f"{alias_key}-2": "4444"}
+    record, owner = find_observed_alias(
+        allocator, ForcedReissueDirective("entry-a", "identity-a", "front", 1)
+    )
+    assert owner is not None and owner.identity_key == f"{alias_key}-2"
+    assert record is not None and record.code == "4444"
+
+
+async def test_reissue_selects_the_owner_of_the_code_the_slot_shows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A slot returned to its booking's code reissues the booking's owner.
+
+    This holds even when an earlier slot presents the same code.
+    """
+    from custom_components.rental_control.allocator.models import CycleObservation
+    from custom_components.rental_control.allocator.models import ForcedReissueDirective
+    from custom_components.rental_control.allocator.reissue_state import (
+        select_reissue_owner,
+    )
+
+    monkeypatch.setattr(allocator_module, "async_create", lambda *_a, **_k: None)
+    monkeypatch.setattr(adoption_reports, "async_dismiss", lambda *_args: None)
+    allocator = _allocator()
+    for code in ("1111", "2222", "1111"):
+        await allocator.async_adopt(
+            AdoptionRequest(
+                entry_id="entry-a",
+                identity_key="identity-a",
+                code=code,
+                code_length=4,
+                lockname="front",
+                slot=2,
+            )
+        )
+    alias_key = "identity-a:observed:entry-a:front:2"
+    assert allocator._registry.code_for_identity(alias_key) == "2222"
+    directive = ForcedReissueDirective("entry-a", "identity-a", "front", 2)
+
+    def selected(slot_codes: dict[int, str]) -> str | None:
+        """Return the identity selected while the slots show ``slot_codes``."""
+        observed: dict[str, int] = {}
+        for slot, code in slot_codes.items():
+            observed.setdefault(code, slot)
+        observation = CycleObservation(
+            entry_id="entry-a",
+            lockname="front",
+            managed_slots=frozenset({1, 2}),
+            observed_codes=observed,
+            unreadable_slots=frozenset(),
+            slot_codes=slot_codes,
+        )
+        _record, owner = select_reissue_owner(allocator, directive, [], observation)
+        return owner.identity_key if owner is not None else None
+
+    assert selected({2: "1111"}) == "identity-a"
+    assert selected({2: "2222"}) == alias_key
+    assert selected({1: "1111", 2: "1111"}) == "identity-a"
 
 
 async def test_mismatched_alias_releases_when_code_returns(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Returning to the primary code removes stale observed-alias ownership."""
+    """Returning to the primary code removes the alias once recorded unseen."""
     notifications: list[str] = []
     monkeypatch.setattr(
         allocator_module,
@@ -1178,18 +1335,20 @@ async def test_mismatched_alias_releases_when_code_returns(
         )
     )
 
-    result = await allocator.async_adopt(
-        AdoptionRequest(
-            entry_id="entry-a",
-            identity_key="identity-a",
-            code="1111",
-            code_length=4,
-            lockname="front",
-            slot=1,
-        )
+    returned = AdoptionRequest(
+        entry_id="entry-a",
+        identity_key="identity-a",
+        code="1111",
+        code_length=4,
+        lockname="front",
+        slot=1,
     )
-
     alias_key = "identity-a:observed:entry-a:front:1"
+
+    result = await allocator.async_adopt(returned)
+    assert allocator._registry.code_for_identity(alias_key) == "2222"
+    await _sweep_slot_showing(allocator, "1111", "identity-a")
+
     assert result.code == "1111"
     assert allocator._registry.code_for_identity(alias_key) is None
     assert [

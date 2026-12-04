@@ -11,7 +11,7 @@ import logging
 from typing import TYPE_CHECKING
 
 from . import adoption_reports
-from . import issuance
+from . import observed_alias_slots
 from . import reissue
 from .associations import AssociationMode
 from .associations import AssociationTuple
@@ -139,7 +139,7 @@ def adopt_unlocked(
             reason="identity_code_mismatch",
         )
 
-    _release_observed_alias(allocator, request)
+    observed_alias_slots.release_observed_alias(allocator, request)
     adoption_reports.clear_identity_mismatches(
         allocator,
         request.entry_id,
@@ -208,17 +208,10 @@ def reserve_observed_code(
     """
     if not request.code.isdecimal():
         return
-    alias_key = issuance.observed_alias_key(request)
-    _release_moved_observed_alias(allocator, request)
-    record = allocator._registry.records.get(request.code)
-    if record is not None and any(
-        owner.identity_key != alias_key
-        and owner.entry_id == request.entry_id
-        and owner.lockname == request.lockname
-        and owner.slot == request.slot
-        for owner in record.owners
-    ):
+    alias_key = observed_alias_slots.claim_slot_alias_key(allocator, request)
+    if observed_alias_slots.slot_already_holds_code(allocator, request, alias_key):
         return
+    record = allocator._registry.records.get(request.code)
     joining = record is None or not any(
         owner.identity_key == alias_key for owner in record.owners
     )
@@ -253,10 +246,16 @@ def _record_mismatched_observed_owner(
     observed_ref: str,
     now: str,
 ) -> None:
-    """Record observed-code ownership without moving the primary identity."""
-    alias_key = issuance.observed_alias_key(request)
-    _release_moved_observed_alias(allocator, request)
-    _release_historical_slot_aliases(allocator, request)
+    """Record observed-code ownership without moving the primary identity.
+
+    As in ``reserve_observed_code``, nothing is added when another owner
+    already stands for this same physical slot on the observed code: that
+    owner keeps the code reserved, and a second same-slot owner could
+    never hold the slot's single allocation fence.
+    """
+    alias_key = observed_alias_slots.claim_slot_alias_key(allocator, request)
+    if observed_alias_slots.slot_already_holds_code(allocator, request, alias_key):
+        return
     owner = AllocationOwner(
         entry_id=request.entry_id,
         identity_key=alias_key,
@@ -279,75 +278,6 @@ def _record_mismatched_observed_owner(
             adoption_reports.report_adoption_conflict(allocator, record)
 
 
-def _release_moved_observed_alias(
-    allocator: DoorCodeAllocator,
-    request: AdoptionRequest,
-) -> None:
-    """Remove this slot's observed alias when it points at another code."""
-    alias_key = issuance.observed_alias_key(request)
-    owned_code = allocator._registry.code_for_identity(alias_key)
-    if owned_code is not None and owned_code != request.code:
-        allocator._registry.release(alias_key)
-
-
-def _release_historical_slot_aliases(
-    allocator: DoorCodeAllocator,
-    request: AdoptionRequest,
-) -> None:
-    """Remove earlier fingerprints' aliases for this physical slot.
-
-    Only one identity can stand for a slot at a time, so an alias left
-    by a prior fingerprint of the same booking is stale. Dropping it
-    keeps the two from landing on one record, which would read as an
-    adoption conflict and block the code from ever being reclaimed.
-    """
-    for historical_key in request.fingerprint_history:
-        alias_key = issuance.observed_alias_key(request, identity_key=historical_key)
-        if allocator._registry.code_for_identity(alias_key) is not None:
-            allocator._registry.release(alias_key)
-
-
-def _observed_alias_keys(
-    allocator: DoorCodeAllocator,
-    request: AdoptionRequest,
-    identity_key: str,
-) -> list[str]:
-    """Return one identity's observed aliases on this entry's lock."""
-    prefix = f"{identity_key}:observed:{request.entry_id}:{request.lockname}:"
-    return [key for key in allocator._registry.by_identity if key.startswith(prefix)]
-
-
-def _release_observed_alias(
-    allocator: DoorCodeAllocator,
-    request: AdoptionRequest,
-) -> None:
-    """Remove the aliases this adoption makes redundant.
-
-    An alias is a placeholder for a code the booking holds physically
-    but does not own. Adoption records that ownership properly, so a
-    placeholder for the same slot must give way even when it names the
-    same code, and so must one that names the adopted code from another
-    slot the code has since moved away from. Leaving either on the
-    record would read as an adoption conflict and block the release of
-    the code for good. Nothing is lost by releasing them, because the
-    new owner is retained for as long as the lock reports its code
-    anywhere in this entry's managed slots.
-
-    Earlier fingerprints of the same booking leave placeholders too, and
-    ``_coalesce_fingerprint_owner`` only clears them when the historical
-    identity also held a real allocation. Sweep the whole history here so
-    a suppressed slot that changes fingerprint before adoption resumes
-    cannot leave a stale placeholder behind.
-    """
-    this_slot_suffix = f":{request.slot}"
-    for identity_key in (request.identity_key, *request.fingerprint_history):
-        for alias_key in _observed_alias_keys(allocator, request, identity_key):
-            if alias_key.endswith(this_slot_suffix) or (
-                allocator._registry.code_for_identity(alias_key) == request.code
-            ):
-                allocator._registry.release(alias_key)
-
-
 def _coalesce_fingerprint_owner(
     allocator: DoorCodeAllocator,
     request: AdoptionRequest,
@@ -365,7 +295,6 @@ def _coalesce_fingerprint_owner(
         if record is None:
             allocator._registry.by_identity.pop(historical_key, None)
             continue
-        _release_historical_observed_alias(allocator, request, historical_key)
         _rekey_historical_owner(
             allocator, record, historical_key, request.identity_key, request.code
         )
@@ -392,14 +321,3 @@ def _rekey_historical_owner(
         if not record.owners:
             allocator._registry.records.pop(record.code, None)
         return
-
-
-def _release_historical_observed_alias(
-    allocator: DoorCodeAllocator,
-    request: AdoptionRequest,
-    historical_key: str,
-) -> None:
-    """Remove a historical identity's observed alias for this physical slot."""
-    alias_key = issuance.observed_alias_key(request, identity_key=historical_key)
-    if allocator._registry.code_for_identity(alias_key) is not None:
-        allocator._registry.release(alias_key)

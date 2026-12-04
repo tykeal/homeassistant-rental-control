@@ -39,6 +39,8 @@ from .registry_mutation import clone_allocator
 from .registry_mutation import observation_preflight
 from .registry_mutation import owner_transition_authorizer
 from .registry_safety_models import validate_pending_fence
+from .sibling_fences import shadowing_slot_fences
+from .sibling_fences import stored_fence_holders
 from .store import RegistryStore
 
 _LOGGER = logging.getLogger(__name__)
@@ -141,26 +143,34 @@ class AllocatorLifecycleMixin(ABC):
         active_keys: set[str],
     ) -> ReleaseReport:
         """Sweep inactive owners while the allocator lock is already held."""
-        released = []
-        retained = []
+        released, retained, pending, pinned = [], [], [], set()
         observations = [observation]
+        holders = stored_fence_holders(self.hass, observation.entry_id)
+        deferred = release_guard.shared_slot_deferrals(
+            self._registry, observation.entry_id, observations, active_keys, holders
+        )
         for record in list(self._registry.records.values()):
             for owner in list(record.owners):
-                if owner.entry_id != observation.entry_id:
-                    continue
-                if reissue.is_forced_release_hold(owner.identity_key):
+                if owner.entry_id != observation.entry_id or (
+                    reissue.is_forced_release_hold(owner.identity_key)
+                ):
                     continue
                 if owner.identity_key in active_keys:
                     self._refresh_owner_observed(record, owner, observations)
-                    continue
-                reason = self._release_guard_reason(record, [owner], observations)
-                outcome = orphans.build_outcome(record, owner, reason)
-                if reason is None:
-                    self._registry.release(owner.identity_key)
-                    released.append(outcome)
-                    _LOGGER.info("Released shared allocation ownership")
-                else:
-                    retained.append(outcome)
+                elif owner.identity_key not in deferred:
+                    pending.append((record, owner))
+        for record, owner in release_guard.fence_holders_last(pending, holders):
+            if owner.identity_key in holders and (owner.lockname, owner.slot) in pinned:
+                continue
+            reason = self._release_guard_reason(record, [owner], observations)
+            outcome = orphans.build_outcome(record, owner, reason)
+            if reason is None:
+                self._registry.release(owner.identity_key)
+                released.append(outcome)
+                _LOGGER.info("Released shared allocation ownership")
+            else:
+                retained.append(outcome)
+                pinned.add((owner.lockname, owner.slot))
         return ReleaseReport(released=released, retained=retained)
 
     async def async_mark_entry_removed(
@@ -360,7 +370,8 @@ class AllocatorLifecycleMixin(ABC):
         A missing protected store means the legacy allocator path is still in
         use. Once protected state exists, every owner must have one exact
         allocation fence and a live observation from that fence's original
-        selected Keymaster lifecycle.
+        selected Keymaster lifecycle; an unfenced owner sharing its slot with
+        a fenced one binds to that slot's fence.
         """
         domain_data = self.hass.data.get(DOMAIN)
         store = (
@@ -406,6 +417,8 @@ class AllocatorLifecycleMixin(ABC):
                 and fence["owner_ref"] == owner_reference
                 and fence["slot"] == owner.slot
             ]
+            if not fences:
+                fences = shadowing_slot_fences(loaded.data, owner_reference)
             identity = verified_observation_identity(self.hass, owner.entry_id)
             if (
                 len(fences) != 1

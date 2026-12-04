@@ -23,6 +23,7 @@ from .apply_set import decide_set_result_mutation
 from .apply_update import build_replacement_plan_id
 from .apply_update import build_update_time_suppression
 from .apply_update import parse_drift_fields
+from .apply_update import realign_update_times_override
 from .shell_apply_clear import apply_clear
 
 _apply_clear = apply_clear
@@ -274,6 +275,11 @@ async def _apply_update_times_locked(self, coordinator: Any, slot: int, res):
         return self._operation_result_type(
             kind="update_times", slot=slot, unconfirmed=True
         )
+    async with self._lock:
+        if realign_update_times_override(self, coordinator, slot, res):
+            self._logger.debug(
+                "Realigned slot %d override with its observed booking", slot
+            )
     intent = None
     guard = None
     if verified:

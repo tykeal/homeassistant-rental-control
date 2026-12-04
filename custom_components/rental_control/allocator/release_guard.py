@@ -11,6 +11,7 @@ from . import reissue
 from .models import AllocationOwner
 from .models import AllocationRecord
 from .models import CycleObservation
+from .registry import AllocationRegistry
 from .registry import slot_shadowed
 
 
@@ -111,3 +112,106 @@ def owner_still_programmed(
             owner.lock_observed = False
         return False
     return owner.lock_observed
+
+
+def shared_slot_deferrals(
+    registry: AllocationRegistry,
+    entry_id: str,
+    observations: list[CycleObservation],
+    active_keys: set[str],
+    fence_holders: Collection[str] = (),
+) -> set[str]:
+    """Record vanished owners of a shared slot as unseen and hold the slot.
+
+    A slot holds one allocation fence, so of several owners standing for
+    one entry, lock and slot, such as an observed alias, at most one is
+    fenced. The protected registry proves an unfenced owner's release
+    from that fence, which must survive or be resolved in the same
+    transaction, and only against a stored snapshot that already shows
+    the owner as no longer seen on the lock. When an inactive owner of
+    such a slot first stops being seen, it is therefore only recorded as
+    unseen, and every inactive owner of that slot is kept for this cycle
+    so that they can be released together on a later one. An unfenced
+    owner whose code is still shown only because a fenced sibling of the
+    slot holds the same code is treated alike, since that sibling keeps
+    the code reserved. A fenced owner
+    is likewise kept while an unfenced sibling is still active, seen or
+    shown on the slot again, because that sibling's release depends on
+    its fence.
+    """
+    slots: dict[tuple[str, int], list[tuple[AllocationRecord, AllocationOwner]]] = {}
+    for record in registry.records.values():
+        for owner in record.owners:
+            if (
+                owner.entry_id == entry_id
+                and not reissue.is_forced_release_hold(owner.identity_key)
+                and owner.lockname is not None
+                and owner.slot is not None
+            ):
+                slots.setdefault((owner.lockname, owner.slot), []).append(
+                    (record, owner)
+                )
+    deferred: set[str] = set()
+    for members in slots.values():
+        if len(members) < 2:
+            continue
+        inactive = [
+            (record, owner)
+            for record, owner in members
+            if owner.identity_key not in active_keys
+        ]
+        vanished = [
+            owner
+            for record, owner in inactive
+            if owner.lock_observed
+            and (
+                not owner_still_programmed(
+                    record, owner, observations, refresh_observed=False
+                )
+                or (
+                    owner.identity_key not in fence_holders
+                    and any(
+                        other is not owner and other.identity_key in fence_holders
+                        for held, other in members
+                        if held is record
+                    )
+                )
+            )
+        ]
+        for owner in vanished:
+            owner.lock_observed = False
+        if vanished:
+            deferred.update(owner.identity_key for _record, owner in inactive)
+        elif any(
+            owner.identity_key not in fence_holders
+            and (
+                owner.identity_key in active_keys
+                or owner.lock_observed
+                or owner_still_programmed(
+                    record, owner, observations, refresh_observed=False
+                )
+            )
+            for record, owner in members
+        ):
+            deferred.update(
+                owner.identity_key
+                for _record, owner in inactive
+                if owner.identity_key in fence_holders
+            )
+    return deferred
+
+
+def fence_holders_last(
+    candidates: list[tuple[AllocationRecord, AllocationOwner]],
+    fence_holders: Collection[str],
+) -> list[tuple[AllocationRecord, AllocationOwner]]:
+    """Order sweep candidates so fence holders are decided last.
+
+    An unfenced owner's release is proven from its slot's fence, so its
+    siblings are released first while that fence still stands, and the
+    sweep then keeps a fence holder, unreported for the cycle, for as
+    long as an unfenced owner of its slot is retained for any reason.
+    """
+    return sorted(
+        candidates, key=lambda candidate: candidate[1].identity_key in fence_holders
+    )

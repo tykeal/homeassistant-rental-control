@@ -1,0 +1,10 @@
+---
+fixes:
+  - |
+    Door code issuance no longer stops for every entry on a shared lock
+    until Home Assistant restarts after a hand-edited or colliding code:
+    superseded adopted owners are now released safely, and a registry
+    update that fails its safety check is withheld with one warning and
+    retried on the next refresh. Keymaster slots whose booking times
+    changed after a restart are updated again instead of logging a slot
+    ownership warning on every refresh; that warning is now logged once.

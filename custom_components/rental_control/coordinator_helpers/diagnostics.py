@@ -276,8 +276,20 @@ def _protection_status_diagnostics(hass: HomeAssistant) -> dict[str, str]:
     protection_status = getattr(protection, "value", None)
     if not isinstance(protection_status, str):
         protection_status = "unavailable"
+    last_result = getattr(store, "last_result", None)
+    failure_code = (
+        last_result.failure_code
+        if isinstance(last_result, ProtectionLoadResult)
+        else None
+    )
     if protection_status == ProtectionAuthorizationState.PROTECTIVE_UNKNOWN.value:
-        protection_action = "preserve_files_no_supported_restore_or_override"
+        # A rejected transition is refused before any write, so the stored
+        # registry is intact and a restart re-verifies it.
+        protection_action = (
+            "restart_to_reverify_unchanged_registry"
+            if failure_code == "snapshot_transition_invalid"
+            else "preserve_files_no_supported_restore_or_override"
+        )
     elif protection_status == ProtectionAuthorizationState.READY.value:
         protection_action = "none"
     elif store is None:
@@ -285,11 +297,10 @@ def _protection_status_diagnostics(hass: HomeAssistant) -> dict[str, str]:
     else:
         protection_action = "wait_for_registry_verification"
     result = {"status": protection_status, "next_step": protection_action}
-    last_result = getattr(store, "last_result", None)
-    if isinstance(last_result, ProtectionLoadResult) and last_result.failure_code:
-        result["failure_code"] = last_result.failure_code
+    if failure_code:
+        result["failure_code"] = failure_code
         storage_dir = getattr(store, "_storage_dir", None)
-        if last_result.failure_code == "unsafe_lock" and isinstance(storage_dir, Path):
+        if failure_code == "unsafe_lock" and isinstance(storage_dir, Path):
             result["lock_check"] = unsafe_storage_condition(storage_dir)
     return result
 

@@ -16,6 +16,8 @@ from .keymaster_date_services import (
 from .keymaster_date_services import async_fire_update_times as async_fire_update_times
 from .keymaster_operations import VerifiedOperationIntent
 from .keymaster_operations import VerifiedOperationRejected
+from .keymaster_ownership_reports import clear_slot_ownership_mismatch
+from .keymaster_ownership_reports import report_slot_ownership_mismatch
 from .keymaster_runtime import coordinator_keymaster_runtime_enabled
 from .keymaster_service_helpers import KeymasterServiceDeps
 from .keymaster_service_helpers import (
@@ -85,11 +87,9 @@ async def _async_fire_set_code_locked(
     slot_name = _slot_display_name(coordinator, event, deps)
     expected_name = event.extra_state_attributes["slot_name"]
     if not coordinator.event_overrides.verify_slot_ownership(slot, expected_name):
-        deps.logger.warning(
-            "Slot %d ownership verification failed; aborting set_code",
-            slot,
-        )
+        report_slot_ownership_mismatch(coordinator, slot, "set_code", deps.logger)
         return OperationResult(kind="set", slot=slot, unconfirmed=True)
+    clear_slot_ownership_mismatch(coordinator, slot, "set_code")
     try:
         window = _buffered_window(coordinator, event, deps, sanitize_buffers=True)
     except TypeError, ValueError:
@@ -247,14 +247,11 @@ def _clear_entity_targets(
             intent.entity_id(f"text.code_slots:{slot}.pin")
         except VerifiedOperationRejected:
             return None
-    if (
-        expected_name is not None
-        and not coordinator.event_overrides.verify_slot_ownership(slot, expected_name)
-    ):
-        deps.logger.warning(
-            "Slot %d ownership verification failed; aborting clear_code", slot
-        )
-        return None
+    if expected_name is not None:
+        if not coordinator.event_overrides.verify_slot_ownership(slot, expected_name):
+            report_slot_ownership_mismatch(coordinator, slot, "clear_code", deps.logger)
+            return None
+        clear_slot_ownership_mismatch(coordinator, slot, "clear_code")
     return reset_entity
 
 

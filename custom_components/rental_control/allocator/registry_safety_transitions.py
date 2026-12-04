@@ -43,21 +43,62 @@ def validate_snapshot_transition(
     cross-record check is called after reading the actual predecessor while
     both allocator and process locks are held.
     """
+    return failed_transition_check(prior_data, target_data) is None
+
+
+def failed_transition_check(
+    prior_data: dict[str, Any] | None,
+    target_data: dict[str, Any],
+) -> str | None:
+    """Name the first transition sub-check a target fails, or None if valid.
+
+    The fixed names are ``structure``, ``new_fences``, ``ledger``,
+    ``association`` and ``fence``; they carry no code or guest data.
+    """
     if not validate_snapshot_structure(target_data) or (
         prior_data is not None and not validate_snapshot_structure(prior_data)
     ):
-        return False
+        return "structure"
     if not _new_fences_are_current(prior_data, target_data):
-        return False
+        return "new_fences"
     if prior_data is None:
-        return True
-    if "ledger" not in prior_data or "ledger" not in target_data:
-        return _validate_fence_transition(prior_data, target_data)
-    if not _validate_ledger_transition(prior_data, target_data):
-        return False
-    if not validate_association_history(prior_data, target_data):
-        return False
-    return _validate_fence_transition(prior_data, target_data)
+        return None
+    if "ledger" in prior_data and "ledger" in target_data:
+        if not _validate_ledger_transition(prior_data, target_data):
+            return "ledger"
+        if not validate_association_history(prior_data, target_data):
+            return "association"
+    if not _validate_fence_transition(prior_data, target_data):
+        return "fence"
+    return None
+
+
+def unproven_owner_releases(
+    prior_data: dict[str, Any],
+    target_data: dict[str, Any],
+) -> tuple[int, tuple[str, ...]]:
+    """Count released prior owners and list short refs of unproven ones.
+
+    Only opaque salted owner references are returned, truncated for logs.
+    """
+    prior_owners = _serialized_owners(prior_data)
+    target_owners = _serialized_owners(target_data)
+    released = [
+        (reference, owner)
+        for reference, (_record, owner) in prior_owners.items()
+        if reference not in target_owners
+    ]
+    unproven = tuple(
+        sorted(
+            reference[:8]
+            for reference, owner in released
+            if not _owner_release_is_proven(prior_data, target_data, reference, owner)
+            and not unfenced_shadowed_release_is_proven(
+                prior_data, target_data, reference, owner
+            )
+        )
+    )
+    return len(released), unproven
 
 
 def _new_fences_are_current(
@@ -202,6 +243,66 @@ def _owner_release_is_proven(
     )
 
 
+def unfenced_shadowed_release_is_proven(
+    prior_data: dict[str, Any],
+    target_data: dict[str, Any],
+    owner_reference: str,
+    owner: dict[str, Any],
+) -> bool:
+    """Accept dropping an unfenced, unobserved owner from a still-fenced slot.
+
+    A slot holds one allocation fence at a time, so a second owner adopted
+    at the same entry, lock and slot never receives one and could never be
+    released with tombstone proof. Its release is physically safe only
+    when it was not seen on the lock, it never held any fence, and the
+    fence that actually protects the slot either survives unchanged in the
+    target together with its owner at the very same location or is
+    resolved by that owner's proven release in the same transaction.
+    """
+    lockname = owner.get("lockname")
+    slot = owner.get("slot")
+    if (
+        not isinstance(lockname, str)
+        or not isinstance(slot, int)
+        or isinstance(slot, bool)
+        or owner.get("lock_observed") is not False
+    ):
+        return False
+    prior_fences = prior_data["pending_fences"]
+    target_fences = target_data["pending_fences"]
+    if any(
+        fence["owner_ref"] == owner_reference
+        for fence in (*prior_fences, *target_fences)
+    ):
+        return False
+    prior_owners = _serialized_owners(prior_data)
+    target_owners = _serialized_owners(target_data)
+    for fence in prior_fences:
+        if (
+            fence["fence_type"] != "allocation"
+            or fence["rc_entry_id"] != owner["entry_id"]
+            or fence["slot"] != slot
+        ):
+            continue
+        prior_sibling = prior_owners.get(fence["owner_ref"])
+        if fence in target_fences:
+            sibling = target_owners.get(fence["owner_ref"])
+        elif prior_sibling is not None and _owner_release_is_proven(
+            prior_data, target_data, fence["owner_ref"], prior_sibling[1]
+        ):
+            # The slot's fenced owner is provably released in this transaction.
+            sibling = prior_sibling
+        else:
+            continue
+        if sibling is not None and (
+            sibling[1]["entry_id"],
+            sibling[1].get("lockname"),
+            sibling[1].get("slot"),
+        ) == (owner["entry_id"], lockname, slot):
+            return True
+    return False
+
+
 def snapshot_requires_owner_authorization(
     prior_data: dict[str, Any] | None,
     target_data: dict[str, Any],
@@ -245,7 +346,9 @@ def _validate_ledger_transition(
     changes may evolve. A prior owner may not disappear or move unless its
     allocation fence is resolved by an exact ``owner_released`` tombstone in
     this target transaction. Association rebind history separately retains
-    known-original-entry claims in immutable holds. An entry whose newly
+    known-original-entry claims in immutable holds. An unfenced, unobserved
+    owner may also go while its slot's surviving fence still protects it
+    (see ``unfenced_shadowed_release_is_proven``). An entry whose newly
     appended lock-link change passes ``registry_lock_link_rules`` may release
     or re-key its own lock-bound owners without that proof.
     """
@@ -291,6 +394,11 @@ def _validate_ledger_transition(
         if prior_owner["entry_id"] in lock_link_entries:
             continue
         if not _owner_release_is_proven(
+            prior_data,
+            target_data,
+            reference,
+            prior_owner,
+        ) and not unfenced_shadowed_release_is_proven(
             prior_data,
             target_data,
             reference,
