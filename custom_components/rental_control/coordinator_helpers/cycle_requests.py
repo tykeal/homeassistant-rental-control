@@ -59,9 +59,11 @@ def build_cycle_observation(
     """Build the allocator's physical-state observation for this entry."""
     managed = [slot for slot in managed_slots if slot.managed]
     observed_codes: dict[str, int] = {}
+    slot_codes: dict[int, str] = {}
     for slot in managed:
         if slot.actual_code is not None and slot.status is not SlotStatus.UNKNOWN:
             observed_codes.setdefault(slot.actual_code, slot.slot)
+            slot_codes[slot.slot] = slot.actual_code
     return CycleObservation(
         entry_id=entry_id,
         lockname=lockname,
@@ -72,6 +74,7 @@ def build_cycle_observation(
         ),
         keymaster_entry_id=keymaster_entry_id,
         keymaster_generation=keymaster_generation,
+        slot_codes=slot_codes,
     )
 
 

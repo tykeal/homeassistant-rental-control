@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import replace
 from datetime import UTC
@@ -19,6 +18,7 @@ from .registry import is_slot_alias_suffix
 
 if TYPE_CHECKING:
     from .allocator import DoorCodeAllocator
+    from .models import CycleObservation
     from .models import ReissueOutcome
 
 
@@ -49,7 +49,7 @@ def select_reissue_owner(
     allocator: DoorCodeAllocator,
     directive: ForcedReissueDirective,
     rekeys: list[tuple[str, str]],
-    observed_codes: Mapping[str, int] | None = None,
+    observation: CycleObservation | None = None,
 ) -> tuple[AllocationRecord | None, AllocationOwner | None]:
     """Select the physical owner to retain as the release hold."""
     primary_record = None
@@ -72,9 +72,7 @@ def select_reissue_owner(
             )
     if directive.identity_key is not None and primary_record is None:
         return None, None
-    alias_record, alias_owner = find_observed_alias(
-        allocator, directive, observed_codes
-    )
+    alias_record, alias_owner = find_observed_alias(allocator, directive, observation)
     if alias_record is not None and alias_owner is not None:
         return alias_record, alias_owner
     if primary_record is not None and primary_owner is not None:
@@ -142,7 +140,7 @@ def owner_for_identity(
 def find_observed_alias(
     allocator: DoorCodeAllocator,
     directive: ForcedReissueDirective,
-    observed_codes: Mapping[str, int] | None = None,
+    observation: CycleObservation | None = None,
 ) -> tuple[AllocationRecord | None, AllocationOwner | None]:
     """Find the observed alias for the code the directive's slot presents.
 
@@ -158,14 +156,26 @@ def find_observed_alias(
         for owner in record.owners
         if is_matching_observed_alias(owner, directive)
     ]
-    shown = {
-        code for code, slot in (observed_codes or {}).items() if slot == directive.slot
-    }
-    if shown:
-        matches = [match for match in matches if match[0].code in shown]
+    shown = _presented_code(observation, directive.slot)
+    if shown is not None:
+        matches = [match for match in matches if match[0].code == shown]
     if not matches:
         return None, None
     return max(matches, key=lambda match: (match[1].lock_observed, match[1].last_seen))
+
+
+def _presented_code(
+    observation: CycleObservation | None, slot: int | None
+) -> str | None:
+    """Return the code a slot presents this cycle, when it was read."""
+    if observation is None or slot is None:
+        return None
+    if slot in observation.slot_codes:
+        return observation.slot_codes[slot]
+    return next(
+        (code for code, held in observation.observed_codes.items() if held == slot),
+        None,
+    )
 
 
 def find_slot_owner(

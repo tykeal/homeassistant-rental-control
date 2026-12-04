@@ -229,7 +229,9 @@ class CycleObservation:
 
     ``unreadable_slots`` is all managed slots whose observed status is
     ``SlotStatus.UNKNOWN``.  ``blocked_reason`` is diagnostic only and
-    ``SlotStatus.FREE`` is known-empty, not unreadable.
+    ``SlotStatus.FREE`` is known-empty, not unreadable. ``observed_codes``
+    names one slot per code, while ``slot_codes`` holds the code each
+    readable slot presents, even when several slots present one code.
     """
 
     entry_id: str
@@ -239,6 +241,7 @@ class CycleObservation:
     unreadable_slots: frozenset[int]
     keymaster_entry_id: str | None = None
     keymaster_generation: int | None = None
+    slot_codes: dict[int, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

@@ -1243,7 +1243,11 @@ async def test_repeated_slot_edits_keep_every_observed_code_reserved(
 async def test_reissue_selects_the_owner_of_the_code_the_slot_shows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A slot returned to its booking's code reissues the booking's owner."""
+    """A slot returned to its booking's code reissues the booking's owner.
+
+    This holds even when an earlier slot presents the same code.
+    """
+    from custom_components.rental_control.allocator.models import CycleObservation
     from custom_components.rental_control.allocator.models import ForcedReissueDirective
     from custom_components.rental_control.allocator.reissue_state import (
         select_reissue_owner,
@@ -1260,20 +1264,32 @@ async def test_reissue_selects_the_owner_of_the_code_the_slot_shows(
                 code=code,
                 code_length=4,
                 lockname="front",
-                slot=1,
+                slot=2,
             )
         )
-    alias_key = "identity-a:observed:entry-a:front:1"
+    alias_key = "identity-a:observed:entry-a:front:2"
     assert allocator._registry.code_for_identity(alias_key) == "2222"
-    directive = ForcedReissueDirective("entry-a", "identity-a", "front", 1)
+    directive = ForcedReissueDirective("entry-a", "identity-a", "front", 2)
 
-    def selected(observed: dict[str, int]) -> str | None:
-        """Return the identity selected while the slot shows ``observed``."""
-        _record, owner = select_reissue_owner(allocator, directive, [], observed)
+    def selected(slot_codes: dict[int, str]) -> str | None:
+        """Return the identity selected while the slots show ``slot_codes``."""
+        observed: dict[str, int] = {}
+        for slot, code in slot_codes.items():
+            observed.setdefault(code, slot)
+        observation = CycleObservation(
+            entry_id="entry-a",
+            lockname="front",
+            managed_slots=frozenset({1, 2}),
+            observed_codes=observed,
+            unreadable_slots=frozenset(),
+            slot_codes=slot_codes,
+        )
+        _record, owner = select_reissue_owner(allocator, directive, [], observation)
         return owner.identity_key if owner is not None else None
 
-    assert selected({"1111": 1}) == "identity-a"
-    assert selected({"2222": 1}) == alias_key
+    assert selected({2: "1111"}) == "identity-a"
+    assert selected({2: "2222"}) == alias_key
+    assert selected({1: "1111", 2: "1111"}) == "identity-a"
 
 
 async def test_mismatched_alias_releases_when_code_returns(
