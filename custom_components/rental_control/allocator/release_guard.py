@@ -131,7 +131,10 @@ def shared_slot_deferrals(
     the owner as no longer seen on the lock. When an inactive owner of
     such a slot first stops being seen, it is therefore only recorded as
     unseen, and every inactive owner of that slot is kept for this cycle
-    so that they can be released together on a later one. A fenced owner
+    so that they can be released together on a later one. An unfenced
+    owner whose code is still shown only because a fenced sibling of the
+    slot holds the same code is treated alike, since that sibling keeps
+    the code reserved. A fenced owner
     is likewise kept while an unfenced sibling is still active or seen,
     because that sibling's release depends on its fence.
     """
@@ -160,8 +163,18 @@ def shared_slot_deferrals(
             owner
             for record, owner in inactive
             if owner.lock_observed
-            and not owner_still_programmed(
-                record, owner, observations, refresh_observed=False
+            and (
+                not owner_still_programmed(
+                    record, owner, observations, refresh_observed=False
+                )
+                or (
+                    owner.identity_key not in fence_holders
+                    and any(
+                        other is not owner and other.identity_key in fence_holders
+                        for held, other in members
+                        if held is record
+                    )
+                )
             )
         ]
         for owner in vanished:

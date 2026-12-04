@@ -1175,9 +1175,11 @@ async def test_reset_event_without_empty_local_state_retains_clear_fence(
 async def _fenced_slot_with_unfenced_sibling(
     hass,
     tmp_path: Path,
+    shared_code: bool = False,
 ) -> tuple[Any, Any, str, str, Callable[[dict[str, int]], CycleObservation]]:
     """Commit an unfenced second owner beside the fenced owner of ``_SLOT``.
 
+    The sibling holds the fenced owner's code when ``shared_code`` is set.
     Returns the allocator, the protected store, the fenced owner's code,
     the sibling's code and a factory for observations of the slot.
     """
@@ -1211,8 +1213,10 @@ async def _fenced_slot_with_unfenced_sibling(
     record = allocator._registry.record_for_identity(_OWNER_IDENTITY)
     assert live_code is not None and record is not None
     owner = next(item for item in record.owners if item.identity_key == _OWNER_IDENTITY)
-    stale_code = str(int(live_code) + 1 if live_code[0] != "9" else 1).zfill(
-        len(live_code)
+    stale_code = (
+        live_code
+        if shared_code
+        else str(int(live_code) + 1 if live_code[0] != "9" else 1).zfill(len(live_code))
     )
     now = datetime.now(UTC).isoformat()
     baseline = deepcopy(allocator._registry)
@@ -1291,6 +1295,40 @@ async def test_sweep_commits_release_of_unfenced_owner_sharing_fenced_slot(
     loaded = store.loaded_result
     assert loaded is not None and loaded.state is ProtectionLoadState.VALID_V2
     assert len(loaded.data["pending_fences"]) == (0 if live_booking_ends else 1)
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_sweep_commits_release_of_unfenced_owner_sharing_fenced_code(
+    hass,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An inactive unfenced owner on the fenced owner's code retires provably."""
+    from custom_components.rental_control.allocator.models import (
+        ProtectionAuthorizationState,
+    )
+
+    (
+        allocator,
+        store,
+        live_code,
+        _shared,
+        observe,
+    ) = await _fenced_slot_with_unfenced_sibling(hass, tmp_path, shared_code=True)
+    observation = observe({live_code: _SLOT})
+
+    released: set[str] = set()
+    for _ in range(3):
+        report = await allocator.async_sweep(observation, {_OWNER_IDENTITY})
+        released |= {item.identity_key for item in report.released}
+
+    assert released == {"superseded-booking"}
+    assert allocator._registry.code_for_identity(_OWNER_IDENTITY) == live_code
+    assert store.authorization_state is ProtectionAuthorizationState.READY
+    loaded = store.loaded_result
+    assert loaded is not None and loaded.state is ProtectionLoadState.VALID_V2
+    assert len(loaded.data["pending_fences"]) == 1
+    assert "Withheld a registry update" not in caplog.text
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
