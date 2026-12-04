@@ -175,7 +175,7 @@
     },
     "protected_registry_unsafe_storage_lock_link_count": {
       "title": "The lock file has more than one hard link",
-      "description": "Rental Control's private lock file `{path}` has more than one hard link, so another file name shares it. Fix: stop Home Assistant, run `rm {path}` and remove the other link, then start Home Assistant; Rental Control recreates the file privately. Until then, entries with a lock cannot program codes; entries without a lock still publish theirs. Rental Control checks again only when Home Assistant restarts, so restart it after the fix."
+      "description": "Rental Control's private lock file `{path}` has more than one hard link, so another file name shares it. Fix: stop Home Assistant, run `rm {path}` (remove only this name: the other link may be the registry or a backup), then start Home Assistant; Rental Control recreates the file privately. Until then, entries with a lock cannot program codes; entries without a lock still publish theirs. Rental Control checks again only when Home Assistant restarts, so restart it after the fix."
     },
     "protected_registry_unsafe_storage_lock_owner": {
       "title": "The lock file is owned by another user",
@@ -196,6 +196,10 @@
     "protected_registry_unsafe_storage_unknown": {
       "title": "The lock file failed a safety check",
       "description": "Rental Control's private lock file `{path}` failed a safety check. Fix: stop Home Assistant, run `rm {path}`, then start Home Assistant; Rental Control recreates the file privately. Until then, entries with a lock cannot program codes; entries without a lock still publish theirs. Rental Control checks again only when Home Assistant restarts, so restart it after the fix."
+    },
+    "protected_registry_unsafe_storage_lock_permissions": {
+      "title": "The lock file cannot be opened",
+      "description": "Rental Control's private lock file `{path}` belongs to the Home Assistant user but its permissions let that user neither read nor write it, so Rental Control cannot make it private again. Fix: run `chmod 600 {path}`, then restart Home Assistant. Until then, entries with a lock cannot program codes; entries without a lock still publish theirs. Rental Control checks again only when Home Assistant restarts, so restart it after the fix."
     }
   },
   "options": {

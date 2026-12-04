@@ -38,14 +38,18 @@ _LOG_TEXT: dict[str, tuple[str, str]] = {
     ),
     "lock_link_count": (
         "the lock file has more than one hard link",
-        "Stop Home Assistant, run `rm {path}` and remove the other link, "
-        "then start it again",
+        "Stop Home Assistant, run `rm {path}` (remove only this name: the "
+        "other link may be the registry or a backup), then start it again",
     ),
     "lock_owner": (
         "the lock file is owned by another user (Home Assistant runs as uid {uid})",
         "Run `chown {uid}:{gid} {path} && chmod 600 {path}`, or move the "
         "configuration off a share that maps files to another owner, then "
         "restart Home Assistant",
+    ),
+    "lock_permissions": (
+        "the lock file's permissions let Home Assistant neither read nor write it",
+        "Run `chmod 600 {path}`, then restart Home Assistant",
     ),
     "filesystem": (
         "the filesystem ignores or refuses `chmod 600` on the lock file",

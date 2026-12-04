@@ -175,7 +175,7 @@
     },
     "protected_registry_unsafe_storage_lock_link_count": {
       "title": "Le fichier de verrou a plusieurs liens physiques",
-      "description": "Le fichier de verrou privé de Rental Control `{path}` a plusieurs liens physiques : un autre nom de fichier le partage. Correction : arrêtez Home Assistant, exécutez `rm {path}` et supprimez l’autre lien, puis démarrez Home Assistant ; Rental Control recrée le fichier en privé. D’ici là, les entrées avec une serrure ne peuvent pas programmer de codes ; les entrées sans serrure publient toujours les leurs. Rental Control ne vérifie à nouveau qu’au redémarrage de Home Assistant : redémarrez-le après la correction."
+      "description": "Le fichier de verrou privé de Rental Control `{path}` a plusieurs liens physiques : un autre nom de fichier le partage. Correction : arrêtez Home Assistant, exécutez `rm {path}` (supprimez seulement ce nom : l’autre lien peut être le registre ou une sauvegarde), puis démarrez Home Assistant ; Rental Control recrée le fichier en privé. D’ici là, les entrées avec une serrure ne peuvent pas programmer de codes ; les entrées sans serrure publient toujours les leurs. Rental Control ne vérifie à nouveau qu’au redémarrage de Home Assistant : redémarrez-le après la correction."
     },
     "protected_registry_unsafe_storage_lock_owner": {
       "title": "Le fichier de verrou appartient à un autre utilisateur",
@@ -196,6 +196,10 @@
     "protected_registry_unsafe_storage_unknown": {
       "title": "Le fichier de verrou a échoué à une vérification de sécurité",
       "description": "Le fichier de verrou privé de Rental Control `{path}` a échoué à une vérification de sécurité. Correction : arrêtez Home Assistant, exécutez `rm {path}`, puis démarrez Home Assistant ; Rental Control recrée le fichier en privé. D’ici là, les entrées avec une serrure ne peuvent pas programmer de codes ; les entrées sans serrure publient toujours les leurs. Rental Control ne vérifie à nouveau qu’au redémarrage de Home Assistant : redémarrez-le après la correction."
+    },
+    "protected_registry_unsafe_storage_lock_permissions": {
+      "title": "Le fichier de verrou ne peut pas être ouvert",
+      "description": "Le fichier de verrou privé de Rental Control `{path}` appartient à l’utilisateur de Home Assistant, mais ses permissions ne lui permettent ni de le lire ni d’y écrire ; Rental Control ne peut donc pas le rendre privé à nouveau. Correction : exécutez `chmod 600 {path}`, puis redémarrez Home Assistant. D’ici là, les entrées avec une serrure ne peuvent pas programmer de codes ; les entrées sans serrure publient toujours les leurs. Rental Control ne vérifie à nouveau qu’au redémarrage de Home Assistant : redémarrez-le après la correction."
     }
   },
   "options": {

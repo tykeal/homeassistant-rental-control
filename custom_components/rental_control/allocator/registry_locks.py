@@ -78,6 +78,52 @@ def _private_lock_condition(descriptor: int) -> str | None:
     return None
 
 
+# Errors a read-write open of an existing lock file can raise before its
+# metadata is checked: a mode without owner read-write, a foreign owner,
+# a directory or a socket.
+_REFUSED_OPEN_ERRORS = frozenset({errno.EACCES, errno.EPERM, errno.EISDIR, errno.ENXIO})
+
+
+def _refused_lock_condition(path: Path) -> str | None:
+    """Classify a lock file the read-write open refused, healing it if safe.
+
+    None means its mode was made private and it may be opened again.
+    """
+    file_stat = os.lstat(path)
+    if stat.S_ISLNK(file_stat.st_mode):
+        return "lock_symlink"
+    if not stat.S_ISREG(file_stat.st_mode):
+        return "lock_not_regular"
+    if file_stat.st_nlink != 1:
+        return "lock_link_count"
+    if file_stat.st_uid != os.geteuid():
+        return "lock_owner"
+    flags = os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    for access in (os.O_RDONLY, os.O_WRONLY):
+        try:
+            descriptor = os.open(path, access | flags)
+        except OSError:
+            continue
+        try:
+            return _private_lock_condition(descriptor)
+        finally:
+            os.close(descriptor)
+    return "lock_permissions"
+
+
+def _open_lock_file(storage_dir: Path, path: Path, flags: int) -> int | IOLockAttempt:
+    """Open the lock file, healing an owned file whose mode refuses it."""
+    try:
+        return os.open(path, flags, 0o600)
+    except OSError as error:
+        if error.errno not in _REFUSED_OPEN_ERRORS:
+            raise
+        condition = _refused_lock_condition(path)
+        if condition is not None:
+            return _unsafe_lock(storage_dir, condition)
+    return os.open(path, flags, 0o600)
+
+
 def try_acquire_io_lock(
     storage_dir: Path, deadline: float | None = None
 ) -> IOLockAttempt:
@@ -93,7 +139,10 @@ def try_acquire_io_lock(
         flags |= os.O_CLOEXEC
     descriptor: int | None = None
     try:
-        descriptor = os.open(path, flags, 0o600)
+        opened = _open_lock_file(storage_dir, path, flags)
+        if isinstance(opened, IOLockAttempt):
+            return opened
+        descriptor = opened
         condition = _private_lock_condition(descriptor)
         if condition is not None:
             os.close(descriptor)
