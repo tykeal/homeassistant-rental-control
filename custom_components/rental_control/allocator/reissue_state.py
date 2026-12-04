@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import replace
 from datetime import UTC
@@ -48,6 +49,7 @@ def select_reissue_owner(
     allocator: DoorCodeAllocator,
     directive: ForcedReissueDirective,
     rekeys: list[tuple[str, str]],
+    observed_codes: Mapping[str, int] | None = None,
 ) -> tuple[AllocationRecord | None, AllocationOwner | None]:
     """Select the physical owner to retain as the release hold."""
     primary_record = None
@@ -70,7 +72,9 @@ def select_reissue_owner(
             )
     if directive.identity_key is not None and primary_record is None:
         return None, None
-    alias_record, alias_owner = find_observed_alias(allocator, directive)
+    alias_record, alias_owner = find_observed_alias(
+        allocator, directive, observed_codes
+    )
     if alias_record is not None and alias_owner is not None:
         return alias_record, alias_owner
     if primary_record is not None and primary_owner is not None:
@@ -138,11 +142,15 @@ def owner_for_identity(
 def find_observed_alias(
     allocator: DoorCodeAllocator,
     directive: ForcedReissueDirective,
+    observed_codes: Mapping[str, int] | None = None,
 ) -> tuple[AllocationRecord | None, AllocationOwner | None]:
     """Find the observed alias for the code the directive's slot presents.
 
     A slot whose code was edited again before its older alias retired has
-    several; the one refreshed most recently names the current code.
+    several. When the slot is read this cycle, only an alias for the code
+    it presents qualifies, so a slot returned to its booking's own code
+    selects no alias; otherwise the one refreshed most recently names the
+    current code.
     """
     matches = [
         (record, owner)
@@ -150,6 +158,11 @@ def find_observed_alias(
         for owner in record.owners
         if is_matching_observed_alias(owner, directive)
     ]
+    shown = {
+        code for code, slot in (observed_codes or {}).items() if slot == directive.slot
+    }
+    if shown:
+        matches = [match for match in matches if match[0].code in shown]
     if not matches:
         return None, None
     return max(matches, key=lambda match: (match[1].lock_observed, match[1].last_seen))

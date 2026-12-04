@@ -1240,6 +1240,42 @@ async def test_repeated_slot_edits_keep_every_observed_code_reserved(
     assert record is not None and record.code == "4444"
 
 
+async def test_reissue_selects_the_owner_of_the_code_the_slot_shows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A slot returned to its booking's code reissues the booking's owner."""
+    from custom_components.rental_control.allocator.models import ForcedReissueDirective
+    from custom_components.rental_control.allocator.reissue_state import (
+        select_reissue_owner,
+    )
+
+    monkeypatch.setattr(allocator_module, "async_create", lambda *_a, **_k: None)
+    monkeypatch.setattr(adoption_reports, "async_dismiss", lambda *_args: None)
+    allocator = _allocator()
+    for code in ("1111", "2222", "1111"):
+        await allocator.async_adopt(
+            AdoptionRequest(
+                entry_id="entry-a",
+                identity_key="identity-a",
+                code=code,
+                code_length=4,
+                lockname="front",
+                slot=1,
+            )
+        )
+    alias_key = "identity-a:observed:entry-a:front:1"
+    assert allocator._registry.code_for_identity(alias_key) == "2222"
+    directive = ForcedReissueDirective("entry-a", "identity-a", "front", 1)
+
+    def selected(observed: dict[str, int]) -> str | None:
+        """Return the identity selected while the slot shows ``observed``."""
+        _record, owner = select_reissue_owner(allocator, directive, [], observed)
+        return owner.identity_key if owner is not None else None
+
+    assert selected({"1111": 1}) == "identity-a"
+    assert selected({"2222": 1}) == alias_key
+
+
 async def test_mismatched_alias_releases_when_code_returns(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
