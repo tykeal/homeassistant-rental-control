@@ -21,15 +21,25 @@ import pytest
 
 from custom_components.rental_control.allocator import lock_holds
 from custom_components.rental_control.allocator.allocator import DoorCodeAllocator
+from custom_components.rental_control.allocator.allocator_protocol import AllocatorState
 from custom_components.rental_control.allocator.associations import AssociationMode
 from custom_components.rental_control.allocator.associations import AssociationTuple
+from custom_components.rental_control.allocator.models import ObservedLock
+from custom_components.rental_control.allocator.models import ProtectionLoadResult
+from custom_components.rental_control.allocator.models import ProtectionLoadState
 from custom_components.rental_control.allocator.models import ReissuePreviewRequest
 from custom_components.rental_control.allocator.recovery import (
     ADOPTION_GATE_WARNING_SECONDS,
 )
 from custom_components.rental_control.allocator.recovery import gate_entries
+from custom_components.rental_control.allocator.registry_mutation import (
+    async_commit_staged_registry,
+)
+from custom_components.rental_control.allocator.registry_mutation import clone_allocator
+from custom_components.rental_control.const import ALLOCATOR
 from custom_components.rental_control.const import CONF_EXCLUDED_SLOTS
 from custom_components.rental_control.const import DOMAIN
+from custom_components.rental_control.const import PROTECTED_REGISTRY_STORE
 from custom_components.rental_control.coordinator_helpers import slot_exclusions
 from custom_components.rental_control.reconciliation import ManagedSlot
 from custom_components.rental_control.reconciliation import Reservation
@@ -387,3 +397,49 @@ async def test_persistent_lock_hold_is_reported_once(
 
     assert dismissed == [notification_id]
     assert allocator._lock_holds == {}
+
+
+@pytest.mark.parametrize("acknowledged", [True, False], ids=["acked", "rejected"])
+async def test_protected_hold_release_waits_for_commit(
+    monkeypatch: pytest.MonkeyPatch, acknowledged: bool
+) -> None:
+    """A protected store publishes a hold's end only with its commit."""
+    dismissed: list[str] = []
+    monkeypatch.setattr(
+        lock_holds, "async_dismiss", lambda _hass, nid: dismissed.append(nid)
+    )
+    allocator = _shared_lock_allocator()
+    await allocator.async_unregister_entry("entry-y")
+    allocator._protection_required = True
+    allocator._registry.code_ref_salt = "hold-salt"
+    allocator._lock_holds["entry-y"] = (0.0, True)
+    cast(Any, allocator.hass).data[DOMAIN] = {
+        ALLOCATOR: allocator,
+        PROTECTED_REGISTRY_STORE: SimpleNamespace(
+            loaded_result=ProtectionLoadResult(
+                ProtectionLoadState.VALID_V2
+                if acknowledged
+                else ProtectionLoadState.PROTECTIVE_UNKNOWN
+            ),
+            operation_snapshot_ready=lambda: True,
+        ),
+    }
+    baseline = allocator._registry
+    staged = clone_allocator(cast(AllocatorState, allocator))
+    lock_holds.record_observed_lock(
+        cast(Any, staged), "entry-y", ObservedLock("front", frozenset({2}))
+    )
+    lock_holds.report_lock_holds(cast(Any, staged))
+
+    await async_commit_staged_registry(
+        cast(AllocatorState, allocator), baseline, staged
+    )
+
+    if acknowledged:
+        assert "entry-y" in allocator._observed_locks
+        assert allocator._lock_holds == {}
+        assert dismissed == [lock_holds.lock_hold_notification_id("entry-y")]
+    else:
+        assert allocator._observed_locks == {}
+        assert allocator._lock_holds == {"entry-y": (0.0, True)}
+        assert dismissed == []
