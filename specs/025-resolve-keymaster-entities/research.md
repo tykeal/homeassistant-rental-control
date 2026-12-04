@@ -277,9 +277,11 @@ prefix, private POSIX temporary mode, exact-byte output and successful
 same-directory overwrite; compatibility acceptance should assert these
 behaviors rather than the observed method signature.
 
-Use the fixed HA storage key, require `.storage` to be a real directory and
-the target to be absent or a regular file, and fail closed on symlinked
-parents or targets. Rename replaces rather than follows a destination
+Use the fixed HA storage key, require `.storage` to be a directory (or a
+symlink resolving to one owned by the HA process user, since whoever can
+plant it can already run code as HA and HA's Store writes through it) and
+the target to be absent or a regular file, and fail closed on other parents
+and on symlinked targets. Rename replaces rather than follows a destination
 symlink; the HA-owned configuration directory remains the trusted path
 boundary, not a defense against a same-user process able to replace that
 directory concurrently. Coordinate direct registry/marker readers, writers
@@ -290,36 +292,39 @@ rename/unlink/recreate the lock file while participants can run. All
 participating RC writers hold the lock over disk read/compare/write and
 compare the planned predecessor digest/generation under lock to reject stale
 snapshots. Acquire the allocator async lock before the OS lock for every
-in-process reader, writer and cleanup operation; release in reverse.
-Use nonblocking `flock`/`LOCK_NB` or Windows `LockFileEx` with exclusive
-and fail-immediately flags on the same one-byte range. The
-[Windows API documentation](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-lockfileex)
+in-process reader, writer and cleanup operation; release in reverse. Use
+nonblocking `flock`/`LOCK_NB` or Windows `LockFileEx` with exclusive and
+fail-immediately flags on the same one-byte range. The [Windows API
+documentation](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-lockfileex)
 allows locking past EOF, so a newly created empty file requires no content
 initialization and remains usable after a creator crash. Lock release after
 process exit may be delayed. Confirm actual platform behavior with a second
-process. Microsoft documents raw
-[`ERROR_LOCK_VIOLATION` as 33 and `ERROR_ACCESS_DENIED` as 5](https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-).
-Python documents [`use_last_error=True` and `ctypes.get_last_error()`](https://docs.python.org/3/library/ctypes.html)
+process. Microsoft documents raw [`ERROR_LOCK_VIOLATION` as 33 and
+`ERROR_ACCESS_DENIED` as
+5](https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-).
+Python documents [`use_last_error=True` and
+`ctypes.get_last_error()`](https://docs.python.org/3/library/ctypes.html)
 for the ctypes private Windows error copy: capture it immediately after a
 failed `LockFileEx` through a correctly declared `WinDLL` binding. Classify
 33 before Python errno conversion, and do not treat access-denied 5 as
 contention. Native two-process and permission-failure tests are required;
 they have not been run here. Unknown/unsupported errors are sanitized
 unavailable. For unsafe or unowned lock paths, never repair by chmod/ACL
-change; stop all HA/RC processes before operator repair and never replace the
-path with participants active. Start one five-second monotonic deadline
+change; stop all HA/RC processes before operator repair and never replace
+the path with participants active. Start one five-second monotonic deadline
 before asynchronously acquiring the allocator lock; OS-lock retries use the
-remaining time and never block the event loop. Contention yields
-a static retryable busy result, unsupported/unsafe locking a sanitized
-unavailable result; neither alone proves ledger corruption or causes
-persistent protective-unknown. A cancelled waiter stops and drains; started
-filesystem operations can still stall and must not be abandoned. This coordinates
+remaining time and never block the event loop. Contention yields a static
+retryable busy result, unsupported/unsafe locking a sanitized unavailable
+result; neither alone proves ledger corruption or causes persistent
+protective-unknown. A cancelled waiter stops and drains; started filesystem
+operations can still stall and must not be abandoned. This coordinates
 participating RC disk operations and cleanup only, not hardware/allocator
 work across HA processes; one HA process owns its config directory, and
 non-participating legacy/external writers are outside the guarantee.
-Verified Windows protected-operation support must not be claimed until native
-lock and no-follow path tests pass; otherwise gate protected operations
-while preserving calendar-only functionality, not removing platform support.
+Verified Windows protected-operation support must not be claimed until
+native lock and no-follow path tests pass; otherwise gate protected
+operations while preserving calendar-only functionality, not removing
+platform support.
 
 The current setup in `__init__.py` awaits shared allocator creation before
 coordinator startup. Calendar `async_get_events` delegates to the coordinator,

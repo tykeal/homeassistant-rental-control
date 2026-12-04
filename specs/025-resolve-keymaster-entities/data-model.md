@@ -198,8 +198,12 @@ pre-dispatch durability. Implement this single-authority protocol:
    bytes before starting a transaction. A re-ack likewise checks its exact
    bytes before replacement.
 
-   Use the fixed HA `.storage` key, reject a symlinked/non-directory `.storage`
-   parent and a symlinked/non-regular existing target, and keep the path under
+   Use the fixed HA `.storage` key. `.storage` is a directory, or a symlink
+   that resolves to a directory owned by the HA process user: whoever can
+   plant that link can already run code as HA, and HA's own Store writes
+   through it. Reject a non-directory or dangling `.storage`, an alias owned
+   by another user, and a symlinked/non-regular existing target (files inside
+   are opened without following a final symlink), and keep the path under
    the trusted HA configuration directory. The replacement operation replaces
    rather than follows a target symlink; path-based parent validation is not a
    defense against a same-user process that can concurrently replace the
@@ -251,9 +255,18 @@ pre-dispatch durability. Implement this single-authority protocol:
    propagating. Unsupported primitives or unsafe lock
    paths fail closed with sanitized unavailable status, without declaring
    persistent protective-unknown unless independent ledger evidence requires
-   it. Unsafe or unowned existing lock files are never repaired by `chmod`
-   or ACL mutation; require offline operator repair. Never start an I/O
-   transaction without the lock. A cancelled waiter
+   it. On POSIX, an existing lock file is changed only through its opened
+   descriptor and only when it is a regular file with one link: root first
+   takes back a foreign owner with `fchown`, and the owner restores mode
+   0600 with `fchmod`. A non-root process uses another uid's lock file
+   unchanged only when it can open it read-write and it is a regular file
+   with mode exactly 0600 and one link in a `.storage` (after any accepted
+   symlink) owned by the HA process user, as network shares can report
+   HA's own file under another uid. A symlinked, non-regular or hard-linked
+   lock file, any other foreign-owned one, and a filesystem that ignores
+   `chmod` fail closed with a Repair naming the failed condition, path and
+   fix; those require offline operator repair. Never change a Windows ACL.
+   Never start an I/O transaction without the lock. A cancelled waiter
    stops retrying and is drained; no blocking lock call can hang the drain on
    contention. Once actual I/O begins, drain until its result is known; this
    is not a promise to bound arbitrary stalled filesystem I/O.

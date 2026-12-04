@@ -104,8 +104,9 @@ not an assumption that HA Store already guarantees them:
    normalize once to exact bytes, assert byte-for-byte disk contents and that
    the marker digest matches those same bytes, including non-ASCII text.
    Verify private file permissions/ACL, same-directory atomic replacement,
-   bounded owned-temp cleanup, and fail-closed rejection of symlinked
-   `.storage`/targets. Verify the import and actual prefix/private-temp/
+   bounded owned-temp cleanup, acceptance of a `.storage` symlink to a
+   directory HA owns, and fail-closed rejection of other `.storage` aliases
+   and symlinked targets. Verify the import and actual prefix/private-temp/
    replace/fsync acknowledgement behavior of HA's runtime `AtomicWriter` on
    minimum HA 2026.11.0 and supported CI HA lines without pinning a brittle
    Python signature; fail closed if required behavior is absent. Verify the
@@ -121,8 +122,9 @@ not an assumption that HA Store already guarantees them:
    contention, distinguishing unsupported/permission/unknown errors. With
    `WinDLL(..., use_last_error=True)`, capture `get_last_error()` immediately
    after failure: verify raw 33 busy before errno translation and real access
-   denied 5 unavailable. Never chmod/change ACL of an existing unsafe or
-   unowned lock file. Windows
+   denied 5 unavailable. Heal or accept an existing lock file only as the
+   data model's lock-file rule allows, and never change a Windows ACL.
+   Windows
    tests use `LockFileEx` on a stable empty file with the same range past EOF:
    crash after creation, process exit, recovery and no replacement during
    active participants. Test offline path repair only after all stop.

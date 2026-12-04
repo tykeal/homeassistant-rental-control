@@ -253,7 +253,10 @@ confirmation; reusing lockname-shaped IDs is unsafe.
    the OS lock even for reads/cleanup. Windows locks a fixed range beyond EOF
    on a stable private file, without content initialization; never replace it
    while participants can run.
-   Never chmod or change the ACL of an existing unsafe/unowned lock file.
+   Never change the ACL of an existing lock file, and on POSIX change one
+   only as the data model's lock-file rule allows: heal mode 0600 (root
+   also takes back ownership) on a single-link regular file, and accept
+   another uid's 0600 single-link file only in a `.storage` HA owns.
    Test lockless setup, first refresh, calendar display and calendar-only
    check-in under contention and unsupported/unsafe/unavailable locking with
    a bounded non-raising fallback and event-loop heartbeat. Withhold shared
