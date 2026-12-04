@@ -2072,7 +2072,7 @@ class TestPreExecutionVerification:
             await async_fire_update_times(coordinator, event, 10)
 
         coordinator.hass.services.async_call.assert_awaited()
-        assert "ownership verification failed" not in caplog.text
+        assert "no longer matches the booking" not in caplog.text
 
     async def test_set_code_proceeds_for_trimmed_owner(
         self, caplog: pytest.LogCaptureFixture
@@ -2094,7 +2094,7 @@ class TestPreExecutionVerification:
             await async_fire_set_code(coordinator, self._make_long_name_event(), 10)
 
         coordinator.hass.services.async_call.assert_awaited()
-        assert "ownership verification failed" not in caplog.text
+        assert "no longer matches the booking" not in caplog.text
 
     async def test_clear_code_proceeds_for_trimmed_owner(
         self, caplog: pytest.LogCaptureFixture
@@ -2119,7 +2119,7 @@ class TestPreExecutionVerification:
             )
 
         coordinator.hass.services.async_call.assert_awaited()
-        assert "ownership verification failed" not in caplog.text
+        assert "no longer matches the booking" not in caplog.text
 
     async def test_set_code_proceeds_when_ownership_matches(self) -> None:
         """Verify async_fire_set_code executes when ownership passes."""

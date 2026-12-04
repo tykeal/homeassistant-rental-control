@@ -615,6 +615,90 @@ async def test_date_update_realigns_missing_or_stale_override_from_lock(
     assert hass.states.get(start_id).state == new_start.isoformat()
 
 
+async def test_date_update_ownership_stop_warns_once_until_resolved(
+    hass,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A slot showing another booking stops each cycle but warns only once."""
+    coordinator, store, entity_ids = await _setup_verified_consumer(
+        hass, tmp_path / ".storage", _RELEASES[-1]
+    )
+    events: list[dict[str, Any]] = []
+    await _register_recording_services(hass, store, entity_ids, events)
+    start = datetime.now(UTC) + timedelta(hours=1)
+    end = datetime.now(UTC) + timedelta(hours=2)
+    reservation = SimpleNamespace(
+        identity_key=_OWNER_IDENTITY,
+        slot_name="Guest",
+        slot_code=_CODE,
+        start=start,
+        end=end,
+        buffered_start=start,
+        buffered_end=end,
+        display_slot_name="Guest",
+    )
+    _bind_slot_reader(coordinator)
+    assert (
+        await coordinator.event_overrides._apply_set(
+            coordinator, _SLOT, reservation, "warn-once-set"
+        )
+    ).confirmed
+    overrides = coordinator.event_overrides
+    overrides._overrides[_SLOT] = {
+        **overrides._overrides[_SLOT],
+        "slot_name": "Other Guest",
+    }
+    hass.states.async_set(entity_ids[f"text.code_slots:{_SLOT}.name"], "Other Guest")
+    moved = replace_namespace(
+        reservation,
+        start=start + timedelta(hours=2),
+        end=end + timedelta(hours=2),
+        buffered_start=start + timedelta(hours=2),
+        buffered_end=end + timedelta(hours=2),
+    )
+
+    with caplog.at_level("DEBUG"):
+        first = await overrides._apply_update_times(coordinator, _SLOT, moved)
+        second = await overrides._apply_update_times(coordinator, _SLOT, moved)
+
+    assert first.unconfirmed and second.unconfirmed
+    warnings = [
+        record
+        for record in caplog.records
+        if record.levelname == "WARNING" and "skipped update_times" in record.message
+    ]
+    assert len(warnings) == 1
+    message = warnings[0].getMessage()
+    assert f"slot {_SLOT}" in message
+    assert coordinator.config_entry.entry_id in message
+    assert "Guest (" not in message and _CODE not in message
+    assert any(
+        record.levelname == "DEBUG" and "still fails ownership" in record.message
+        for record in caplog.records
+    )
+
+    overrides._overrides[_SLOT] = {**overrides._overrides[_SLOT], "slot_name": "Guest"}
+    hass.states.async_set(entity_ids[f"text.code_slots:{_SLOT}.name"], "Guest")
+    assert (await overrides._apply_update_times(coordinator, _SLOT, moved)).confirmed
+    overrides._overrides[_SLOT] = {
+        **overrides._overrides[_SLOT],
+        "slot_name": "Other Guest",
+    }
+    hass.states.async_set(entity_ids[f"text.code_slots:{_SLOT}.name"], "Other Guest")
+    caplog.clear()
+    with caplog.at_level("DEBUG"):
+        await overrides._apply_update_times(coordinator, _SLOT, moved)
+    assert (
+        sum(
+            "skipped update_times" in record.message
+            for record in caplog.records
+            if record.levelname == "WARNING"
+        )
+        == 1
+    )
+
+
 def replace_namespace(namespace: SimpleNamespace, **changes: Any) -> SimpleNamespace:
     """Return a copy of a reservation namespace with changed fields."""
     return SimpleNamespace(**{**vars(namespace), **changes})
