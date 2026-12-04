@@ -1,0 +1,10 @@
+---
+fixes:
+  - |
+    Entries with a lock no longer stay blocked forever when the door-code
+    registry's lock file in `.storage` has the wrong permissions (for
+    example after a restore): Rental Control now makes it private again.
+    A `.storage` symlink to a directory owned by the Home Assistant user
+    is also accepted. Any check that still fails raises a Repair naming
+    the problem, the file path and the fix, and diagnostics report it as
+    `lock_check`. Restart Home Assistant after the fix.
