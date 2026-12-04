@@ -39,15 +39,40 @@ def _unsafe_lock(storage_dir: Path, condition: str) -> IOLockAttempt:
     return IOLockAttempt(None, failure_code="unsafe_lock")
 
 
-def _private_lock_condition(descriptor: int) -> str | None:
+def _foreign_lock_condition(file_stat: os.stat_result, storage_dir: Path) -> str | None:
+    """Accept another user's lock file only if it is private in our directory.
+
+    Network shares (NFS root_squash, CIFS uid mapping) can report the
+    file HA itself created under another uid, and a non-root process can
+    neither take it back nor change its mode. A single-link 0600 file in
+    a ``.storage`` owned by the HA user is still only shared with that
+    one other uid, so it is used as is; anything else fails closed.
+    """
+    if stat.S_IMODE(file_stat.st_mode) != 0o600:
+        return "lock_owner"
+    try:
+        storage_owner = os.stat(storage_dir).st_uid
+    except OSError:
+        return "lock_owner"
+    if storage_owner != os.geteuid():
+        return "lock_owner"
+    _LOGGER.debug(
+        "Using a private registry lock file owned by uid %s", file_stat.st_uid
+    )
+    return None
+
+
+def _private_lock_condition(descriptor: int, storage_dir: Path) -> str | None:
     """Make an RC-only lock file private, or return why it cannot be.
 
     Only a regular file with a single link is ever changed: it is then
     RC's fixed-name file in HA's storage directory and nothing else. A
-    foreign owner is taken over only by root, and a wrong mode is reset
-    by its owner. A filesystem that ignores the change (such as an SMB
-    share with fixed modes) fails closed: registry writes need private
-    files too, so accepting the lock would only defer the failure.
+    foreign owner is taken over only by root; otherwise it is accepted
+    only when already private in a storage directory HA owns. A wrong
+    mode is reset by its owner. A filesystem that ignores the change
+    (such as an SMB share with fixed modes) fails closed: registry
+    writes need private files too, so accepting the lock would only
+    defer the failure.
     """
     file_stat = os.fstat(descriptor)
     if not stat.S_ISREG(file_stat.st_mode):
@@ -57,7 +82,7 @@ def _private_lock_condition(descriptor: int) -> str | None:
     euid = os.geteuid()
     if file_stat.st_uid != euid:
         if euid != 0:
-            return "lock_owner"
+            return _foreign_lock_condition(file_stat, storage_dir)
         try:
             os.fchown(descriptor, euid, -1)
             file_stat = os.fstat(descriptor)
@@ -84,7 +109,7 @@ def _private_lock_condition(descriptor: int) -> str | None:
 _REFUSED_OPEN_ERRORS = frozenset({errno.EACCES, errno.EPERM, errno.EISDIR, errno.ENXIO})
 
 
-def _refused_lock_condition(path: Path) -> str | None:
+def _refused_lock_condition(path: Path, storage_dir: Path) -> str | None:
     """Classify a lock file the read-write open refused, healing it if safe.
 
     None means its mode was made private and it may be opened again.
@@ -105,7 +130,7 @@ def _refused_lock_condition(path: Path) -> str | None:
         except OSError:
             continue
         try:
-            return _private_lock_condition(descriptor)
+            return _private_lock_condition(descriptor, storage_dir)
         finally:
             os.close(descriptor)
     return "lock_permissions"
@@ -118,7 +143,7 @@ def _open_lock_file(storage_dir: Path, path: Path, flags: int) -> int | IOLockAt
     except OSError as error:
         if error.errno not in _REFUSED_OPEN_ERRORS:
             raise
-        condition = _refused_lock_condition(path)
+        condition = _refused_lock_condition(path, storage_dir)
         if condition is not None:
             return _unsafe_lock(storage_dir, condition)
     return os.open(path, flags, 0o600)
@@ -143,7 +168,7 @@ def try_acquire_io_lock(
         if isinstance(opened, IOLockAttempt):
             return opened
         descriptor = opened
-        condition = _private_lock_condition(descriptor)
+        condition = _private_lock_condition(descriptor, storage_dir)
         if condition is not None:
             os.close(descriptor)
             descriptor = None
