@@ -34,6 +34,8 @@ class AllocatorState(Protocol):
     _gate_warning_sent: bool
     _reported_identity_mismatches: Any
     _conflict_verdicts: Any
+    _observed_locks: Any
+    _lock_holds: Any
 
     def _release_guard_reason(
         self,

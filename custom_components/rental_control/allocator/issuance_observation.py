@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from . import lock_holds
 from . import recovery
 from .adoption_barriers import barrier_allows_adoption
 from .models import CycleObservation
@@ -58,9 +59,9 @@ def record_adoption(
             recovery.reopen_adoption(allocator, entry_id)
     if sound:
         if lockname is not None:
-            allocator._adopted_locks[entry_id] = ObservedLock(
-                lockname, observation.managed_slots
-            )
+            observed = ObservedLock(lockname, observation.managed_slots)
+            allocator._adopted_locks[entry_id] = observed
+            lock_holds.record_observed_lock(allocator, entry_id, observed)
         allocator._pending_adoption.discard(entry_id)
         allocator._readoption_barriers.pop(entry_id, None)
         if not allocator._pending_adoption:

@@ -77,7 +77,9 @@ def _unexpected(*args: Any, **kwargs: Any) -> None:
 def _allocator() -> SimpleNamespace:
     """Build an allocator stand-in that passes the pre-observation gates."""
     return SimpleNamespace(
+        hass=SimpleNamespace(),
         _pending_adoption=set(),
+        _observed_locks={},
         _registry_lost=False,
         _registry=SimpleNamespace(records={}),
         async_preview_reissue=_preview_ok,

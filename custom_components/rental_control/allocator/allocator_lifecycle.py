@@ -17,6 +17,7 @@ from homeassistant.core import HomeAssistant
 from ..const import DOMAIN
 from ..const import PROTECTED_REGISTRY_STORE
 from . import adoption_reports
+from . import lock_holds
 from . import orphans
 from . import protection_gate
 from . import reissue
@@ -62,6 +63,8 @@ class AllocatorLifecycleMixin(ABC):
     _gate_warning_sent: bool
     _reported_identity_mismatches: set[tuple[str, str, str]]
     _conflict_verdicts: dict[str, adoption_reports.ConflictVerdict]
+    _observed_locks: dict[str, ObservedLock]
+    _lock_holds: dict[str, tuple[float, bool]]
 
     @abstractmethod
     def _rekey_unlocked(self, old_key: str, new_key: str) -> bool:
@@ -216,6 +219,7 @@ class AllocatorLifecycleMixin(ABC):
         self._pending_adoption.discard(entry_id)
         self._pending_adoption_slots.pop(entry_id, None)
         self._adopted_locks.pop(entry_id, None)
+        lock_holds.forget_entry(self, entry_id)
         if not self._pending_adoption:
             self._gate_deadline = 0.0
             self._gate_warning_sent = False
@@ -228,6 +232,7 @@ class AllocatorLifecycleMixin(ABC):
         self._pending_adoption_slots.pop(entry_id, None)
         self._readoption_barriers.pop(entry_id, None)
         self._adopted_locks.pop(entry_id, None)
+        lock_holds.forget_entry(self, entry_id)
         if not self._pending_adoption:
             self._gate_deadline = 0.0
             self._gate_warning_sent = False

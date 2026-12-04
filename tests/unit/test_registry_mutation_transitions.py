@@ -181,6 +181,8 @@ def test_staged_clone_and_persisted_timestamp_comparison() -> None:
         _gate_warning_sent=False,
         _reported_identity_mismatches=set(),
         _conflict_verdicts={},
+        _observed_locks={},
+        _lock_holds={},
     )
     staged = clone_allocator(live)
     assert staged is not live

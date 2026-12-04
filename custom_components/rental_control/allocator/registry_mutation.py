@@ -44,6 +44,8 @@ _PROJECTED_FIELDS = (
     "_gate_warning_sent",
     "_reported_identity_mismatches",
     "_conflict_verdicts",
+    "_observed_locks",
+    "_lock_holds",
 )
 _LOGGER = logging.getLogger(__name__)
 _AllocatorT = TypeVar("_AllocatorT", bound=AllocatorState)

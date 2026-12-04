@@ -314,13 +314,21 @@ def adoption_blocks(allocator: DoorCodeAllocator, entry_id: str) -> bool:
     covered, as adoption is (#856): an options change that moves the
     entry to another lock or widens its range makes it unread again.
     A lost registry keeps the gate global.
+
+    An entry that left the gate without reading its lock, because its
+    setup failed or was deferred, still withholds issuance from every
+    entry sharing that lock until it reads it (see ``lock_holds``).
     """
+    from .lock_holds import unobserved_lock_siblings
+
     pending = allocator._pending_adoption
-    if not pending:
-        return False
-    if allocator._registry_lost or entry_id in pending:
+    if pending and (
+        allocator._registry_lost
+        or entry_id in pending
+        or any(read_lock_codes(allocator, other) is None for other in pending)
+    ):
         return True
-    return any(read_lock_codes(allocator, other) is None for other in pending)
+    return bool(unobserved_lock_siblings(allocator, entry_id))
 
 
 def pending_lock_codes(allocator: DoorCodeAllocator) -> frozenset[str]:
