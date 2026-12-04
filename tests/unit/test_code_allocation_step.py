@@ -1103,7 +1103,7 @@ async def test_identity_mismatch_resolution_handles_rekeys_and_shared_refs(
 async def test_mismatched_alias_rekeys_on_manual_code_change(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Manual code changes move only the observed alias bookkeeping."""
+    """Manual code changes move the alias once its old code is recorded unseen."""
     notifications: list[str] = []
     monkeypatch.setattr(
         allocator_module,
@@ -1164,8 +1164,20 @@ async def test_mismatched_alias_rekeys_on_manual_code_change(
     repeated = await allocator.async_adopt(changed)
 
     alias_key = "identity-a:observed:entry-a:front:1"
+    successor = f"{alias_key}-next"
     assert result.code == repeated.code == "3333"
-    assert allocator._registry.code_for_identity(alias_key) == "3333"
+    assert allocator._registry.code_for_identity(successor) == "3333"
+    assert allocator._registry.code_for_identity(alias_key) == "2222"
+
+    old_record = allocator._registry.record_for_identity(alias_key)
+    assert old_record is not None
+    for owner in old_record.owners:
+        if owner.identity_key == alias_key:
+            owner.lock_observed = False
+    await allocator.async_adopt(changed)
+
+    assert allocator._registry.code_for_identity(alias_key) is None
+    assert allocator._registry.code_for_identity(successor) == "3333"
     assert allocator._registry.code_for_identity("identity-a") == "1111"
     assert [
         owner.identity_key for owner in allocator._registry.records["2222"].owners
@@ -1174,7 +1186,7 @@ async def test_mismatched_alias_rekeys_on_manual_code_change(
         owner.identity_key for owner in allocator._registry.records["3333"].owners
     } == {
         "identity-b",
-        alias_key,
+        successor,
     }
     assert len(notifications) == 4
 

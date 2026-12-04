@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 from custom_components.rental_control.allocator import adoption
+from custom_components.rental_control.allocator import issuance
 from custom_components.rental_control.allocator import registry_commit
 from custom_components.rental_control.allocator.allocator import DoorCodeAllocator
 from custom_components.rental_control.allocator.association_commit import (
@@ -289,7 +290,7 @@ async def test_protected_alias_migration_uses_actual_adoption_path(
         lockname="lock.front_door",
         slot=10,
     )
-    alias_key = adoption.issuance.observed_alias_key(source_request)
+    alias_key = issuance.observed_alias_key(source_request)
 
     def stage_observed_alias(candidate: AllocationRegistry) -> None:
         """Create the alias through the actual suppressed-slot routine."""

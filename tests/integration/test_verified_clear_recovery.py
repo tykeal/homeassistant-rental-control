@@ -1257,3 +1257,89 @@ async def test_sweep_commits_release_of_unfenced_owner_sharing_fenced_slot(
     loaded = store.loaded_result
     assert loaded is not None and loaded.state is ProtectionLoadState.VALID_V2
     assert len(loaded.data["pending_fences"]) == 1
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_hand_edited_slot_codes_commit_through_the_store(
+    hass,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Editing a fenced slot twice and back keeps every code reserved and commits."""
+    from custom_components.rental_control.allocator.models import AdoptionRequest
+    from custom_components.rental_control.allocator.models import CycleRequest
+    from custom_components.rental_control.allocator.models import (
+        ProtectionAuthorizationState,
+    )
+
+    _coordinator, store, _entity_ids = await _setup_verified_consumer(
+        hass, tmp_path / ".storage"
+    )
+    intent = await async_prepare_verified_operation_intent(
+        hass,
+        _RC_ENTRY_ID,
+        slot=_SLOT,
+        owner_identity_key=_OWNER_IDENTITY,
+        required_properties=(
+            f"switch.code_slots:{_SLOT}.enabled",
+            f"text.code_slots:{_SLOT}.pin",
+            f"text.code_slots:{_SLOT}.name",
+        ),
+    )
+    assert intent is not None
+    allocator = get_allocator(hass)
+    assert allocator is not None
+    live_code = allocator._registry.code_for_identity(_OWNER_IDENTITY)
+    record = allocator._registry.record_for_identity(_OWNER_IDENTITY)
+    assert live_code is not None and record is not None
+    owner = next(item for item in record.owners if item.identity_key == _OWNER_IDENTITY)
+    lockname = owner.lockname
+    lifecycle = get_keymaster_lifecycle(hass, _RC_ENTRY_ID)
+    assert lifecycle is not None and lockname is not None
+    edits = [
+        str((int(live_code) + step) % 10 ** len(live_code)).zfill(len(live_code))
+        for step in (1, 2)
+    ]
+
+    async def cycle(code: str) -> None:
+        """Run one refresh cycle that observes ``code`` on the fenced slot."""
+        await allocator.async_resolve_cycle(
+            CycleRequest(
+                observation=CycleObservation(
+                    entry_id=_RC_ENTRY_ID,
+                    lockname=lockname,
+                    managed_slots=frozenset({_SLOT}),
+                    observed_codes={code: _SLOT},
+                    unreadable_slots=frozenset(),
+                    keymaster_entry_id=_KM_ENTRY_ID,
+                    keymaster_generation=lifecycle.generation,
+                ),
+                adoptions=[
+                    AdoptionRequest(
+                        entry_id=_RC_ENTRY_ID,
+                        identity_key=_OWNER_IDENTITY,
+                        code=code,
+                        code_length=len(code),
+                        lockname=lockname,
+                        slot=_SLOT,
+                    )
+                ],
+                rekeys=[],
+                allocations=[],
+                active_keys={_OWNER_IDENTITY},
+            )
+        )
+
+    await cycle(edits[0])
+    await cycle(edits[1])
+    assert {edits[0], edits[1]} <= allocator._registry.records.keys()
+    for _ in range(3):
+        await cycle(edits[1])
+    assert edits[0] not in allocator._registry.records
+    for _ in range(3):
+        await cycle(live_code)
+
+    assert set(allocator._registry.records) == {live_code}
+    assert allocator._registry.code_for_identity(_OWNER_IDENTITY) == live_code
+    assert store.authorization_state is ProtectionAuthorizationState.READY
+    assert "Withheld a registry update" not in caplog.text
