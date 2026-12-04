@@ -130,6 +130,14 @@ def clear_unverified_state(allocator: DoorCodeAllocator, entry_id: str) -> None:
         allocator._unverified_session = None
 
 
+def forget_removed_entry(allocator: Any, entry_id: str) -> None:
+    """Release a removed entry's session codes; the allocator lock is held."""
+    _reports(allocator).pop(entry_id, None)
+    session = getattr(allocator, "_unverified_session", None)
+    if session is not None:
+        session._mark_entry_removed_unlocked(entry_id)
+
+
 async def async_resolve_unverified_lockless_cycle(
     allocator: DoorCodeAllocator, request: CycleRequest
 ) -> CycleResult:
@@ -178,4 +186,8 @@ async def async_resolve_unverified_lockless_cycle(
     )
 
 
-__all__ = ["async_resolve_unverified_lockless_cycle", "clear_unverified_state"]
+__all__ = [
+    "async_resolve_unverified_lockless_cycle",
+    "clear_unverified_state",
+    "forget_removed_entry",
+]

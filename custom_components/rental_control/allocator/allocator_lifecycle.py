@@ -23,6 +23,7 @@ from . import protection_gate
 from . import reissue
 from . import release_guard
 from . import services
+from . import unverified_lockless
 from .association_references import ledger_allocation_references
 from .barrier_repairs import sync_barrier_repairs
 from .models import AllocationOwner
@@ -220,6 +221,7 @@ class AllocatorLifecycleMixin(ABC):
         self._pending_adoption_slots.pop(entry_id, None)
         self._adopted_locks.pop(entry_id, None)
         lock_holds.forget_entry(self, entry_id)
+        unverified_lockless.forget_removed_entry(self, entry_id)
         if not self._pending_adoption:
             self._gate_deadline = 0.0
             self._gate_warning_sent = False

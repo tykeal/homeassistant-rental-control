@@ -14,6 +14,7 @@ no lock at all.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterator
 from datetime import timedelta
 import json
@@ -31,6 +32,7 @@ import homeassistant.util.dt as dt_util
 import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
+from custom_components.rental_control.allocator import singleton
 from custom_components.rental_control.allocator.registry_files import _IO_LOCK_NAME
 from custom_components.rental_control.allocator.singleton import get_allocator
 from custom_components.rental_control.const import COORDINATOR
@@ -56,6 +58,16 @@ _URL = "https://example.com/{}.ics"
 _LEGACY_MODULE = "rental_control_v403_lockless_1005"
 # ``future_ics`` books a guest whose phone number ends in these digits.
 _LAST_FOUR = "7890"
+
+
+@pytest.fixture(autouse=True)
+def fresh_create_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give each test its own allocator creation lock.
+
+    Entries set up together contend for the module-level lock, which
+    binds it to this test's event loop; later tests run on another loop.
+    """
+    monkeypatch.setattr(singleton, "_CREATE_LOCK", asyncio.Lock())
 
 
 @pytest.fixture
@@ -339,6 +351,24 @@ async def test_colliding_lockless_codes_stay_unique_and_stable(
         _event_attributes(hass, first, 1)["slot_code"],
         _event_attributes(hass, second, 0)["slot_code"],
     ] == published
+
+
+async def test_removed_lockless_entry_frees_its_session_codes(
+    hass: HomeAssistant,
+    storage_dir: Path,  # noqa: ARG001
+) -> None:
+    """Removing an entry releases the codes it held in the session."""
+    first = _entry("first")
+    await _setup_all(hass, [first])
+    _assert_unverified_registry(hass)
+    assert _event_attributes(hass, first)["slot_code"] == _LAST_FOUR
+
+    assert await hass.config_entries.async_remove(first.entry_id)
+    await hass.async_block_till_done()
+    second = _entry("second")
+    await _setup_all(hass, [second])
+
+    assert _event_attributes(hass, second)["slot_code"] == _LAST_FOUR
 
 
 async def test_lockless_code_still_withheld_beside_an_unread_lock(
