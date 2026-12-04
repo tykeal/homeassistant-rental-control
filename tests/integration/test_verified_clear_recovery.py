@@ -1177,10 +1177,12 @@ async def _fenced_slot_with_unfenced_sibling(
     tmp_path: Path,
     shared_code: bool = False,
     conflicting: bool = False,
+    sibling_key: str = "superseded-booking",
 ) -> tuple[Any, Any, str, str, Callable[[dict[str, int]], CycleObservation]]:
     """Commit an unfenced second owner beside the fenced owner of ``_SLOT``.
 
-    The sibling holds the fenced owner's code when ``shared_code`` is set,
+    The sibling, keyed ``sibling_key``, holds the fenced owner's code
+    when ``shared_code`` is set,
     and its code is also reserved by a lockless ``conflicting-booking``
     when ``conflicting`` is set.
     Returns the allocator, the protected store, the fenced owner's code,
@@ -1229,7 +1231,7 @@ async def _fenced_slot_with_unfenced_sibling(
         len(stale_code),
         AllocationOwner(
             entry_id=_RC_ENTRY_ID,
-            identity_key="superseded-booking",
+            identity_key=sibling_key,
             origin=AllocationOrigin.ADOPTED,
             lockname=owner.lockname,
             slot=_SLOT,
@@ -1450,6 +1452,54 @@ async def test_fenced_owner_outlives_a_sibling_held_by_conflict(
     loaded = store.loaded_result
     assert loaded is not None and loaded.state is ProtectionLoadState.VALID_V2
     assert loaded.data["pending_fences"] == []
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_reissue_prefers_fenced_owner_over_same_code_alias(
+    hass,
+    tmp_path: Path,
+) -> None:
+    """A forced reissue targets the fenced owner, not its same-code alias.
+
+    Re-homing the unfenced, lock-observed alias instead would release
+    the fenced owner while renaming an owner whose release is unproven.
+    """
+    from custom_components.rental_control.allocator.models import ForcedReissueDirective
+    from custom_components.rental_control.allocator.models import (
+        ProtectionAuthorizationState,
+    )
+    from custom_components.rental_control.allocator.reissue_state import (
+        select_reissue_owner,
+    )
+    from custom_components.rental_control.allocator.sibling_fences import (
+        stored_fence_holders,
+    )
+
+    alias_key = f"{_OWNER_IDENTITY}:observed:{_RC_ENTRY_ID}:{_KM_ENTRY_ID}:{_SLOT}"
+    (
+        allocator,
+        store,
+        live_code,
+        _shared,
+        observe,
+    ) = await _fenced_slot_with_unfenced_sibling(
+        hass, tmp_path, shared_code=True, sibling_key=alias_key
+    )
+    observation = observe({live_code: _SLOT})
+    directive = ForcedReissueDirective(
+        _RC_ENTRY_ID, _OWNER_IDENTITY, observation.lockname, _SLOT
+    )
+
+    record, owner = select_reissue_owner(allocator, directive, [], observation)
+
+    assert record is not None and record.code == live_code
+    assert owner is not None and owner.identity_key == _OWNER_IDENTITY
+    assert {item.identity_key for item in record.owners} == {
+        _OWNER_IDENTITY,
+        alias_key,
+    }
+    assert stored_fence_holders(hass, _RC_ENTRY_ID) == {_OWNER_IDENTITY}
+    assert store.authorization_state is ProtectionAuthorizationState.READY
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")

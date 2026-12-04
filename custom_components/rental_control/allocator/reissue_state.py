@@ -73,7 +73,12 @@ def select_reissue_owner(
     if directive.identity_key is not None and primary_record is None:
         return None, None
     alias_record, alias_owner = find_observed_alias(allocator, directive, observation)
-    if alias_record is not None and alias_owner is not None:
+    if (
+        alias_record is not None
+        and alias_owner is not None
+        and not (alias_record is primary_record and primary_owner is not None)
+    ):
+        # An alias of the primary's own code is left to guarded retirement.
         return alias_record, alias_owner
     if primary_record is not None and primary_owner is not None:
         return primary_record, primary_owner
