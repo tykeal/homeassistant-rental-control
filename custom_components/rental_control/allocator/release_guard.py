@@ -122,21 +122,23 @@ def defer_unseen_alias_release(
     observations: list[CycleObservation],
     active_keys: set[str],
 ) -> bool:
-    """Record a vanished slot-shadowing alias as unseen instead of releasing it.
+    """Record a vanished owner of a shared slot as unseen instead of releasing it.
 
-    An alias never holds an allocation fence. When an active real owner
-    stands for the same entry, lock and slot, the protected registry proves the
-    alias's release from that slot's surviving fence, but only against a
-    stored snapshot that already shows the alias as no longer seen on the
-    lock. The cycle that first stops seeing its code therefore only records
-    that; a later cycle releases it.
+    A slot holds one allocation fence, so of two owners standing for the
+    same entry, lock and slot under different codes, such as an observed
+    alias, at most one is fenced. While an active real owner keeps that
+    slot, the protected registry proves the other's release from the slot's
+    fence, but only against a stored snapshot that already shows it as no
+    longer seen on the lock. The cycle that first stops seeing its code
+    therefore only records that; a later cycle releases it.
     """
-    if not is_observed_alias(owner.identity_key) or not owner.lock_observed:
+    if not owner.lock_observed or owner.lockname is None or owner.slot is None:
         return False
     if owner_still_programmed(record, owner, observations, refresh_observed=False):
         return False
     if not any(
-        other.entry_id == owner.entry_id
+        other_record is not record
+        and other.entry_id == owner.entry_id
         and other.lockname == owner.lockname
         and other.slot == owner.slot
         and other.identity_key in active_keys

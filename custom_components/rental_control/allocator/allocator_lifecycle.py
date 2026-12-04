@@ -39,6 +39,7 @@ from .registry_mutation import clone_allocator
 from .registry_mutation import observation_preflight
 from .registry_mutation import owner_transition_authorizer
 from .registry_safety_models import validate_pending_fence
+from .sibling_fences import shadowing_slot_fences
 from .store import RegistryStore
 
 _LOGGER = logging.getLogger(__name__)
@@ -364,7 +365,8 @@ class AllocatorLifecycleMixin(ABC):
         A missing protected store means the legacy allocator path is still in
         use. Once protected state exists, every owner must have one exact
         allocation fence and a live observation from that fence's original
-        selected Keymaster lifecycle.
+        selected Keymaster lifecycle; an unfenced owner sharing its slot with
+        a fenced one binds to that slot's fence.
         """
         domain_data = self.hass.data.get(DOMAIN)
         store = (
@@ -410,6 +412,8 @@ class AllocatorLifecycleMixin(ABC):
                 and fence["owner_ref"] == owner_reference
                 and fence["slot"] == owner.slot
             ]
+            if not fences:
+                fences = shadowing_slot_fences(loaded.data, owner_reference)
             identity = verified_observation_identity(self.hass, owner.entry_id)
             if (
                 len(fences) != 1

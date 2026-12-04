@@ -1169,3 +1169,91 @@ async def test_reset_event_without_empty_local_state_retains_clear_fence(
         for tombstone in loaded.data["tombstones"]
     )
     assert hass.states.get(entity_ids[f"text.code_slots:{_SLOT}.pin"]).state == "2718"
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_sweep_commits_release_of_unfenced_owner_sharing_fenced_slot(
+    hass,
+    tmp_path: Path,
+) -> None:
+    """A vanished second owner of a fenced slot is released through the store."""
+    from custom_components.rental_control.allocator.models import AllocationOrigin
+    from custom_components.rental_control.allocator.models import AllocationOwner
+    from custom_components.rental_control.allocator.models import (
+        ProtectionAuthorizationState,
+    )
+    from custom_components.rental_control.allocator.registry_mutation import (
+        async_commit_staged_registry,
+    )
+    from custom_components.rental_control.allocator.registry_mutation import (
+        clone_allocator,
+    )
+
+    _coordinator, store, _entity_ids = await _setup_verified_consumer(
+        hass, tmp_path / ".storage"
+    )
+    intent = await async_prepare_verified_operation_intent(
+        hass,
+        _RC_ENTRY_ID,
+        slot=_SLOT,
+        owner_identity_key=_OWNER_IDENTITY,
+        required_properties=(
+            f"switch.code_slots:{_SLOT}.enabled",
+            f"text.code_slots:{_SLOT}.pin",
+            f"text.code_slots:{_SLOT}.name",
+        ),
+    )
+    assert intent is not None
+    allocator = get_allocator(hass)
+    assert allocator is not None
+    live_code = allocator._registry.code_for_identity(_OWNER_IDENTITY)
+    record = allocator._registry.record_for_identity(_OWNER_IDENTITY)
+    assert live_code is not None and record is not None
+    owner = next(item for item in record.owners if item.identity_key == _OWNER_IDENTITY)
+    stale_code = str(int(live_code) + 1 if live_code[0] != "9" else 1).zfill(
+        len(live_code)
+    )
+    now = datetime.now(UTC).isoformat()
+    baseline = deepcopy(allocator._registry)
+    staged = clone_allocator(allocator)
+    staged._registry.add_owner(
+        stale_code,
+        len(stale_code),
+        AllocationOwner(
+            entry_id=_RC_ENTRY_ID,
+            identity_key="superseded-booking",
+            origin=AllocationOrigin.ADOPTED,
+            lockname=owner.lockname,
+            slot=_SLOT,
+            lock_observed=True,
+            first_seen=now,
+            last_seen=now,
+        ),
+        staged.code_ref(stale_code),
+        now,
+    )
+    added = await async_commit_staged_registry(allocator, baseline, staged)
+    assert added.state is ProtectionLoadState.VALID_V2
+    lifecycle = get_keymaster_lifecycle(hass, _RC_ENTRY_ID)
+    assert lifecycle is not None
+    observation = CycleObservation(
+        entry_id=_RC_ENTRY_ID,
+        lockname=owner.lockname,
+        managed_slots=frozenset({_SLOT}),
+        observed_codes={live_code: _SLOT},
+        unreadable_slots=frozenset(),
+        keymaster_entry_id=_KM_ENTRY_ID,
+        keymaster_generation=lifecycle.generation,
+    )
+
+    unseen = await allocator.async_sweep(observation, {_OWNER_IDENTITY})
+    released = await allocator.async_sweep(observation, {_OWNER_IDENTITY})
+
+    assert unseen.released == []
+    assert [item.identity_key for item in released.released] == ["superseded-booking"]
+    assert allocator._registry.code_for_identity("superseded-booking") is None
+    assert allocator._registry.code_for_identity(_OWNER_IDENTITY) == live_code
+    assert store.authorization_state is ProtectionAuthorizationState.READY
+    loaded = store.loaded_result
+    assert loaded is not None and loaded.state is ProtectionLoadState.VALID_V2
+    assert len(loaded.data["pending_fences"]) == 1
