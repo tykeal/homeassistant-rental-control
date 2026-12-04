@@ -1,0 +1,7 @@
+---
+fixes:
+  - |
+    On network shares that report Rental Control's door-code registry
+    lock file under another user, entries with a lock are no longer
+    blocked when that file is private (mode 0600, one link) and
+    Home Assistant owns `.storage`.
