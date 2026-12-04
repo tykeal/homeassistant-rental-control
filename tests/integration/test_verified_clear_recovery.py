@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC
@@ -1171,19 +1172,17 @@ async def test_reset_event_without_empty_local_state_retains_clear_fence(
     assert hass.states.get(entity_ids[f"text.code_slots:{_SLOT}.pin"]).state == "2718"
 
 
-@pytest.mark.usefixtures("enable_custom_integrations")
-@pytest.mark.parametrize("live_booking_ends", [False, True])
-async def test_sweep_commits_release_of_unfenced_owner_sharing_fenced_slot(
+async def _fenced_slot_with_unfenced_sibling(
     hass,
     tmp_path: Path,
-    live_booking_ends: bool,
-) -> None:
-    """A vanished second owner of a fenced slot is released through the store."""
+) -> tuple[Any, Any, str, str, Callable[[dict[str, int]], CycleObservation]]:
+    """Commit an unfenced second owner beside the fenced owner of ``_SLOT``.
+
+    Returns the allocator, the protected store, the fenced owner's code,
+    the sibling's code and a factory for observations of the slot.
+    """
     from custom_components.rental_control.allocator.models import AllocationOrigin
     from custom_components.rental_control.allocator.models import AllocationOwner
-    from custom_components.rental_control.allocator.models import (
-        ProtectionAuthorizationState,
-    )
     from custom_components.rental_control.allocator.registry_mutation import (
         async_commit_staged_registry,
     )
@@ -1238,15 +1237,42 @@ async def test_sweep_commits_release_of_unfenced_owner_sharing_fenced_slot(
     assert added.state is ProtectionLoadState.VALID_V2
     lifecycle = get_keymaster_lifecycle(hass, _RC_ENTRY_ID)
     assert lifecycle is not None
-    observation = CycleObservation(
-        entry_id=_RC_ENTRY_ID,
-        lockname=owner.lockname,
-        managed_slots=frozenset({_SLOT}),
-        observed_codes={} if live_booking_ends else {live_code: _SLOT},
-        unreadable_slots=frozenset(),
-        keymaster_entry_id=_KM_ENTRY_ID,
-        keymaster_generation=lifecycle.generation,
+
+    def observe(codes: dict[str, int]) -> CycleObservation:
+        """Return an observation of ``_SLOT`` presenting ``codes``."""
+        return CycleObservation(
+            entry_id=_RC_ENTRY_ID,
+            lockname=owner.lockname,
+            managed_slots=frozenset({_SLOT}),
+            observed_codes=codes,
+            unreadable_slots=frozenset(),
+            keymaster_entry_id=_KM_ENTRY_ID,
+            keymaster_generation=lifecycle.generation,
+        )
+
+    return allocator, store, live_code, stale_code, observe
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize("live_booking_ends", [False, True])
+async def test_sweep_commits_release_of_unfenced_owner_sharing_fenced_slot(
+    hass,
+    tmp_path: Path,
+    live_booking_ends: bool,
+) -> None:
+    """A vanished second owner of a fenced slot is released through the store."""
+    from custom_components.rental_control.allocator.models import (
+        ProtectionAuthorizationState,
     )
+
+    (
+        allocator,
+        store,
+        live_code,
+        _stale,
+        observe,
+    ) = await _fenced_slot_with_unfenced_sibling(hass, tmp_path)
+    observation = observe({} if live_booking_ends else {live_code: _SLOT})
     active = set() if live_booking_ends else {_OWNER_IDENTITY}
 
     unseen = await allocator.async_sweep(observation, active)
@@ -1265,6 +1291,44 @@ async def test_sweep_commits_release_of_unfenced_owner_sharing_fenced_slot(
     loaded = store.loaded_result
     assert loaded is not None and loaded.state is ProtectionLoadState.VALID_V2
     assert len(loaded.data["pending_fences"]) == (0 if live_booking_ends else 1)
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize("sibling_outlasts", ["active", "seen"])
+async def test_fenced_owner_outlives_its_unfenced_sibling(
+    hass,
+    tmp_path: Path,
+    sibling_outlasts: str,
+) -> None:
+    """The fenced owner stays until an outlasting unfenced sibling can go."""
+    from custom_components.rental_control.allocator.models import (
+        ProtectionAuthorizationState,
+    )
+
+    (
+        allocator,
+        store,
+        _live,
+        stale_code,
+        observe,
+    ) = await _fenced_slot_with_unfenced_sibling(hass, tmp_path)
+    lingering = observe({stale_code: _SLOT} if sibling_outlasts == "seen" else {})
+    active = {"superseded-booking"} if sibling_outlasts == "active" else set()
+
+    for _ in range(3):
+        report = await allocator.async_sweep(lingering, active)
+        assert report.released == []
+    released: set[str] = set()
+    for _ in range(3):
+        report = await allocator.async_sweep(observe({}), set())
+        released |= {item.identity_key for item in report.released}
+
+    assert released == {"superseded-booking", _OWNER_IDENTITY}
+    assert allocator._registry.records == {}
+    assert store.authorization_state is ProtectionAuthorizationState.READY
+    loaded = store.loaded_result
+    assert loaded is not None and loaded.state is ProtectionLoadState.VALID_V2
+    assert loaded.data["pending_fences"] == []
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")

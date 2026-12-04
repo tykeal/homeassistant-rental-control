@@ -40,6 +40,7 @@ from .registry_mutation import observation_preflight
 from .registry_mutation import owner_transition_authorizer
 from .registry_safety_models import validate_pending_fence
 from .sibling_fences import shadowing_slot_fences
+from .sibling_fences import stored_fence_holders
 from .store import RegistryStore
 
 _LOGGER = logging.getLogger(__name__)
@@ -145,8 +146,9 @@ class AllocatorLifecycleMixin(ABC):
         released = []
         retained = []
         observations = [observation]
+        holders = stored_fence_holders(self.hass, observation.entry_id)
         deferred = release_guard.shared_slot_deferrals(
-            self._registry, observation.entry_id, observations, active_keys
+            self._registry, observation.entry_id, observations, active_keys, holders
         )
         for record in list(self._registry.records.values()):
             for owner in list(record.owners):

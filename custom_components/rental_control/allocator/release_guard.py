@@ -119,18 +119,21 @@ def shared_slot_deferrals(
     entry_id: str,
     observations: list[CycleObservation],
     active_keys: set[str],
+    fence_holders: Collection[str] = (),
 ) -> set[str]:
     """Record vanished owners of a shared slot as unseen and hold the slot.
 
-    A slot holds one allocation fence, so of the owners standing for one
-    entry, lock and slot under different codes, such as an observed alias,
-    at most one is fenced. The protected registry proves an unfenced
-    owner's release from that fence, which must survive or be resolved in
-    the same transaction, and only against a stored snapshot that already
-    shows the owner as no longer seen on the lock. When an inactive owner
-    of such a slot first stops being seen, it is therefore only recorded
-    as unseen, and every inactive owner of that slot is kept for this
-    cycle so that they can be released together on a later one.
+    A slot holds one allocation fence, so of several owners standing for
+    one entry, lock and slot, such as an observed alias, at most one is
+    fenced. The protected registry proves an unfenced owner's release
+    from that fence, which must survive or be resolved in the same
+    transaction, and only against a stored snapshot that already shows
+    the owner as no longer seen on the lock. When an inactive owner of
+    such a slot first stops being seen, it is therefore only recorded as
+    unseen, and every inactive owner of that slot is kept for this cycle
+    so that they can be released together on a later one. A fenced owner
+    is likewise kept while an unfenced sibling is still active or seen,
+    because that sibling's release depends on its fence.
     """
     slots: dict[tuple[str, int], list[tuple[AllocationRecord, AllocationOwner]]] = {}
     for record in registry.records.values():
@@ -146,7 +149,7 @@ def shared_slot_deferrals(
                 )
     deferred: set[str] = set()
     for members in slots.values():
-        if len({record.code for record, _owner in members}) < 2:
+        if len(members) < 2:
             continue
         inactive = [
             (record, owner)
@@ -165,4 +168,14 @@ def shared_slot_deferrals(
             owner.lock_observed = False
         if vanished:
             deferred.update(owner.identity_key for _record, owner in inactive)
+        elif any(
+            owner.identity_key not in fence_holders
+            and (owner.identity_key in active_keys or owner.lock_observed)
+            for _record, owner in members
+        ):
+            deferred.update(
+                owner.identity_key
+                for _record, owner in inactive
+                if owner.identity_key in fence_holders
+            )
     return deferred
