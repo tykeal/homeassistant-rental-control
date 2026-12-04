@@ -1142,13 +1142,37 @@ def test_raw_reader_rejects_symlink_without_reading_target(tmp_path: Path) -> No
 
 
 @pytest.mark.skipif(not hasattr(os, "O_NOFOLLOW"), reason="requires POSIX no-follow")
-def test_raw_reader_rejects_symlinked_storage_parent(tmp_path: Path) -> None:
-    """Reject a symlinked .storage directory before opening its target."""
+def test_symlinked_storage_parent_is_read_and_written_through(tmp_path: Path) -> None:
+    """HA's .storage may link to an owned directory; files still no-follow."""
     real_storage = tmp_path / "real-storage"
     real_storage.mkdir()
     target = real_storage / "rental_control.code_registry"
-    target.write_bytes(b"untouched")
-    (tmp_path / ".storage").symlink_to(real_storage, target_is_directory=True)
+    target.write_bytes(b"old")
+    storage = tmp_path / ".storage"
+    storage.symlink_to(real_storage, target_is_directory=True)
+
+    read = store_module.read_bounded_bytes(
+        storage / "rental_control.code_registry", maximum=1024
+    )
+    written = store_module.atomic_write_bytes(
+        storage / "rental_control.code_registry", b"new", maximum=1024
+    )
+
+    assert read.state == "present"
+    assert read.data == b"old"
+    assert written.acknowledged
+    assert not written.ambiguous
+    assert target.read_bytes() == b"new"
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    assert storage.is_symlink()
+
+
+@pytest.mark.skipif(not hasattr(os, "O_NOFOLLOW"), reason="requires POSIX no-follow")
+def test_raw_reader_rejects_storage_parent_linked_to_a_file(tmp_path: Path) -> None:
+    """A .storage link that does not lead to a directory is never used."""
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"untouched")
+    (tmp_path / ".storage").symlink_to(outside)
 
     result = store_module.read_bounded_bytes(
         tmp_path / ".storage" / "rental_control.code_registry",
@@ -1157,7 +1181,7 @@ def test_raw_reader_rejects_symlinked_storage_parent(tmp_path: Path) -> None:
 
     assert result.state == "failed"
     assert result.failure_code == "unsafe_path"
-    assert target.read_bytes() == b"untouched"
+    assert outside.read_bytes() == b"untouched"
 
 
 def test_raw_reader_rejects_invalid_limit_path_and_nonregular_target(

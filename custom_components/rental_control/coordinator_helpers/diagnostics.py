@@ -11,6 +11,7 @@ are always removed before diagnostics leave the coordinator.
 from __future__ import annotations
 
 from collections import Counter
+from pathlib import Path
 from typing import Any
 from typing import cast
 
@@ -21,6 +22,7 @@ from ..allocator.associations import AssociationMode
 from ..allocator.associations import AssociationTuple
 from ..allocator.models import ProtectionAuthorizationState
 from ..allocator.models import ProtectionLoadResult
+from ..allocator.storage_repair import unsafe_storage_condition
 from ..const import CONF_PENDING_KEYMASTER_ENTRY_ID
 from ..const import DOMAIN
 from ..const import LOCK_MANAGER
@@ -286,6 +288,9 @@ def _protection_status_diagnostics(hass: HomeAssistant) -> dict[str, str]:
     last_result = getattr(store, "last_result", None)
     if isinstance(last_result, ProtectionLoadResult) and last_result.failure_code:
         result["failure_code"] = last_result.failure_code
+        storage_dir = getattr(store, "_storage_dir", None)
+        if last_result.failure_code == "unsafe_lock" and isinstance(storage_dir, Path):
+            result["lock_check"] = unsafe_storage_condition(storage_dir)
     return result
 
 

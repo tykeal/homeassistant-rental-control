@@ -21,6 +21,7 @@ from .protected_store import ProtectedRegistryStore
 from .registry import AllocationRegistry
 from .registry_snapshot import serialize_exclusion_snapshots
 from .registry_validation import validate_v2_envelope_shape
+from .storage_repair import report_unsafe_storage
 from .store import serialize_registry_ledger
 
 if TYPE_CHECKING:
@@ -67,6 +68,8 @@ async def async_activate_protected_store(allocator: DoorCodeAllocator) -> None:
             "Door codes stay withheld for every entry until it is repaired.",
             loaded.failure_code or "none",
         )
+    elif loaded.failure_code == "unsafe_lock":
+        report_unsafe_storage(hass, store._storage_dir)
     else:
         _LOGGER.warning(
             "The shared door code registry could not be read safely (state %s, "
