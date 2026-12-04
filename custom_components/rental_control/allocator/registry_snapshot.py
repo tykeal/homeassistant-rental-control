@@ -22,6 +22,7 @@ from .protected_store import ProtectedRegistryStore
 from .registry import AllocationRegistry
 from .registry_snapshot_owner_transitions import owner_transition_slots
 from .registry_snapshot_owner_transitions import resolve_released_owner_fences
+from .registry_transition_reports import self_built_transition_rejection as _reject
 from .registry_validation import valid_exclusions_section
 from .registry_validation import validate_v2_envelope_shape
 from .store import serialize_registry_ledger
@@ -285,6 +286,8 @@ async def _stage_registry_snapshot(
             }
             if not validate_v2_envelope_shape(envelope):
                 return _unavailable("snapshot_invalid")
+            if (rejection := _reject(allocator, loaded.data, data)) is not None:
+                return rejection
         except Exception:
             return _unavailable("snapshot_precondition_failed")
     return _StagedSnapshot(

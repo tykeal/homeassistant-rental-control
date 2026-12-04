@@ -1880,3 +1880,79 @@ async def test_unproven_release_of_fenced_or_observed_owner_is_rejected(
     for record in unprotected_prior["ledger"]["records"]:
         record["owners"][0]["lock_observed"] = False
     assert not validate_snapshot_transition(unprotected_prior, unprotected)
+
+
+async def test_rejected_self_built_transition_warns_once_and_retries(
+    hass,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A successor RC built that fails validation withholds only that cycle."""
+    from custom_components.rental_control.allocator import registry_safety_transitions
+
+    storage = tmp_path / ".storage"
+    store, lock = await _ready_store(hass, storage)
+    allocator = SimpleNamespace(
+        _lock=lock,
+        _registry=AllocationRegistry(code_ref_salt="persisted-code-reference-salt"),
+    )
+
+    def add_owner(candidate: AllocationRegistry) -> None:
+        """Adopt one owner."""
+        candidate.records["4729"] = AllocationRecord(
+            code="4729",
+            code_ref="staged-code-ref",
+            encoding_salt_value="rc-a",
+            owners=[_owner("rc-a", "booking-a", slot=4)],
+            created_at="2026-11-21T00:00:00+00:00",
+            updated_at="2026-11-21T00:00:00+00:00",
+        )
+
+    def touch_owner(candidate: AllocationRegistry) -> None:
+        """Make an otherwise authorized change that keeps the owner."""
+        candidate.records["4729"].updated_at = "2026-11-22T00:00:00+00:00"
+
+    provider = _snapshot_provider([])
+    added = await async_commit_registry_snapshot(
+        allocator, store, add_owner, [], current_exclusion_snapshot=provider
+    )
+    assert added.state is ProtectionLoadState.VALID_V2
+
+    original = registry_safety_transitions._validate_ledger_transition
+    monkeypatch.setattr(
+        registry_safety_transitions,
+        "_validate_ledger_transition",
+        lambda _prior, _target: False,
+    )
+    with caplog.at_level("DEBUG"):
+        first = await async_commit_registry_snapshot(
+            allocator, store, touch_owner, [], current_exclusion_snapshot=provider
+        )
+        second = await async_commit_registry_snapshot(
+            allocator, store, touch_owner, [], current_exclusion_snapshot=provider
+        )
+
+    for result in (first, second):
+        assert result.state is ProtectionLoadState.UNAVAILABLE
+        assert result.failure_code == "snapshot_transition_invalid"
+    assert store.authorization_state.value == "ready"
+    rejections = [
+        record
+        for record in caplog.records
+        if "Withheld a registry update" in record.getMessage()
+    ]
+    assert [record.levelname for record in rejections] == ["WARNING", "DEBUG"]
+    message = rejections[0].getMessage()
+    assert "ledger safety check" in message
+    assert "4729" not in message and "booking-a" not in message
+
+    monkeypatch.setattr(
+        registry_safety_transitions, "_validate_ledger_transition", original
+    )
+    retried = await async_commit_registry_snapshot(
+        allocator, store, touch_owner, [], current_exclusion_snapshot=provider
+    )
+    assert retried.state is ProtectionLoadState.VALID_V2
+    assert store.authorization_state.value == "ready"
+    assert allocator._registry.records["4729"].updated_at.startswith("2026-11-22")

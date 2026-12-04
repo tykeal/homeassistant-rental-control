@@ -43,21 +43,62 @@ def validate_snapshot_transition(
     cross-record check is called after reading the actual predecessor while
     both allocator and process locks are held.
     """
+    return failed_transition_check(prior_data, target_data) is None
+
+
+def failed_transition_check(
+    prior_data: dict[str, Any] | None,
+    target_data: dict[str, Any],
+) -> str | None:
+    """Name the first transition sub-check a target fails, or None if valid.
+
+    The fixed names are ``structure``, ``new_fences``, ``ledger``,
+    ``association`` and ``fence``; they carry no code or guest data.
+    """
     if not validate_snapshot_structure(target_data) or (
         prior_data is not None and not validate_snapshot_structure(prior_data)
     ):
-        return False
+        return "structure"
     if not _new_fences_are_current(prior_data, target_data):
-        return False
+        return "new_fences"
     if prior_data is None:
-        return True
-    if "ledger" not in prior_data or "ledger" not in target_data:
-        return _validate_fence_transition(prior_data, target_data)
-    if not _validate_ledger_transition(prior_data, target_data):
-        return False
-    if not validate_association_history(prior_data, target_data):
-        return False
-    return _validate_fence_transition(prior_data, target_data)
+        return None
+    if "ledger" in prior_data and "ledger" in target_data:
+        if not _validate_ledger_transition(prior_data, target_data):
+            return "ledger"
+        if not validate_association_history(prior_data, target_data):
+            return "association"
+    if not _validate_fence_transition(prior_data, target_data):
+        return "fence"
+    return None
+
+
+def unproven_owner_releases(
+    prior_data: dict[str, Any],
+    target_data: dict[str, Any],
+) -> tuple[int, tuple[str, ...]]:
+    """Count released prior owners and list short refs of unproven ones.
+
+    Only opaque salted owner references are returned, truncated for logs.
+    """
+    prior_owners = _serialized_owners(prior_data)
+    target_owners = _serialized_owners(target_data)
+    released = [
+        (reference, owner)
+        for reference, (_record, owner) in prior_owners.items()
+        if reference not in target_owners
+    ]
+    unproven = tuple(
+        sorted(
+            reference[:8]
+            for reference, owner in released
+            if not _owner_release_is_proven(prior_data, target_data, reference, owner)
+            and not unfenced_shadowed_release_is_proven(
+                prior_data, target_data, reference, owner
+            )
+        )
+    )
+    return len(released), unproven
 
 
 def _new_fences_are_current(
