@@ -182,6 +182,32 @@ def _gated_cycle_request(
     )
 
 
+def _report_blocked_cycle(
+    allocator: Any, entry_id: str, blocked_reason: str | None
+) -> None:
+    """Warn once per entry and reason while a cycle stays withheld."""
+    reported = getattr(allocator, "_blocked_cycle_reports", None)
+    if not isinstance(reported, dict):
+        reported = {}
+        allocator._blocked_cycle_reports = reported
+    if blocked_reason is None:
+        reported.pop(entry_id, None)
+        return
+    if reported.get(entry_id) == blocked_reason:
+        _LOGGER.debug(
+            "Shared code allocator still withholds the cycle for entry %s: %s",
+            entry_id,
+            blocked_reason,
+        )
+        return
+    reported[entry_id] = blocked_reason
+    _LOGGER.warning(
+        "Shared code allocator withheld the cycle for entry %s: %s",
+        entry_id,
+        blocked_reason,
+    )
+
+
 def _record_cycle_outcome(
     request: CodeResolutionRequest,
     observation: CycleObservation,
@@ -191,13 +217,7 @@ def _record_cycle_outcome(
     """Apply the cycle result to reservations and report what it withheld."""
     entry_id = request.entry_id
     reservations = request.reservations
-    blocked_reason = getattr(result, "blocked_reason", None)
-    if blocked_reason is not None:
-        _LOGGER.warning(
-            "Shared code allocator withheld the cycle for entry %s: %s",
-            entry_id,
-            blocked_reason,
-        )
+    _report_blocked_cycle(allocator, entry_id, getattr(result, "blocked_reason", None))
     cycle_results.apply_adoption_results(allocator, entry_id, reservations, result)
     if result.unaccounted_slots:
         _LOGGER.warning(

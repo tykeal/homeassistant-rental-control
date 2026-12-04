@@ -184,9 +184,14 @@ def _association_status_diagnostics(
             "next_step": "calendar_only_no_lock_operations",
         }
     if association.mode is AssociationMode.LEGACY_UNRESOLVED:
+        lockless = configured_lock_entry(association.legacy_lock_selection_raw) is None
         return {
             "status": association.mode.value,
-            "next_step": "select_keymaster_entry",
+            "next_step": (
+                "calendar_only_no_lock_operations"
+                if lockless
+                else "select_keymaster_entry"
+            ),
         }
     if association.mode is not AssociationMode.VERIFIED:
         return {
