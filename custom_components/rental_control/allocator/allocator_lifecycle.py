@@ -17,6 +17,7 @@ from homeassistant.core import HomeAssistant
 from ..const import DOMAIN
 from ..const import PROTECTED_REGISTRY_STORE
 from . import adoption_reports
+from . import lock_holds
 from . import orphans
 from . import protection_gate
 from . import reissue
@@ -218,7 +219,7 @@ class AllocatorLifecycleMixin(ABC):
         self._pending_adoption.discard(entry_id)
         self._pending_adoption_slots.pop(entry_id, None)
         self._adopted_locks.pop(entry_id, None)
-        self._observed_locks.pop(entry_id, None)
+        lock_holds.forget_entry(self, entry_id)
         if not self._pending_adoption:
             self._gate_deadline = 0.0
             self._gate_warning_sent = False
@@ -231,7 +232,7 @@ class AllocatorLifecycleMixin(ABC):
         self._pending_adoption_slots.pop(entry_id, None)
         self._readoption_barriers.pop(entry_id, None)
         self._adopted_locks.pop(entry_id, None)
-        self._observed_locks.pop(entry_id, None)
+        lock_holds.forget_entry(self, entry_id)
         if not self._pending_adoption:
             self._gate_deadline = 0.0
             self._gate_warning_sent = False

@@ -35,6 +35,7 @@ from homeassistant.components.persistent_notification import async_dismiss
 from ..const import DOMAIN
 from ..const import NAME
 from . import entry_info
+from .allocator_protocol import AllocatorState
 from .models import ObservedLock
 from .recovery import ADOPTION_GATE_WARNING_SECONDS
 from .recovery import is_observed
@@ -47,6 +48,7 @@ _LOGGER = logging.getLogger(__name__)
 _NOTIFICATION_PREFIX = f"{DOMAIN}_lock_hold"
 
 __all__ = [
+    "forget_entry",
     "lock_aliases",
     "lock_hold_notification_id",
     "record_observed_lock",
@@ -134,26 +136,46 @@ def unobserved_lock_siblings(
 
 
 def _current_holds(allocator: DoorCodeAllocator) -> dict[str, frozenset[str]]:
-    """Return each blocking entry mapped to the enabled siblings it holds."""
+    """Return each blocking entry mapped to the enabled siblings it holds.
+
+    Once every entry has read its lock, no lock is resolved at all.
+    """
     entries = _configured_entries(allocator)
-    aliases = {
-        entry.entry_id: lock_aliases(allocator.hass, getattr(entry, "data", None))
-        for entry in entries
-    }
-    holds: dict[str, frozenset[str]] = {}
+    blockers = [entry for entry in entries if _blocks(allocator, entry)]
+    if not blockers:
+        return {}
+    by_alias: dict[str, set[str]] = {}
     for entry in entries:
-        if not aliases[entry.entry_id] or not _blocks(allocator, entry):
+        if getattr(entry, "disabled_by", None) is not None:
             continue
-        held = frozenset(
-            other.entry_id
-            for other in entries
-            if other.entry_id != entry.entry_id
-            and getattr(other, "disabled_by", None) is None
-            and aliases[other.entry_id] & aliases[entry.entry_id]
-        )
+        for alias in lock_aliases(allocator.hass, getattr(entry, "data", None)):
+            by_alias.setdefault(alias, set()).add(entry.entry_id)
+    holds: dict[str, frozenset[str]] = {}
+    for entry in blockers:
+        aliases = lock_aliases(allocator.hass, getattr(entry, "data", None))
+        held = frozenset().union(*(by_alias[alias] for alias in aliases))
+        held -= {entry.entry_id}
         if held:
             holds[entry.entry_id] = held
     return holds
+
+
+def forget_entry(allocator: AllocatorState, entry_id: str) -> None:
+    """Drop a removed entry's lock reading and withdraw any hold it placed."""
+    allocator._observed_locks.pop(entry_id, None)
+    _end_hold(allocator, entry_id)
+
+
+def _end_hold(allocator: AllocatorState, entry_id: str) -> None:
+    """Forget one entry's hold, withdrawing its notice if it was reported."""
+    tracked = allocator._lock_holds.pop(entry_id, None)
+    if tracked is None or not tracked[1]:
+        return
+    _LOGGER.info("Entry %s no longer withholds new door codes on its lock", entry_id)
+    after_commit(
+        allocator,
+        partial(async_dismiss, allocator.hass, lock_hold_notification_id(entry_id)),
+    )
 
 
 def report_lock_holds(allocator: DoorCodeAllocator) -> None:
@@ -167,20 +189,7 @@ def report_lock_holds(allocator: DoorCodeAllocator) -> None:
     holds = _current_holds(allocator)
     now = monotonic()
     for entry_id in set(tracked) - set(holds):
-        _since, reported = tracked.pop(entry_id)
-        if reported:
-            _LOGGER.info(
-                "Entry %s no longer withholds new door codes on its lock",
-                entry_id,
-            )
-            after_commit(
-                allocator,
-                partial(
-                    async_dismiss,
-                    allocator.hass,
-                    lock_hold_notification_id(entry_id),
-                ),
-            )
+        _end_hold(allocator, entry_id)
     for entry_id, held in holds.items():
         since, reported = tracked.setdefault(entry_id, (now, False))
         if reported or now - since < ADOPTION_GATE_WARNING_SECONDS:

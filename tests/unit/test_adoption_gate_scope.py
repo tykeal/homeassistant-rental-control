@@ -341,10 +341,13 @@ async def test_lockless_entry_is_never_held() -> None:
     assert not lock_holds.unobserved_lock_siblings(allocator, "entry-x")
 
 
+@pytest.mark.parametrize("removed", [False, True], ids=["read", "removed"])
 async def test_persistent_lock_hold_is_reported_once(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    removed: bool,
 ) -> None:
-    """A hold past the grace period is logged and notified only once."""
+    """A hold past the grace period is reported once and withdrawn on end."""
     created: list[str] = []
     dismissed: list[str] = []
     monkeypatch.setattr(
@@ -375,9 +378,12 @@ async def test_persistent_lock_hold_is_reported_once(
     notification_id = lock_holds.lock_hold_notification_id("entry-y")
     assert created == [notification_id]
 
-    await allocator.async_register_entry("entry-y")
-    await _cycle_y(allocator, "front")
-    await _cycle_x(allocator)
+    if removed:
+        await allocator.async_mark_entry_removed("entry-y")
+    else:
+        await allocator.async_register_entry("entry-y")
+        await _cycle_y(allocator, "front")
+        await _cycle_x(allocator)
 
     assert dismissed == [notification_id]
     assert allocator._lock_holds == {}
