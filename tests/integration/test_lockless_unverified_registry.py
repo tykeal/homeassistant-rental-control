@@ -15,6 +15,7 @@ no lock at all.
 from __future__ import annotations
 
 from collections.abc import Iterator
+from datetime import timedelta
 import json
 import logging
 import os
@@ -128,7 +129,30 @@ def _entry(
     )
 
 
-async def _setup_all(hass: HomeAssistant, entries: list[MockConfigEntry]) -> None:
+def _phone_ics(*phones: str) -> str:
+    """Build a calendar with one future stay per guest phone number."""
+    events = "".join(
+        "BEGIN:VEVENT\r\n"
+        f"DTSTART:{(FROZEN_TIME + timedelta(days=5 + 10 * index)):%Y%m%d}T160000Z\r\n"
+        f"DTEND:{(FROZEN_TIME + timedelta(days=8 + 10 * index)):%Y%m%d}T110000Z\r\n"
+        f"UID:stay-{index}@example.com\r\n"
+        f"SUMMARY:Reserved: Guest {index}\r\n"
+        f"DESCRIPTION:Phone: +1555000{phone}\\nGuests: 2\r\n"
+        "STATUS:CONFIRMED\r\n"
+        "END:VEVENT\r\n"
+        for index, phone in enumerate(phones)
+    )
+    return (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        f"{events}END:VCALENDAR\r\n"
+    )
+
+
+async def _setup_all(
+    hass: HomeAssistant,
+    entries: list[MockConfigEntry],
+    bodies: dict[str, str] | None = None,
+) -> None:
     """Set every entry up against a frozen clock and stubbed calendars."""
     for entry in entries:
         entry.add_to_hass(hass)
@@ -138,16 +162,17 @@ async def _setup_all(hass: HomeAssistant, entries: list[MockConfigEntry]) -> Non
             dt_util, "start_of_local_day", lambda *_args: FROZEN_START_OF_DAY
         )
         for entry in entries:
-            mock_session.get(
-                entry.data["url"], status=200, body=future_ics(), repeat=True
-            )
+            body = (bodies or {}).get(entry.entry_id, future_ics())
+            mock_session.get(entry.data["url"], status=200, body=body, repeat=True)
         for entry in entries:
             if entry.state is ConfigEntryState.NOT_LOADED:
                 assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
 
 
-async def _refresh(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+async def _refresh(
+    hass: HomeAssistant, entry: MockConfigEntry, body: str | None = None
+) -> None:
     """Drive one more coordinator refresh against the same frozen clock."""
     coordinator = hass.data[DOMAIN][entry.entry_id][COORDINATOR]
     with aioresponses() as mock_session, pytest.MonkeyPatch.context() as patcher:
@@ -155,18 +180,22 @@ async def _refresh(hass: HomeAssistant, entry: MockConfigEntry) -> None:
         patcher.setattr(
             dt_util, "start_of_local_day", lambda *_args: FROZEN_START_OF_DAY
         )
-        mock_session.get(entry.data["url"], status=200, body=future_ics(), repeat=True)
+        mock_session.get(
+            entry.data["url"], status=200, body=body or future_ics(), repeat=True
+        )
         await coordinator.async_refresh()
         await hass.async_block_till_done()
 
 
-def _event_attributes(hass: HomeAssistant, entry: MockConfigEntry) -> dict[str, Any]:
-    """Return the attributes the entry's event_0 sensor publishes."""
+def _event_attributes(
+    hass: HomeAssistant, entry: MockConfigEntry, index: int = 0
+) -> dict[str, Any]:
+    """Return the attributes the entry's event sensor publishes."""
     registry = er.async_get(hass)
     sensor = next(
         entity
         for entity in er.async_entries_for_config_entry(registry, entry.entry_id)
-        if entity.domain == "sensor" and entity.entity_id.endswith("event_0")
+        if entity.domain == "sensor" and entity.entity_id.endswith(f"event_{index}")
     )
     state = hass.states.get(sensor.entity_id)
     assert state is not None
@@ -259,15 +288,57 @@ async def test_three_lockless_entries_all_publish_codes(
     """Every lockless entry publishes, as in the reporter's installation."""
     await _write_v403_registry(hass, legacy_store)
     entries = [_entry(f"entry{index}", version=10) for index in range(3)]
+    bodies = {
+        entry.entry_id: _phone_ics(f"{index}111") for index, entry in enumerate(entries)
+    }
 
-    await _setup_all(hass, entries)
+    await _setup_all(hass, entries, bodies)
 
     _assert_unverified_registry(hass)
-    for entry in entries:
-        assert _event_attributes(hass, entry)["slot_code"] == _LAST_FOUR
-    for entry in entries:
-        await _refresh(hass, entry)
-        assert _event_attributes(hass, entry)["slot_code"] == _LAST_FOUR
+    for index, entry in enumerate(entries):
+        assert _event_attributes(hass, entry)["slot_code"] == f"{index}111"
+    for index, entry in enumerate(entries):
+        await _refresh(hass, entry, bodies[entry.entry_id])
+        assert _event_attributes(hass, entry)["slot_code"] == f"{index}111"
+
+
+async def test_colliding_lockless_codes_stay_unique_and_stable(
+    hass: HomeAssistant,
+    storage_dir: Path,  # noqa: ARG001
+) -> None:
+    """Codes that collide stay distinct, and keep their value, across refreshes.
+
+    Two stays in one entry and a stay in another entry all prefer the
+    same last four digits. The session allocator resolves the collisions
+    once and keeps each binding, so no stay loses its code on the next
+    refresh and no two stays share one, though nothing is saved.
+    """
+    first = _entry("first")
+    second = _entry("second")
+    bodies = {
+        first.entry_id: _phone_ics(_LAST_FOUR, _LAST_FOUR),
+        second.entry_id: _phone_ics(_LAST_FOUR),
+    }
+
+    await _setup_all(hass, [first, second], bodies)
+
+    _assert_unverified_registry(hass)
+    published = [
+        _event_attributes(hass, first, 0)["slot_code"],
+        _event_attributes(hass, first, 1)["slot_code"],
+        _event_attributes(hass, second, 0)["slot_code"],
+    ]
+    assert all(code is not None for code in published)
+    assert len(set(published)) == 3
+    assert _LAST_FOUR in published
+
+    for entry in (first, second):
+        await _refresh(hass, entry, bodies[entry.entry_id])
+    assert [
+        _event_attributes(hass, first, 0)["slot_code"],
+        _event_attributes(hass, first, 1)["slot_code"],
+        _event_attributes(hass, second, 0)["slot_code"],
+    ] == published
 
 
 async def test_lockless_code_still_withheld_beside_an_unread_lock(

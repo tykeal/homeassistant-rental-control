@@ -38,7 +38,7 @@ from .registry_mutation import lockless_preflight
 from .registry_mutation import observation_preflight
 from .registry_mutation import owner_transition_authorizer
 from .unverified_lockless import async_resolve_unverified_lockless_cycle
-from .unverified_lockless import clear_report
+from .unverified_lockless import clear_unverified_state
 
 if TYPE_CHECKING:
     from .allocator import DoorCodeAllocator
@@ -159,7 +159,7 @@ async def resolve_cycle(
         if request.observation.lockname is None:
             return await async_resolve_unverified_lockless_cycle(allocator, request)
         return protection_gate.protective_unknown_cycle_result(request)
-    clear_report(allocator, request.observation.entry_id)
+    clear_unverified_state(allocator, request.observation.entry_id)
     if allocator._protection_required:
         return await _resolve_protected_cycle(allocator, request)
     async with allocator._lock:

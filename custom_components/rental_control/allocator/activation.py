@@ -61,14 +61,22 @@ async def async_activate_protected_store(allocator: DoorCodeAllocator) -> None:
         await _activate_absent(allocator, store, pending_registry, pending_valid)
         return
 
-    _LOGGER.warning(
-        "The shared door code registry could not be read safely (state %s, "
-        "failure %s). Entries with a lock stay blocked until it can be; "
-        "entries without one still publish their codes, but do not save "
-        "them. Home Assistant retries when it restarts.",
-        loaded.state.value,
-        loaded.failure_code or "none",
-    )
+    if loaded.state is ProtectionLoadState.PROTECTIVE_UNKNOWN:
+        _LOGGER.warning(
+            "The shared door code registry failed verification (failure %s). "
+            "Door codes stay withheld for every entry until it is repaired.",
+            loaded.failure_code or "none",
+        )
+    else:
+        _LOGGER.warning(
+            "The shared door code registry could not be read safely (state %s, "
+            "failure %s). Entries with a lock stay blocked until it can be. "
+            "Entries without one can publish codes, without saving them, "
+            "unless an entry with a lock has not read it; each entry logs "
+            "which applies. Home Assistant retries when it restarts.",
+            loaded.state.value,
+            loaded.failure_code or "none",
+        )
     _set_unknown_allocator_state(allocator)
 
 

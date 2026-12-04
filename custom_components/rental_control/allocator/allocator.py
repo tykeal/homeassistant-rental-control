@@ -97,6 +97,9 @@ class DoorCodeAllocator(AllocatorLifecycleMixin):
         self._conflict_verdicts: dict[str, adoption_reports.ConflictVerdict] = {}
         # Last unverified-registry outcome reported for each lockless entry.
         self._unverified_lockless_reports: dict[str, str] = {}
+        # Uncommitted allocator shared by lockless entries while the
+        # protected registry is unverified (see unverified_lockless).
+        self._unverified_session: DoorCodeAllocator | None = None
 
     async def async_load(self) -> None:
         """Load the persisted registry before the allocator is used."""

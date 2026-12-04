@@ -9,13 +9,14 @@ nothing, and an installation whose storage can never be verified (for
 example a mount that does not keep private file modes) would otherwise
 publish no code at all, without a word (#1005).
 
-Such a cycle is resolved against a throwaway copy of the allocator and
-never committed, so the registry and its safety state are unchanged.
-Only a registry that was never verified is bypassed: one that failed a
-verification (protective unknown) may have diverged, and stays closed.
-It still obeys the lost-registry recovery rules: while any lock-backed
-entry has not read its lock, the codes there are unknown, so lockless
-codes stay withheld as before.
+Such cycles are resolved against a session copy of the allocator that
+is shared by every lockless entry and never committed, so codes stay
+unique and stable for as long as Home Assistant runs while the registry
+and its safety latch are left unchanged. Only a registry that was never
+verified is bypassed: one that failed a verification (protective
+unknown) may have diverged, and stays closed. The lost-registry recovery
+rules still apply: while any lock-backed entry has not read its lock,
+the codes there are unknown, so lockless codes stay withheld as before.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from __future__ import annotations
 from dataclasses import replace
 import logging
 from typing import TYPE_CHECKING
+from typing import Any
 
 from . import entry_info
 from . import protection_gate
@@ -63,16 +65,28 @@ def _reports(allocator: DoorCodeAllocator) -> dict[str, str]:
     return reports
 
 
-def _warn_once(allocator: DoorCodeAllocator, entry_id: str, outcome: str) -> None:
+def _session(allocator: DoorCodeAllocator) -> Any:
+    """Return the uncommitted allocator shared by lockless entries."""
+    session = getattr(allocator, "_unverified_session", None)
+    if session is None:
+        session = clone_allocator(allocator)
+        allocator._unverified_session = session
+    return session
+
+
+def _warn_once(
+    allocator: DoorCodeAllocator, entry_id: str, outcome: str, detail: str = ""
+) -> None:
     """Log one WARNING per entry and outcome while the registry is unverified."""
     reported = _reports(allocator)
-    if reported.get(entry_id) == outcome:
+    key = f"{outcome}:{detail}"
+    if reported.get(entry_id) == key:
         _LOGGER.debug("Unverified-registry lockless %s already reported", outcome)
         return
-    reported[entry_id] = outcome
+    reported[entry_id] = key
     state, failure = _protection_state(allocator)
     name = entry_info.entry_name(allocator.hass, entry_id)
-    if outcome == _PUBLISHED:
+    if outcome == _PUBLISHED and not detail:
         _LOGGER.warning(
             "The shared door code registry could not be verified (state %s, "
             "failure %s). %s (entry_id %s) has no lock, so its codes are "
@@ -82,6 +96,19 @@ def _warn_once(allocator: DoorCodeAllocator, entry_id: str, outcome: str) -> Non
             failure,
             name,
             entry_id,
+        )
+        return
+    if outcome == _PUBLISHED:
+        _LOGGER.warning(
+            "The shared door code registry could not be verified (state %s, "
+            "failure %s). %s (entry_id %s) has no lock and publishes its "
+            "other codes, but withholds some whose earlier code cannot be "
+            "recovered without the registry (%s).",
+            state,
+            failure,
+            name,
+            entry_id,
+            detail,
         )
         return
     _LOGGER.warning(
@@ -96,9 +123,11 @@ def _warn_once(allocator: DoorCodeAllocator, entry_id: str, outcome: str) -> Non
     )
 
 
-def clear_report(allocator: DoorCodeAllocator, entry_id: str) -> None:
-    """Forget an entry's report once its cycle runs against a verified registry."""
+def clear_unverified_state(allocator: DoorCodeAllocator, entry_id: str) -> None:
+    """Forget unverified-registry state once a cycle runs against a ready one."""
     _reports(allocator).pop(entry_id, None)
+    if getattr(allocator, "_unverified_session", None) is not None:
+        allocator._unverified_session = None
 
 
 async def async_resolve_unverified_lockless_cycle(
@@ -127,11 +156,20 @@ async def async_resolve_unverified_lockless_cycle(
                 protection_gate.protective_unknown_cycle_result(request),
                 blocked_reason=None,
             )
-        staged = clone_allocator(allocator)
+        session = _session(allocator)
         result = _resolve_cycle_unlocked(
-            staged, replace(request, forced_reissues=()), persist=False
+            session, replace(request, forced_reissues=()), persist=False
         )
-    _warn_once(allocator, entry_id, _PUBLISHED)
+        # Notices queued for a commit that never happens are dropped.
+        session._after_commit_actions = []
+    declined = sorted(
+        {
+            allocation.reason or "unknown"
+            for allocation in result.allocated.values()
+            if allocation.code is None
+        }
+    )
+    _warn_once(allocator, entry_id, _PUBLISHED, ", ".join(declined))
     return replace(
         result,
         adopted={},
@@ -140,4 +178,4 @@ async def async_resolve_unverified_lockless_cycle(
     )
 
 
-__all__ = ["async_resolve_unverified_lockless_cycle", "clear_report"]
+__all__ = ["async_resolve_unverified_lockless_cycle", "clear_unverified_state"]
