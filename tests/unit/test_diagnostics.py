@@ -412,7 +412,13 @@ async def test_protection_diagnostics_export_only_fixed_failure_codes(
 
     result = await async_get_config_entry_diagnostics(hass, entry)
 
-    assert result["keymaster_status"]["protection"]["failure_code"] == expected
+    protection = result["keymaster_status"]["protection"]
+    assert protection["failure_code"] == expected
+    assert protection["next_step"] == (
+        "restart_to_reverify_unchanged_registry"
+        if failure == "snapshot_transition_invalid"
+        else "preserve_files_no_supported_restore_or_override"
+    )
     serialized = json.dumps(result, cls=ExtendedJSONEncoder)
     assert GUEST_NAME not in serialized
     assert SECRET_CODE not in serialized
