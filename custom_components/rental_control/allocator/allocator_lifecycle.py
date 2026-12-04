@@ -153,6 +153,10 @@ class AllocatorLifecycleMixin(ABC):
                 if owner.identity_key in active_keys:
                     self._refresh_owner_observed(record, owner, observations)
                     continue
+                if release_guard.defer_unseen_alias_release(
+                    self._registry, record, owner, observations, active_keys
+                ):
+                    continue
                 reason = self._release_guard_reason(record, [owner], observations)
                 outcome = orphans.build_outcome(record, owner, reason)
                 if reason is None:

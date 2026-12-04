@@ -210,15 +210,9 @@ def reserve_observed_code(
         return
     alias_key = issuance.observed_alias_key(request)
     _release_moved_observed_alias(allocator, request)
-    record = allocator._registry.records.get(request.code)
-    if record is not None and any(
-        owner.identity_key != alias_key
-        and owner.entry_id == request.entry_id
-        and owner.lockname == request.lockname
-        and owner.slot == request.slot
-        for owner in record.owners
-    ):
+    if _slot_already_holds_code(allocator, request, alias_key):
         return
+    record = allocator._registry.records.get(request.code)
     joining = record is None or not any(
         owner.identity_key == alias_key for owner in record.owners
     )
@@ -253,10 +247,18 @@ def _record_mismatched_observed_owner(
     observed_ref: str,
     now: str,
 ) -> None:
-    """Record observed-code ownership without moving the primary identity."""
+    """Record observed-code ownership without moving the primary identity.
+
+    As in ``reserve_observed_code``, nothing is added when another owner
+    already stands for this same physical slot on the observed code: that
+    owner keeps the code reserved, and a second same-slot owner could
+    never hold the slot's single allocation fence.
+    """
     alias_key = issuance.observed_alias_key(request)
     _release_moved_observed_alias(allocator, request)
     _release_historical_slot_aliases(allocator, request)
+    if _slot_already_holds_code(allocator, request, alias_key):
+        return
     owner = AllocationOwner(
         entry_id=request.entry_id,
         identity_key=alias_key,
@@ -277,6 +279,22 @@ def _record_mismatched_observed_owner(
     if before is not None and alias_key not in before_identities:
         if len(record.owners) > 1:
             adoption_reports.report_adoption_conflict(allocator, record)
+
+
+def _slot_already_holds_code(
+    allocator: DoorCodeAllocator,
+    request: AdoptionRequest,
+    alias_key: str,
+) -> bool:
+    """Return whether another owner stands for this slot on the observed code."""
+    record = allocator._registry.records.get(request.code)
+    return record is not None and any(
+        owner.identity_key != alias_key
+        and owner.entry_id == request.entry_id
+        and owner.lockname == request.lockname
+        and owner.slot == request.slot
+        for owner in record.owners
+    )
 
 
 def _release_moved_observed_alias(
@@ -342,10 +360,27 @@ def _release_observed_alias(
     this_slot_suffix = f":{request.slot}"
     for identity_key in (request.identity_key, *request.fingerprint_history):
         for alias_key in _observed_alias_keys(allocator, request, identity_key):
-            if alias_key.endswith(this_slot_suffix) or (
-                allocator._registry.code_for_identity(alias_key) == request.code
-            ):
+            code = allocator._registry.code_for_identity(alias_key)
+            if code == request.code:
                 allocator._registry.release(alias_key)
+            elif alias_key.endswith(this_slot_suffix):
+                _retire_observed_alias(allocator, alias_key)
+
+
+def _retire_observed_alias(allocator: DoorCodeAllocator, alias_key: str) -> None:
+    """Release a superseded alias for this slot once it is recorded as unseen.
+
+    An alias still recorded as seen on the lock is left for the sweep, which
+    first records it as unseen (``defer_unseen_alias_release``) so that a
+    later release is provable against the stored snapshot.
+    """
+    record = allocator._registry.record_for_identity(alias_key)
+    if record is not None and any(
+        owner.identity_key == alias_key and owner.lock_observed
+        for owner in record.owners
+    ):
+        return
+    allocator._registry.release(alias_key)
 
 
 def _coalesce_fingerprint_owner(

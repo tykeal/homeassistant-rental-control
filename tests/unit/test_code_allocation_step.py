@@ -984,6 +984,50 @@ async def test_identity_mismatch_warns_again_for_new_mismatch(
     assert len(notifications) == 3
 
 
+async def test_identity_mismatch_adds_no_second_owner_for_a_held_slot(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A slot whose observed code is already owned there gains no alias."""
+    notifications: list[str] = []
+    monkeypatch.setattr(
+        allocator_module,
+        "async_create",
+        lambda _hass, message, **_kwargs: notifications.append(message),
+    )
+    allocator = _allocator()
+    await allocator.async_adopt(_mismatch_request("1111"))
+    await allocator.async_adopt(_mismatch_request("2222", "identity-b"))
+    caplog.set_level(logging.WARNING)
+
+    results = [await allocator.async_adopt(_mismatch_request("2222")) for _ in "ab"]
+
+    assert [(result.code, result.reason) for result in results] == [
+        ("2222", "identity_code_mismatch")
+    ] * 2
+    assert allocator._registry.code_for_identity("identity-a") == "1111"
+    assert [
+        owner.identity_key for owner in allocator._registry.records["2222"].owners
+    ] == ["identity-b"]
+    assert len(_mismatch_warnings(caplog)) == 1
+    assert len(notifications) == 1
+
+    await allocator.async_adopt(
+        AdoptionRequest(
+            entry_id="entry-b",
+            identity_key="identity-c",
+            code="3333",
+            code_length=4,
+            lockname="front",
+            slot=2,
+        )
+    )
+    await allocator.async_adopt(_mismatch_request("3333"))
+    assert any(
+        owner.identity_key.startswith("identity-a:observed:")
+        for owner in allocator._registry.records["3333"].owners
+    )
+
+
 async def test_identity_mismatch_resolution_handles_rekeys_and_shared_refs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1138,7 +1182,7 @@ async def test_mismatched_alias_rekeys_on_manual_code_change(
 async def test_mismatched_alias_releases_when_code_returns(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Returning to the primary code removes stale observed-alias ownership."""
+    """Returning to the primary code removes the alias once recorded unseen."""
     notifications: list[str] = []
     monkeypatch.setattr(
         allocator_module,
@@ -1178,18 +1222,26 @@ async def test_mismatched_alias_releases_when_code_returns(
         )
     )
 
-    result = await allocator.async_adopt(
-        AdoptionRequest(
-            entry_id="entry-a",
-            identity_key="identity-a",
-            code="1111",
-            code_length=4,
-            lockname="front",
-            slot=1,
-        )
+    returned = AdoptionRequest(
+        entry_id="entry-a",
+        identity_key="identity-a",
+        code="1111",
+        code_length=4,
+        lockname="front",
+        slot=1,
     )
-
     alias_key = "identity-a:observed:entry-a:front:1"
+
+    await allocator.async_adopt(returned)
+    alias = next(
+        owner
+        for owner in allocator._registry.records["2222"].owners
+        if owner.identity_key == alias_key
+    )
+    assert alias.lock_observed
+    alias.lock_observed = False
+    result = await allocator.async_adopt(returned)
+
     assert result.code == "1111"
     assert allocator._registry.code_for_identity(alias_key) is None
     assert [

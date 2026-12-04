@@ -11,6 +11,8 @@ from . import reissue
 from .models import AllocationOwner
 from .models import AllocationRecord
 from .models import CycleObservation
+from .registry import AllocationRegistry
+from .registry import is_observed_alias
 from .registry import slot_shadowed
 
 
@@ -111,3 +113,37 @@ def owner_still_programmed(
             owner.lock_observed = False
         return False
     return owner.lock_observed
+
+
+def defer_unseen_alias_release(
+    registry: AllocationRegistry,
+    record: AllocationRecord,
+    owner: AllocationOwner,
+    observations: list[CycleObservation],
+    active_keys: set[str],
+) -> bool:
+    """Record a vanished slot-shadowing alias as unseen instead of releasing it.
+
+    An alias never holds an allocation fence. When an active real owner
+    stands for the same entry, lock and slot, the protected registry proves the
+    alias's release from that slot's surviving fence, but only against a
+    stored snapshot that already shows the alias as no longer seen on the
+    lock. The cycle that first stops seeing its code therefore only records
+    that; a later cycle releases it.
+    """
+    if not is_observed_alias(owner.identity_key) or not owner.lock_observed:
+        return False
+    if owner_still_programmed(record, owner, observations, refresh_observed=False):
+        return False
+    if not any(
+        other.entry_id == owner.entry_id
+        and other.lockname == owner.lockname
+        and other.slot == owner.slot
+        and other.identity_key in active_keys
+        and not is_observed_alias(other.identity_key)
+        for other_record in registry.records.values()
+        for other in other_record.owners
+    ):
+        return False
+    owner.lock_observed = False
+    return True

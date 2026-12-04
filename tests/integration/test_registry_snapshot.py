@@ -1771,6 +1771,8 @@ def _cycle_successor(
     *,
     active_keys: set[str],
     rekeys: list[tuple[str, str]] | None = None,
+    observed_code: str = "1111",
+    generation: int = 2,
 ) -> tuple[Any, dict[str, Any]]:
     """Run one in-memory cycle and stage its successor as a commit would."""
     from custom_components.rental_control.allocator import issuance
@@ -1783,7 +1785,7 @@ def _cycle_successor(
         entry_id="rc-a",
         lockname=_SHADOW_LOCK,
         managed_slots=frozenset({4}),
-        observed_codes={"1111": 4},
+        observed_codes={observed_code: 4},
         unreadable_slots=frozenset(),
         keymaster_entry_id=_SHADOW_KM,
         keymaster_generation=1,
@@ -1794,7 +1796,7 @@ def _cycle_successor(
             AdoptionRequest(
                 entry_id="rc-a",
                 identity_key="booking-live",
-                code="1111",
+                code=observed_code,
                 code_length=4,
                 lockname=_SHADOW_LOCK,
                 slot=4,
@@ -1805,13 +1807,16 @@ def _cycle_successor(
         active_keys=active_keys,
     )
     result = issuance._resolve_cycle_unlocked(allocator, request, persist=False)
+    transaction_id = f"{generation:x}" * 32
     target = copy.deepcopy(prior)
     target.update(
-        transaction_id="b" * 32,
-        generation=2,
+        transaction_id=transaction_id,
+        generation=generation,
         ledger=serialize_registry_ledger(allocator._registry),
     )
-    resolve_released_owner_fences(prior, target, transaction_id="b" * 32, generation=2)
+    resolve_released_owner_fences(
+        prior, target, transaction_id=transaction_id, generation=generation
+    )
     return result, target
 
 
@@ -1844,6 +1849,64 @@ async def test_rekey_of_unfenced_shadowed_owner_is_valid(hass) -> None:
     assert allocator._registry.code_for_identity("booking-stale") is None
     assert target["pending_fences"] == prior["pending_fences"]
     assert validate_snapshot_transition(prior, target)
+
+
+async def test_cross_entry_mismatch_alias_commits_and_clears(hass) -> None:
+    """A hand-edited code owned by another entry is reserved, then released."""
+    allocator = _shadowed_slot_allocator(hass)
+    now = "2026-11-21T00:00:00+00:00"
+    allocator._registry.add_owner(
+        "3333",
+        4,
+        AllocationOwner(
+            entry_id="rc-b",
+            identity_key="booking-other",
+            origin=AllocationOrigin.ADOPTED,
+            lockname=_SHADOW_LOCK,
+            slot=7,
+            lock_observed=True,
+            first_seen=now,
+            last_seen=now,
+        ),
+        allocator.code_ref("3333"),
+        now,
+    )
+    prior = _snapshot_with_fence(allocator._registry)
+    active = {"booking-live", "booking-stale"}
+
+    mismatch, edited = _cycle_successor(
+        allocator, prior, active_keys=active, observed_code="3333"
+    )
+
+    assert mismatch.adopted["booking-live"].reason == "identity_code_mismatch"
+    assert allocator._registry.code_for_identity("booking-live") == "1111"
+    assert {owner.entry_id for owner in allocator._registry.records["3333"].owners} == {
+        "rc-a",
+        "rc-b",
+    }
+    assert validate_snapshot_transition(prior, edited)
+
+    _restored, unseen = _cycle_successor(
+        allocator, edited, active_keys=active, generation=3
+    )
+
+    alias = next(
+        owner
+        for owner in allocator._registry.records["3333"].owners
+        if owner.entry_id == "rc-a"
+    )
+    assert alias.lock_observed is False
+    assert validate_snapshot_transition(edited, unseen)
+
+    _released, target = _cycle_successor(
+        allocator, unseen, active_keys=active, generation=4
+    )
+
+    assert [
+        owner.identity_key for owner in allocator._registry.records["3333"].owners
+    ] == ["booking-other"]
+    assert target["pending_fences"] == prior["pending_fences"]
+    assert validate_snapshot_transition(unseen, target)
 
 
 async def test_unproven_release_of_fenced_or_observed_owner_is_rejected(
