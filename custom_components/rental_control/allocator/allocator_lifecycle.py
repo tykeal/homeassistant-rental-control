@@ -145,6 +145,9 @@ class AllocatorLifecycleMixin(ABC):
         released = []
         retained = []
         observations = [observation]
+        deferred = release_guard.shared_slot_deferrals(
+            self._registry, observation.entry_id, observations, active_keys
+        )
         for record in list(self._registry.records.values()):
             for owner in list(record.owners):
                 if owner.entry_id != observation.entry_id:
@@ -154,9 +157,7 @@ class AllocatorLifecycleMixin(ABC):
                 if owner.identity_key in active_keys:
                     self._refresh_owner_observed(record, owner, observations)
                     continue
-                if release_guard.defer_unseen_alias_release(
-                    self._registry, record, owner, observations, active_keys
-                ):
+                if owner.identity_key in deferred:
                     continue
                 reason = self._release_guard_reason(record, [owner], observations)
                 outcome = orphans.build_outcome(record, owner, reason)

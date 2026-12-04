@@ -12,7 +12,6 @@ from .models import AllocationOwner
 from .models import AllocationRecord
 from .models import CycleObservation
 from .registry import AllocationRegistry
-from .registry import is_observed_alias
 from .registry import slot_shadowed
 
 
@@ -115,37 +114,55 @@ def owner_still_programmed(
     return owner.lock_observed
 
 
-def defer_unseen_alias_release(
+def shared_slot_deferrals(
     registry: AllocationRegistry,
-    record: AllocationRecord,
-    owner: AllocationOwner,
+    entry_id: str,
     observations: list[CycleObservation],
     active_keys: set[str],
-) -> bool:
-    """Record a vanished owner of a shared slot as unseen instead of releasing it.
+) -> set[str]:
+    """Record vanished owners of a shared slot as unseen and hold the slot.
 
-    A slot holds one allocation fence, so of two owners standing for the
-    same entry, lock and slot under different codes, such as an observed
-    alias, at most one is fenced. While an active real owner keeps that
-    slot, the protected registry proves the other's release from the slot's
-    fence, but only against a stored snapshot that already shows it as no
-    longer seen on the lock. The cycle that first stops seeing its code
-    therefore only records that; a later cycle releases it.
+    A slot holds one allocation fence, so of the owners standing for one
+    entry, lock and slot under different codes, such as an observed alias,
+    at most one is fenced. The protected registry proves an unfenced
+    owner's release from that fence, which must survive or be resolved in
+    the same transaction, and only against a stored snapshot that already
+    shows the owner as no longer seen on the lock. When an inactive owner
+    of such a slot first stops being seen, it is therefore only recorded
+    as unseen, and every inactive owner of that slot is kept for this
+    cycle so that they can be released together on a later one.
     """
-    if not owner.lock_observed or owner.lockname is None or owner.slot is None:
-        return False
-    if owner_still_programmed(record, owner, observations, refresh_observed=False):
-        return False
-    if not any(
-        other_record is not record
-        and other.entry_id == owner.entry_id
-        and other.lockname == owner.lockname
-        and other.slot == owner.slot
-        and other.identity_key in active_keys
-        and not is_observed_alias(other.identity_key)
-        for other_record in registry.records.values()
-        for other in other_record.owners
-    ):
-        return False
-    owner.lock_observed = False
-    return True
+    slots: dict[tuple[str, int], list[tuple[AllocationRecord, AllocationOwner]]] = {}
+    for record in registry.records.values():
+        for owner in record.owners:
+            if (
+                owner.entry_id == entry_id
+                and not reissue.is_forced_release_hold(owner.identity_key)
+                and owner.lockname is not None
+                and owner.slot is not None
+            ):
+                slots.setdefault((owner.lockname, owner.slot), []).append(
+                    (record, owner)
+                )
+    deferred: set[str] = set()
+    for members in slots.values():
+        if len({record.code for record, _owner in members}) < 2:
+            continue
+        inactive = [
+            (record, owner)
+            for record, owner in members
+            if owner.identity_key not in active_keys
+        ]
+        vanished = [
+            owner
+            for record, owner in inactive
+            if owner.lock_observed
+            and not owner_still_programmed(
+                record, owner, observations, refresh_observed=False
+            )
+        ]
+        for owner in vanished:
+            owner.lock_observed = False
+        if vanished:
+            deferred.update(owner.identity_key for _record, owner in inactive)
+    return deferred

@@ -1172,9 +1172,11 @@ async def test_reset_event_without_empty_local_state_retains_clear_fence(
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize("live_booking_ends", [False, True])
 async def test_sweep_commits_release_of_unfenced_owner_sharing_fenced_slot(
     hass,
     tmp_path: Path,
+    live_booking_ends: bool,
 ) -> None:
     """A vanished second owner of a fenced slot is released through the store."""
     from custom_components.rental_control.allocator.models import AllocationOrigin
@@ -1240,23 +1242,29 @@ async def test_sweep_commits_release_of_unfenced_owner_sharing_fenced_slot(
         entry_id=_RC_ENTRY_ID,
         lockname=owner.lockname,
         managed_slots=frozenset({_SLOT}),
-        observed_codes={live_code: _SLOT},
+        observed_codes={} if live_booking_ends else {live_code: _SLOT},
         unreadable_slots=frozenset(),
         keymaster_entry_id=_KM_ENTRY_ID,
         keymaster_generation=lifecycle.generation,
     )
+    active = set() if live_booking_ends else {_OWNER_IDENTITY}
 
-    unseen = await allocator.async_sweep(observation, {_OWNER_IDENTITY})
-    released = await allocator.async_sweep(observation, {_OWNER_IDENTITY})
+    unseen = await allocator.async_sweep(observation, active)
+    released = await allocator.async_sweep(observation, active)
 
     assert unseen.released == []
-    assert [item.identity_key for item in released.released] == ["superseded-booking"]
+    expected = {"superseded-booking"} | (
+        {_OWNER_IDENTITY} if live_booking_ends else set()
+    )
+    assert {item.identity_key for item in released.released} == expected
     assert allocator._registry.code_for_identity("superseded-booking") is None
-    assert allocator._registry.code_for_identity(_OWNER_IDENTITY) == live_code
+    assert allocator._registry.code_for_identity(_OWNER_IDENTITY) == (
+        None if live_booking_ends else live_code
+    )
     assert store.authorization_state is ProtectionAuthorizationState.READY
     loaded = store.loaded_result
     assert loaded is not None and loaded.state is ProtectionLoadState.VALID_V2
-    assert len(loaded.data["pending_fences"]) == 1
+    assert len(loaded.data["pending_fences"]) == (0 if live_booking_ends else 1)
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")

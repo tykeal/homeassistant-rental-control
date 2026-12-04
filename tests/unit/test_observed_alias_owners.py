@@ -193,13 +193,14 @@ async def test_alias_outlives_the_real_owner_it_shares_a_code_with(
     assert third.slot_code is not None
     assert third.slot_code != "1111"
 
-    await _resolve(
-        allocator,
-        monkeypatch,
-        [ManagedSlot(slot=1, managed=True, status=SlotStatus.FREE)],
-        [],
-        entry_id="entry-a",
-    )
+    for _cycle in range(2):
+        await _resolve(
+            allocator,
+            monkeypatch,
+            [ManagedSlot(slot=1, managed=True, status=SlotStatus.FREE)],
+            [],
+            entry_id="entry-a",
+        )
     assert "1111" not in allocator._registry.records
     assert _inert_notifications == []
 

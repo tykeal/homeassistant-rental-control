@@ -267,7 +267,9 @@ async def test_reserved_observed_code_is_released_when_it_disappears(
 
     cleared_slot = ManagedSlot(slot=1, managed=True, status=SlotStatus.FREE)
     await _resolve(allocator, monkeypatch, [cleared_slot], [])
+    assert allocator._registry.records.get("1111") is not None
 
+    await _resolve(allocator, monkeypatch, [cleared_slot], [])
     assert allocator._registry.records.get("1111") is None
 
 
