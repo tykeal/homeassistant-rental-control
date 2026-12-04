@@ -8,42 +8,52 @@ from typing import TYPE_CHECKING
 
 from . import issuance
 from .models import AdoptionRequest
+from .registry import is_slot_alias_suffix
 
 if TYPE_CHECKING:
     from .allocator import DoorCodeAllocator
 
 
 def slot_alias_keys(
-    request: AdoptionRequest, identity_key: str | None = None
-) -> tuple[str, str]:
-    """Return a slot's alias identity and the one that succeeds it.
+    allocator: DoorCodeAllocator,
+    request: AdoptionRequest,
+    identity_key: str | None = None,
+) -> list[str]:
+    """Return every alias key one identity holds for this physical slot."""
+    base = issuance.observed_alias_key(request, identity_key=identity_key)
+    prefix = base.rpartition(":")[0]
+    return [
+        key
+        for key in allocator._registry.by_identity
+        if key.rpartition(":")[0] == prefix
+        and is_slot_alias_suffix(key.rpartition(":")[2], request.slot)
+    ]
 
-    An alias still recorded as seen on the lock cannot be released in the
-    cycle its code is replaced, so the successor key reserves the new code
-    meanwhile.
-    """
-    key = issuance.observed_alias_key(request, identity_key=identity_key)
-    return key, f"{key}-next"
 
-
-def claim_slot_alias_key(
-    allocator: DoorCodeAllocator, request: AdoptionRequest
-) -> str | None:
+def claim_slot_alias_key(allocator: DoorCodeAllocator, request: AdoptionRequest) -> str:
     """Return the slot's alias key for the observed code, retiring older claims.
 
     An alias of this slot on another code is released once it is recorded
-    as unseen; until then it keeps reserving that code and the other key
-    takes the observed one. ``None`` means both keys are still held.
+    as unseen; until then it keeps reserving that code and a successor key
+    takes the observed one, so every code the slot presented stays
+    reserved.
     """
-    claimed = None
-    for key in slot_alias_keys(request):
+    for key in slot_alias_keys(allocator, request):
         code = allocator._registry.code_for_identity(key)
-        if code is not None and code != request.code:
-            retire_observed_alias(allocator, key)
-            code = allocator._registry.code_for_identity(key)
-        if code is None or code == request.code:
-            claimed = key if code == request.code or claimed is None else claimed
-    return claimed
+        if code == request.code:
+            return key
+        retire_observed_alias(allocator, key)
+    base = issuance.observed_alias_key(request)
+    candidates = (
+        base,
+        *(
+            f"{base}-{n}"
+            for n in range(1, 1 + len(slot_alias_keys(allocator, request)))
+        ),
+    )
+    return next(
+        key for key in candidates if allocator._registry.code_for_identity(key) is None
+    )
 
 
 def slot_already_holds_code(
@@ -83,9 +93,8 @@ def release_historical_observed_alias(
     historical_key: str,
 ) -> None:
     """Remove a historical identity's observed aliases for this physical slot."""
-    for alias_key in slot_alias_keys(request, historical_key):
-        if allocator._registry.code_for_identity(alias_key) is not None:
-            allocator._registry.release(alias_key)
+    for alias_key in slot_alias_keys(allocator, request, historical_key):
+        allocator._registry.release(alias_key)
 
 
 def _observed_alias_keys(
@@ -121,7 +130,7 @@ def release_observed_alias(
     cannot leave a stale placeholder behind.
     """
     for identity_key in (request.identity_key, *request.fingerprint_history):
-        this_slot = slot_alias_keys(request, identity_key)
+        this_slot = slot_alias_keys(allocator, request, identity_key)
         for alias_key in _observed_alias_keys(allocator, request, identity_key):
             code = allocator._registry.code_for_identity(alias_key)
             if code == request.code:
@@ -134,7 +143,7 @@ def retire_observed_alias(allocator: DoorCodeAllocator, alias_key: str) -> None:
     """Release a superseded alias for this slot once it is recorded as unseen.
 
     An alias still recorded as seen on the lock is left for the sweep, which
-    first records it as unseen (``defer_unseen_alias_release``) so that a
+    first records it as unseen (``shared_slot_deferrals``) so that a
     later release is provable against the stored snapshot.
     """
     record = allocator._registry.record_for_identity(alias_key)

@@ -31,6 +31,18 @@ def is_observed_alias(identity_key: str) -> bool:
     return len(parts) == 5 and parts[1] == "observed"
 
 
+def is_slot_alias_suffix(suffix: str, slot: int | None) -> bool:
+    """Return whether an alias key's last segment names this slot.
+
+    A slot's first alias ends in the slot number. An alias still recorded
+    as seen on the lock cannot be released in the cycle its code is
+    replaced, so successors reserving the newer codes meanwhile end in
+    ``<slot>-<n>``.
+    """
+    number, separator, successor = suffix.partition("-")
+    return number == str(slot) and (not separator or successor.isdecimal())
+
+
 def _is_physical_only(identity_key: str) -> bool:
     """Return whether an owner only marks a code still present on a lock.
 

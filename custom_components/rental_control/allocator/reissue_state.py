@@ -14,6 +14,7 @@ from typing import Callable
 from .models import AllocationOwner
 from .models import AllocationRecord
 from .models import ForcedReissueDirective
+from .registry import is_slot_alias_suffix
 
 if TYPE_CHECKING:
     from .allocator import DoorCodeAllocator
@@ -138,12 +139,20 @@ def find_observed_alias(
     allocator: DoorCodeAllocator,
     directive: ForcedReissueDirective,
 ) -> tuple[AllocationRecord | None, AllocationOwner | None]:
-    """Find an observed alias for the directive's physical slot."""
-    for record in allocator._registry.records.values():
-        for owner in record.owners:
-            if is_matching_observed_alias(owner, directive):
-                return record, owner
-    return None, None
+    """Find the observed alias for the code the directive's slot presents.
+
+    A slot whose code was edited again before its older alias retired has
+    several; the one refreshed most recently names the current code.
+    """
+    matches = [
+        (record, owner)
+        for record in allocator._registry.records.values()
+        for owner in record.owners
+        if is_matching_observed_alias(owner, directive)
+    ]
+    if not matches:
+        return None, None
+    return max(matches, key=lambda match: (match[1].lock_observed, match[1].last_seen))
 
 
 def find_slot_owner(
@@ -177,7 +186,7 @@ def is_matching_observed_alias(
         and owner.slot == directive.slot
         and parts[2] == directive.entry_id
         and parts[3] == (directive.lockname or "None")
-        and parts[4] == str(directive.slot)
+        and is_slot_alias_suffix(parts[4], directive.slot)
     )
 
 

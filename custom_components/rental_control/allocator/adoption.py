@@ -209,9 +209,7 @@ def reserve_observed_code(
     if not request.code.isdecimal():
         return
     alias_key = observed_alias_slots.claim_slot_alias_key(allocator, request)
-    if alias_key is None or observed_alias_slots.slot_already_holds_code(
-        allocator, request, alias_key
-    ):
+    if observed_alias_slots.slot_already_holds_code(allocator, request, alias_key):
         return
     record = allocator._registry.records.get(request.code)
     joining = record is None or not any(
@@ -257,9 +255,7 @@ def _record_mismatched_observed_owner(
     """
     observed_alias_slots.release_historical_slot_aliases(allocator, request)
     alias_key = observed_alias_slots.claim_slot_alias_key(allocator, request)
-    if alias_key is None or observed_alias_slots.slot_already_holds_code(
-        allocator, request, alias_key
-    ):
+    if observed_alias_slots.slot_already_holds_code(allocator, request, alias_key):
         return
     owner = AllocationOwner(
         entry_id=request.entry_id,

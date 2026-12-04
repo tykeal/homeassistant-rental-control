@@ -1164,7 +1164,7 @@ async def test_mismatched_alias_rekeys_on_manual_code_change(
     repeated = await allocator.async_adopt(changed)
 
     alias_key = "identity-a:observed:entry-a:front:1"
-    successor = f"{alias_key}-next"
+    successor = f"{alias_key}-1"
     assert result.code == repeated.code == "3333"
     assert allocator._registry.code_for_identity(successor) == "3333"
     assert allocator._registry.code_for_identity(alias_key) == "2222"
@@ -1189,6 +1189,41 @@ async def test_mismatched_alias_rekeys_on_manual_code_change(
         successor,
     }
     assert len(notifications) == 4
+
+
+async def test_repeated_slot_edits_keep_every_observed_code_reserved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each edit still shown elsewhere keeps its code under its own alias."""
+    from custom_components.rental_control.allocator.models import ForcedReissueDirective
+    from custom_components.rental_control.allocator.reissue_state import (
+        find_observed_alias,
+    )
+
+    monkeypatch.setattr(allocator_module, "async_create", lambda *_a, **_k: None)
+    allocator = _allocator()
+    for code in ("1111", "2222", "3333", "4444"):
+        await allocator.async_adopt(
+            AdoptionRequest(
+                entry_id="entry-a",
+                identity_key="identity-a",
+                code=code,
+                code_length=4,
+                lockname="front",
+                slot=1,
+            )
+        )
+
+    alias_key = "identity-a:observed:entry-a:front:1"
+    assert {
+        key: allocator._registry.code_for_identity(key)
+        for key in (alias_key, f"{alias_key}-1", f"{alias_key}-2")
+    } == {alias_key: "2222", f"{alias_key}-1": "3333", f"{alias_key}-2": "4444"}
+    record, owner = find_observed_alias(
+        allocator, ForcedReissueDirective("entry-a", "identity-a", "front", 1)
+    )
+    assert owner is not None and owner.identity_key == f"{alias_key}-2"
+    assert record is not None and record.code == "4444"
 
 
 async def test_mismatched_alias_releases_when_code_returns(
