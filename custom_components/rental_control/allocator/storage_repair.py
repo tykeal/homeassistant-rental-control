@@ -92,9 +92,11 @@ def report_unsafe_storage(hass: HomeAssistant, storage_dir: Path) -> None:
     problem, fix = (text.format(**placeholders) for text in _LOG_TEXT[condition])
     _LOGGER.warning(
         "Rental Control cannot use its door code registry lock file %s (%s): "
-        "%s. Fix: %s. Entries with a lock stay blocked until then; entries "
-        "without one still publish their codes. Rental Control checks again "
-        "when Home Assistant restarts (see Settings > System > Repairs).",
+        "%s. Fix: %s. Entries with a lock stay blocked until then. Entries "
+        "without one can still publish codes, unless an entry with a lock has "
+        "not read its lock; each entry logs which applies. Rental Control "
+        "checks again when Home Assistant restarts (see Settings > System > "
+        "Repairs).",
         placeholders["path"],
         condition,
         problem,
