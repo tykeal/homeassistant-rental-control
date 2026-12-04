@@ -253,7 +253,6 @@ def _record_mismatched_observed_owner(
     owner keeps the code reserved, and a second same-slot owner could
     never hold the slot's single allocation fence.
     """
-    observed_alias_slots.release_historical_slot_aliases(allocator, request)
     alias_key = observed_alias_slots.claim_slot_alias_key(allocator, request)
     if observed_alias_slots.slot_already_holds_code(allocator, request, alias_key):
         return
@@ -296,9 +295,6 @@ def _coalesce_fingerprint_owner(
         if record is None:
             allocator._registry.by_identity.pop(historical_key, None)
             continue
-        observed_alias_slots.release_historical_observed_alias(
-            allocator, request, historical_key
-        )
         _rekey_historical_owner(
             allocator, record, historical_key, request.identity_key, request.code
         )

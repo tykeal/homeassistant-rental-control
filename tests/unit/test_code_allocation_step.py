@@ -772,10 +772,25 @@ async def test_fingerprint_history_moves_from_old_code(
     assert len(notifications) == 2
 
 
-async def test_fingerprint_history_removes_old_observed_alias(
+async def _sweep_slot_showing(
+    allocator: DoorCodeAllocator, code: str, active_key: str
+) -> None:
+    """Sweep entry-a twice while its front slot 1 shows ``code``."""
+    observation = CycleObservation(
+        entry_id="entry-a",
+        lockname="front",
+        managed_slots=frozenset({1}),
+        observed_codes={code: 1},
+        unreadable_slots=frozenset(),
+    )
+    for _cycle in range(2):
+        await allocator.async_sweep(observation, {active_key})
+
+
+async def test_fingerprint_history_retires_old_observed_alias(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Identity coalescing drops stale observed aliases for prior keys."""
+    """Identity coalescing retires prior keys' aliases once they are unseen."""
     notifications: list[str] = []
     monkeypatch.setattr(
         allocator_module,
@@ -828,6 +843,10 @@ async def test_fingerprint_history_removes_old_observed_alias(
     )
 
     old_alias = "identity-old:observed:entry-a:front:1"
+    assert allocator._registry.code_for_identity(old_alias) == "2222"
+
+    await _sweep_slot_showing(allocator, "3333", "identity-new")
+
     assert allocator._registry.code_for_identity(old_alias) is None
     assert allocator._registry.code_for_identity("identity-old") is None
     assert allocator._registry.code_for_identity("identity-new") == "3333"
@@ -1169,12 +1188,7 @@ async def test_mismatched_alias_rekeys_on_manual_code_change(
     assert allocator._registry.code_for_identity(successor) == "3333"
     assert allocator._registry.code_for_identity(alias_key) == "2222"
 
-    old_record = allocator._registry.record_for_identity(alias_key)
-    assert old_record is not None
-    for owner in old_record.owners:
-        if owner.identity_key == alias_key:
-            owner.lock_observed = False
-    await allocator.async_adopt(changed)
+    await _sweep_slot_showing(allocator, "3333", "identity-a")
 
     assert allocator._registry.code_for_identity(alias_key) is None
     assert allocator._registry.code_for_identity(successor) == "3333"
@@ -1279,15 +1293,9 @@ async def test_mismatched_alias_releases_when_code_returns(
     )
     alias_key = "identity-a:observed:entry-a:front:1"
 
-    await allocator.async_adopt(returned)
-    alias = next(
-        owner
-        for owner in allocator._registry.records["2222"].owners
-        if owner.identity_key == alias_key
-    )
-    assert alias.lock_observed
-    alias.lock_observed = False
     result = await allocator.async_adopt(returned)
+    assert allocator._registry.code_for_identity(alias_key) == "2222"
+    await _sweep_slot_showing(allocator, "1111", "identity-a")
 
     assert result.code == "1111"
     assert allocator._registry.code_for_identity(alias_key) is None

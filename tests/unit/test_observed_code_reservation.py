@@ -336,14 +336,14 @@ async def test_observed_reservation_spans_entries_sharing_a_lock(
 async def test_adoption_supersedes_this_slot_s_reservation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Adopting the reserved code replaces its placeholder, not joins it.
+    """Adopting the reserved code joins its placeholder without a conflict.
 
     When the gate withholds the replacement allocation, the suppressed
     identity owns nothing but its observed code is reserved. Once the
     suppression and the gate clear, the unchanged code is adopted by that
-    same identity and slot, and the adoption must take the placeholder
-    over: two owners on one record would make every later sweep report an
-    adoption conflict and never release the code.
+    same identity and slot. The placeholder stays beside the new owner
+    until the sweep can retire it; both stand for one slot, so neither is
+    an adoption conflict, and the code is released once the slot clears.
     """
     allocator = _allocator()
     target = _reservation("identity-a", "Target Guest", "3333")
@@ -367,11 +367,15 @@ async def test_adoption_supersedes_this_slot_s_reservation(
     adopted_slot.persisted_identity_key = "identity-a"
     await _resolve(allocator, monkeypatch, [adopted_slot], [adopting])
 
-    assert _owner_keys(allocator, "1111") == {"identity-a"}
+    assert _owner_keys(allocator, "1111") == {
+        "identity-a",
+        "identity-a:observed:entry-a:front:1",
+    }
     assert allocator._registry.conflicts() == []
 
     cleared_slot = ManagedSlot(slot=1, managed=True, status=SlotStatus.FREE)
-    await _resolve(allocator, monkeypatch, [cleared_slot], [])
+    for _cycle in range(2):
+        await _resolve(allocator, monkeypatch, [cleared_slot], [])
 
     assert allocator._registry.records.get("1111") is None
 
@@ -379,14 +383,14 @@ async def test_adoption_supersedes_this_slot_s_reservation(
 async def test_adoption_after_a_fingerprint_change_clears_aliases(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A renamed booking's adoption drops its earlier placeholder too.
+    """A renamed booking's earlier placeholder retires with the slot.
 
     A suppressed slot reserves its observed code under the identity of
     the moment. If the booking's fingerprint changes before the gate
     opens, the historical identity holds only that placeholder and no
-    real allocation, so the re-key path leaves it alone. Adoption must
-    still clear it, or the new owner joins the placeholder on one record
-    and every later sweep reports an adoption conflict.
+    real allocation, so the re-key path leaves it alone. The new owner
+    joins the placeholder without an adoption conflict, and both are
+    released once the slot clears.
     """
     allocator = _allocator()
     target = _reservation("identity-a", "Target Guest", "3333")
@@ -410,26 +414,30 @@ async def test_adoption_after_a_fingerprint_change_clears_aliases(
     renamed_slot.persisted_identity_key = "identity-b"
     await _resolve(allocator, monkeypatch, [renamed_slot], [renamed])
 
-    assert _owner_keys(allocator, "1111") == {"identity-b"}
+    assert _owner_keys(allocator, "1111") == {
+        "identity-b",
+        "identity-a:observed:entry-a:front:1",
+    }
     assert allocator._registry.conflicts() == []
 
     cleared_slot = ManagedSlot(slot=1, managed=True, status=SlotStatus.FREE)
-    await _resolve(allocator, monkeypatch, [cleared_slot], [])
+    for _cycle in range(2):
+        await _resolve(allocator, monkeypatch, [cleared_slot], [])
 
     assert allocator._registry.records.get("1111") is None
 
 
-async def test_mismatched_adoption_clears_the_earlier_alias(
+async def test_mismatched_adoption_keeps_one_slot_placeholder(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A re-fingerprinted booking replaces its own stale placeholder.
+    """A re-fingerprinted booking keeps one placeholder for the slot.
 
     A gated suppressed cycle leaves only the first fingerprint's
     placeholder. A later cycle re-fingerprints the booking and issues it
     a replacement while the lock still shows the old code, so adoption
-    takes the mismatch path and records the new fingerprint's
-    placeholder. The stale one must go, or both sit on one record and
-    every later sweep reports an adoption conflict.
+    takes the mismatch path. The earlier placeholder is still seen on
+    the lock, so it keeps reserving the code until the sweep can retire
+    it provably; no second placeholder or conflict is added beside it.
     """
     allocator = _allocator()
     target = _reservation("identity-a", "Target Guest", "3333")
@@ -469,7 +477,7 @@ async def test_mismatched_adoption_clears_the_earlier_alias(
     stale_slot.persisted_identity_key = "identity-b"
     await _resolve(allocator, monkeypatch, [stale_slot], [stale])
 
-    assert _owner_keys(allocator, "1111") == {"identity-b:observed:entry-a:front:1"}
+    assert _owner_keys(allocator, "1111") == {"identity-a:observed:entry-a:front:1"}
     assert allocator._registry.conflicts() == []
 
 

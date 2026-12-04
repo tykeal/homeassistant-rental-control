@@ -1268,12 +1268,18 @@ async def test_sweep_commits_release_of_unfenced_owner_sharing_fenced_slot(
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize("renamed", [False, True])
 async def test_hand_edited_slot_codes_commit_through_the_store(
     hass,
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
+    renamed: bool,
 ) -> None:
-    """Editing a fenced slot twice and back keeps every code reserved and commits."""
+    """Editing a fenced slot twice and back keeps every code reserved and commits.
+
+    When ``renamed``, the booking changes fingerprint while both edited
+    codes are still reserved by observed aliases of the slot.
+    """
     from custom_components.rental_control.allocator.models import AdoptionRequest
     from custom_components.rental_control.allocator.models import CycleRequest
     from custom_components.rental_control.allocator.models import (
@@ -1309,6 +1315,8 @@ async def test_hand_edited_slot_codes_commit_through_the_store(
         for step in (1, 2)
     ]
 
+    identity = _OWNER_IDENTITY
+
     async def cycle(code: str) -> None:
         """Run one refresh cycle that observes ``code`` on the fenced slot."""
         await allocator.async_resolve_cycle(
@@ -1325,29 +1333,37 @@ async def test_hand_edited_slot_codes_commit_through_the_store(
                 adoptions=[
                     AdoptionRequest(
                         entry_id=_RC_ENTRY_ID,
-                        identity_key=_OWNER_IDENTITY,
+                        identity_key=identity,
                         code=code,
                         code_length=len(code),
                         lockname=lockname,
                         slot=_SLOT,
+                        fingerprint_history=frozenset({_OWNER_IDENTITY}) - {identity},
                     )
                 ],
                 rekeys=[],
                 allocations=[],
-                active_keys={_OWNER_IDENTITY},
+                active_keys={identity},
             )
         )
 
     await cycle(edits[0])
     await cycle(edits[1])
     assert {edits[0], edits[1]} <= allocator._registry.records.keys()
+    if renamed:
+        identity = "renamed-reservation"
+        await cycle(edits[1])
+        assert allocator._registry.code_for_identity(identity) == edits[1]
     for _ in range(3):
         await cycle(edits[1])
     assert edits[0] not in allocator._registry.records
     for _ in range(3):
         await cycle(live_code)
 
-    assert set(allocator._registry.records) == {live_code}
-    assert allocator._registry.code_for_identity(_OWNER_IDENTITY) == live_code
+    # A renamed booking adopted the then-current edit as its own code, so
+    # the restored code is now the hand-edited one.
+    owned = edits[1] if renamed else live_code
+    assert set(allocator._registry.records) == {live_code, owned}
+    assert allocator._registry.code_for_identity(identity) == owned
     assert store.authorization_state is ProtectionAuthorizationState.READY
     assert "Withheld a registry update" not in caplog.text
