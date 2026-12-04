@@ -135,8 +135,9 @@ def shared_slot_deferrals(
     owner whose code is still shown only because a fenced sibling of the
     slot holds the same code is treated alike, since that sibling keeps
     the code reserved. A fenced owner
-    is likewise kept while an unfenced sibling is still active or seen,
-    because that sibling's release depends on its fence.
+    is likewise kept while an unfenced sibling is still active, seen or
+    shown on the slot again, because that sibling's release depends on
+    its fence.
     """
     slots: dict[tuple[str, int], list[tuple[AllocationRecord, AllocationOwner]]] = {}
     for record in registry.records.values():
@@ -183,8 +184,14 @@ def shared_slot_deferrals(
             deferred.update(owner.identity_key for _record, owner in inactive)
         elif any(
             owner.identity_key not in fence_holders
-            and (owner.identity_key in active_keys or owner.lock_observed)
-            for _record, owner in members
+            and (
+                owner.identity_key in active_keys
+                or owner.lock_observed
+                or owner_still_programmed(
+                    record, owner, observations, refresh_observed=False
+                )
+            )
+            for record, owner in members
         ):
             deferred.update(
                 owner.identity_key

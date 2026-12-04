@@ -1332,13 +1332,17 @@ async def test_sweep_commits_release_of_unfenced_owner_sharing_fenced_code(
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
-@pytest.mark.parametrize("sibling_outlasts", ["active", "seen"])
+@pytest.mark.parametrize("sibling_outlasts", ["active", "seen", "returning"])
 async def test_fenced_owner_outlives_its_unfenced_sibling(
     hass,
     tmp_path: Path,
     sibling_outlasts: str,
 ) -> None:
-    """The fenced owner stays until an outlasting unfenced sibling can go."""
+    """The fenced owner stays until an outlasting unfenced sibling can go.
+
+    When ``returning``, the sibling's code reappears on the slot after
+    the sibling was already recorded as unseen.
+    """
     from custom_components.rental_control.allocator.models import (
         ProtectionAuthorizationState,
     )
@@ -1346,11 +1350,17 @@ async def test_fenced_owner_outlives_its_unfenced_sibling(
     (
         allocator,
         store,
-        _live,
+        live_code,
         stale_code,
         observe,
     ) = await _fenced_slot_with_unfenced_sibling(hass, tmp_path)
-    lingering = observe({stale_code: _SLOT} if sibling_outlasts == "seen" else {})
+    if sibling_outlasts == "returning":
+        report = await allocator.async_sweep(
+            observe({live_code: _SLOT}), {_OWNER_IDENTITY}
+        )
+        assert report.released == []
+    shown = sibling_outlasts in ("seen", "returning")
+    lingering = observe({stale_code: _SLOT} if shown else {})
     active = {"superseded-booking"} if sibling_outlasts == "active" else set()
 
     for _ in range(3):
