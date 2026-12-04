@@ -255,8 +255,9 @@ def unfenced_shadowed_release_is_proven(
     at the same entry, lock and slot never receives one and could never be
     released with tombstone proof. Its release is physically safe only
     when it was not seen on the lock, it never held any fence, and the
-    fence that actually protects the slot survives unchanged in the target
-    together with its owner at the very same location.
+    fence that actually protects the slot either survives unchanged in the
+    target together with its owner at the very same location or is
+    resolved by that owner's proven release in the same transaction.
     """
     lockname = owner.get("lockname")
     slot = owner.get("slot")
@@ -274,24 +275,30 @@ def unfenced_shadowed_release_is_proven(
         for fence in (*prior_fences, *target_fences)
     ):
         return False
+    prior_owners = _serialized_owners(prior_data)
     target_owners = _serialized_owners(target_data)
     for fence in prior_fences:
         if (
             fence["fence_type"] != "allocation"
             or fence["rc_entry_id"] != owner["entry_id"]
             or fence["slot"] != slot
-            or fence not in target_fences
         ):
             continue
-        sibling = target_owners.get(fence["owner_ref"])
-        if sibling is None:
-            continue
-        sibling_owner = sibling[1]
-        if (
-            sibling_owner["entry_id"] == owner["entry_id"]
-            and sibling_owner.get("lockname") == lockname
-            and sibling_owner.get("slot") == slot
+        prior_sibling = prior_owners.get(fence["owner_ref"])
+        if fence in target_fences:
+            sibling = target_owners.get(fence["owner_ref"])
+        elif prior_sibling is not None and _owner_release_is_proven(
+            prior_data, target_data, fence["owner_ref"], prior_sibling[1]
         ):
+            # The slot's fenced owner is provably released in this transaction.
+            sibling = prior_sibling
+        else:
+            continue
+        if sibling is not None and (
+            sibling[1]["entry_id"],
+            sibling[1].get("lockname"),
+            sibling[1].get("slot"),
+        ) == (owner["entry_id"], lockname, slot):
             return True
     return False
 

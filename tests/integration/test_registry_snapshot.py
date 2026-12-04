@@ -1833,6 +1833,33 @@ async def test_sweep_releases_unfenced_owner_shadowed_by_fenced_slot(hass) -> No
     assert validate_snapshot_transition(prior, target)
 
 
+async def test_unfenced_owner_leaves_with_its_released_fenced_sibling(hass) -> None:
+    """Both owners of a slot may leave once the fenced one is proven released."""
+    from custom_components.rental_control.allocator.registry_snapshot_owner_transitions import (
+        resolve_released_owner_fences,
+    )
+
+    allocator = _shadowed_slot_allocator(hass)
+    prior = _snapshot_with_fence(allocator._registry)
+    allocator._registry.release("booking-live")
+    allocator._registry.release("booking-stale")
+    target = copy.deepcopy(prior)
+    target.update(
+        transaction_id="2" * 32,
+        generation=2,
+        ledger=serialize_registry_ledger(allocator._registry),
+    )
+    resolve_released_owner_fences(prior, target, transaction_id="2" * 32, generation=2)
+
+    assert [item["resolution_kind"] for item in target["tombstones"]] == [
+        "owner_released"
+    ]
+    assert validate_snapshot_transition(prior, target)
+    target["tombstones"] = []
+    target["pending_fences"] = []
+    assert not validate_snapshot_transition(prior, target)
+
+
 async def test_rekey_of_unfenced_shadowed_owner_is_valid(hass) -> None:
     """Re-keying the unfenced same-slot owner keeps the slot's fence intact."""
     allocator = _shadowed_slot_allocator(hass)
