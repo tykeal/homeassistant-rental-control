@@ -1,0 +1,9 @@
+---
+fixes:
+  - |
+    Entries without a lock (no Keymaster) publish their door codes again
+    after upgrading to v4.1.0. When the shared code registry could not be
+    verified at startup, these entries silently published no `slot_code`;
+    they now publish their codes and log a warning that explains why the
+    registry is not saved. Entries with a lock stay blocked as before.
+    No reconfiguration is needed; restart Home Assistant after updating.
