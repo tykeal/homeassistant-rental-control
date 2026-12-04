@@ -143,8 +143,7 @@ class AllocatorLifecycleMixin(ABC):
         active_keys: set[str],
     ) -> ReleaseReport:
         """Sweep inactive owners while the allocator lock is already held."""
-        released = []
-        retained = []
+        released, retained, pending, pinned = [], [], [], set()
         observations = [observation]
         holders = stored_fence_holders(self.hass, observation.entry_id)
         deferred = release_guard.shared_slot_deferrals(
@@ -152,23 +151,26 @@ class AllocatorLifecycleMixin(ABC):
         )
         for record in list(self._registry.records.values()):
             for owner in list(record.owners):
-                if owner.entry_id != observation.entry_id:
-                    continue
-                if reissue.is_forced_release_hold(owner.identity_key):
+                if owner.entry_id != observation.entry_id or (
+                    reissue.is_forced_release_hold(owner.identity_key)
+                ):
                     continue
                 if owner.identity_key in active_keys:
                     self._refresh_owner_observed(record, owner, observations)
-                    continue
-                if owner.identity_key in deferred:
-                    continue
-                reason = self._release_guard_reason(record, [owner], observations)
-                outcome = orphans.build_outcome(record, owner, reason)
-                if reason is None:
-                    self._registry.release(owner.identity_key)
-                    released.append(outcome)
-                    _LOGGER.info("Released shared allocation ownership")
-                else:
-                    retained.append(outcome)
+                elif owner.identity_key not in deferred:
+                    pending.append((record, owner))
+        for record, owner in release_guard.fence_holders_last(pending, holders):
+            if owner.identity_key in holders and (owner.lockname, owner.slot) in pinned:
+                continue
+            reason = self._release_guard_reason(record, [owner], observations)
+            outcome = orphans.build_outcome(record, owner, reason)
+            if reason is None:
+                self._registry.release(owner.identity_key)
+                released.append(outcome)
+                _LOGGER.info("Released shared allocation ownership")
+            else:
+                retained.append(outcome)
+                pinned.add((owner.lockname, owner.slot))
         return ReleaseReport(released=released, retained=retained)
 
     async def async_mark_entry_removed(

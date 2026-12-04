@@ -1176,10 +1176,13 @@ async def _fenced_slot_with_unfenced_sibling(
     hass,
     tmp_path: Path,
     shared_code: bool = False,
+    conflicting: bool = False,
 ) -> tuple[Any, Any, str, str, Callable[[dict[str, int]], CycleObservation]]:
     """Commit an unfenced second owner beside the fenced owner of ``_SLOT``.
 
-    The sibling holds the fenced owner's code when ``shared_code`` is set.
+    The sibling holds the fenced owner's code when ``shared_code`` is set,
+    and its code is also reserved by a lockless ``conflicting-booking``
+    when ``conflicting`` is set.
     Returns the allocator, the protected store, the fenced owner's code,
     the sibling's code and a factory for observations of the slot.
     """
@@ -1237,6 +1240,20 @@ async def _fenced_slot_with_unfenced_sibling(
         staged.code_ref(stale_code),
         now,
     )
+    if conflicting:
+        staged._registry.add_owner(
+            stale_code,
+            len(stale_code),
+            AllocationOwner(
+                entry_id="conflicting-rc",
+                identity_key="conflicting-booking",
+                origin=AllocationOrigin.ADOPTED,
+                first_seen=now,
+                last_seen=now,
+            ),
+            staged.code_ref(stale_code),
+            now,
+        )
     added = await async_commit_staged_registry(allocator, baseline, staged)
     assert added.state is ProtectionLoadState.VALID_V2
     lifecycle = get_keymaster_lifecycle(hass, _RC_ENTRY_ID)
@@ -1366,6 +1383,62 @@ async def test_fenced_owner_outlives_its_unfenced_sibling(
     for _ in range(3):
         report = await allocator.async_sweep(lingering, active)
         assert report.released == []
+    released: set[str] = set()
+    for _ in range(3):
+        report = await allocator.async_sweep(observe({}), set())
+        released |= {item.identity_key for item in report.released}
+
+    assert released == {"superseded-booking", _OWNER_IDENTITY}
+    assert allocator._registry.records == {}
+    assert store.authorization_state is ProtectionAuthorizationState.READY
+    loaded = store.loaded_result
+    assert loaded is not None and loaded.state is ProtectionLoadState.VALID_V2
+    assert loaded.data["pending_fences"] == []
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_fenced_owner_outlives_a_sibling_held_by_conflict(
+    hass,
+    tmp_path: Path,
+) -> None:
+    """A sibling retained by a code conflict keeps its slot's fence."""
+    from custom_components.rental_control.allocator.models import (
+        ProtectionAuthorizationState,
+    )
+    from custom_components.rental_control.allocator.registry_mutation import (
+        async_commit_staged_registry,
+    )
+    from custom_components.rental_control.allocator.registry_mutation import (
+        clone_allocator,
+    )
+
+    (
+        allocator,
+        store,
+        live_code,
+        _stale,
+        observe,
+    ) = await _fenced_slot_with_unfenced_sibling(hass, tmp_path, conflicting=True)
+    unseen = await allocator.async_sweep(observe({live_code: _SLOT}), {_OWNER_IDENTITY})
+    assert unseen.released == []
+    retained: set[str] = set()
+    for _ in range(3):
+        report = await allocator.async_sweep(observe({}), set())
+        retained |= {item.identity_key for item in report.retained}
+        assert report.released == []
+    assert retained == {"superseded-booking"}
+    assert allocator._registry.code_for_identity(_OWNER_IDENTITY) == live_code
+
+    baseline = deepcopy(allocator._registry)
+    staged = clone_allocator(allocator)
+    staged._registry.release("conflicting-booking")
+    cleared = await async_commit_staged_registry(
+        allocator,
+        baseline,
+        staged,
+        authorize_owner_transition=lambda _before, _after: True,
+    )
+    assert cleared.state is ProtectionLoadState.VALID_V2
     released: set[str] = set()
     for _ in range(3):
         report = await allocator.async_sweep(observe({}), set())

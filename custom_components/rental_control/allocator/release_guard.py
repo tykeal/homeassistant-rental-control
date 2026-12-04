@@ -199,3 +199,19 @@ def shared_slot_deferrals(
                 if owner.identity_key in fence_holders
             )
     return deferred
+
+
+def fence_holders_last(
+    candidates: list[tuple[AllocationRecord, AllocationOwner]],
+    fence_holders: Collection[str],
+) -> list[tuple[AllocationRecord, AllocationOwner]]:
+    """Order sweep candidates so fence holders are decided last.
+
+    An unfenced owner's release is proven from its slot's fence, so its
+    siblings are released first while that fence still stands, and the
+    sweep then keeps a fence holder, unreported for the cycle, for as
+    long as an unfenced owner of its slot is retained for any reason.
+    """
+    return sorted(
+        candidates, key=lambda candidate: candidate[1].identity_key in fence_holders
+    )
