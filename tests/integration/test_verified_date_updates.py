@@ -12,6 +12,7 @@ from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
 from pathlib import Path
+from types import MethodType
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -542,3 +543,88 @@ async def test_date_update_requires_prepared_intent_before_dispatch(
 async def _resolved(value: Any) -> Any:
     """Return one immediate intent result for the narrow failure-boundary test."""
     return value
+
+
+@pytest.mark.parametrize("stale_override", (None, "Earlier Guest"))
+async def test_date_update_realigns_missing_or_stale_override_from_lock(
+    hass,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    stale_override: str | None,
+) -> None:
+    """A slot that exactly shows its booking gets dates despite a lost override."""
+    coordinator, store, entity_ids = await _setup_verified_consumer(
+        hass, tmp_path / ".storage", _RELEASES[-1]
+    )
+    events: list[dict[str, Any]] = []
+    await _register_recording_services(hass, store, entity_ids, events)
+    original_deps = util._keymaster_deps
+
+    async def immediate_sleep(_delay: float) -> None:
+        """Skip retry delays while checking the realigned update."""
+
+    monkeypatch.setattr(
+        util,
+        "_keymaster_deps",
+        lambda: replace(original_deps(), sleep=immediate_sleep),
+    )
+    start = datetime.now(UTC) + timedelta(hours=1)
+    end = datetime.now(UTC) + timedelta(hours=2)
+    reservation = SimpleNamespace(
+        identity_key=_OWNER_IDENTITY,
+        slot_name="Guest",
+        slot_code=_CODE,
+        start=start,
+        end=end,
+        buffered_start=start,
+        buffered_end=end,
+        display_slot_name="Guest",
+    )
+    _bind_slot_reader(coordinator)
+    set_result = await coordinator.event_overrides._apply_set(
+        coordinator, _SLOT, reservation, "realign-set"
+    )
+    assert set_result.confirmed
+    overrides = coordinator.event_overrides
+    overrides._overrides[_SLOT] = (
+        None
+        if stale_override is None
+        else {**overrides._overrides[_SLOT], "slot_name": stale_override}
+    )
+    new_start = start + timedelta(hours=2)
+    new_end = end + timedelta(hours=2)
+    moved = replace_namespace(
+        reservation,
+        start=new_start,
+        end=new_end,
+        buffered_start=new_start,
+        buffered_end=new_end,
+    )
+
+    with caplog.at_level("DEBUG"):
+        result = await overrides._apply_update_times(coordinator, _SLOT, moved)
+
+    assert result.confirmed
+    assert "ownership" not in caplog.text
+    override = overrides.overrides[_SLOT]
+    assert override is not None
+    assert override["slot_name"] == "Guest"
+    assert (override["start_time"], override["end_time"]) == (new_start, new_end)
+    start_id = entity_ids[f"datetime.code_slots:{_SLOT}.accesslimit_date_range_start"]
+    assert hass.states.get(start_id).state == new_start.isoformat()
+
+
+def replace_namespace(namespace: SimpleNamespace, **changes: Any) -> SimpleNamespace:
+    """Return a copy of a reservation namespace with changed fields."""
+    return SimpleNamespace(**{**vars(namespace), **changes})
+
+
+def _bind_slot_reader(coordinator: SimpleNamespace) -> None:
+    """Give the namespace coordinator the real verified slot reader."""
+    for name in ("_read_slot_snapshot", "_read_verified_slot_snapshot", "_state_value"):
+        setattr(
+            coordinator,
+            name,
+            MethodType(getattr(RentalControlCoordinator, name), coordinator),
+        )
