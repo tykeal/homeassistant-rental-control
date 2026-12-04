@@ -42,7 +42,9 @@ _LOG_TEXT: dict[str, tuple[str, str]] = {
         "other link may be the registry or a backup), then start it again",
     ),
     "lock_owner": (
-        "the lock file is owned by another user (Home Assistant runs as uid {uid})",
+        "the lock file is owned by another user (Home Assistant runs as uid "
+        "{uid}); such a file is used only if Home Assistant can open it "
+        "read-write and it is mode 0600 in a {storage} owned by uid {uid}",
         "Run `chown {uid}:{gid} {path} && chmod 600 {path}`, or move the "
         "configuration off a share that maps files to another owner, then "
         "restart Home Assistant",

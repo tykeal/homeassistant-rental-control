@@ -162,6 +162,105 @@ def test_foreign_owned_lock_file_is_left_alone_when_not_root(
     assert lock_file.stat().st_mode & 0o777 == 0o644
 
 
+def _report_foreign_owner(monkeypatch: pytest.MonkeyPatch, lock_file: Path) -> None:
+    """Make the opened lock file report another uid, as a mapped share can."""
+    real_fstat = os.fstat
+    inode = lock_file.stat().st_ino
+
+    def fstat(descriptor: int) -> os.stat_result:
+        """Report a foreign owner for the lock file only."""
+        values = list(real_fstat(descriptor))
+        if values[1] == inode:
+            values[4] = os.geteuid() + 1
+        return os.stat_result(values)
+
+    def no_change(*_args: object) -> None:
+        """Fail if a non-root process tries to change a foreign file."""
+        raise AssertionError("must not chown or chmod a foreign lock file")
+
+    monkeypatch.setattr(registry_locks.os, "fstat", fstat)
+    monkeypatch.setattr(registry_locks.os, "fchown", no_change)
+    monkeypatch.setattr(registry_locks.os, "fchmod", no_change)
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0, reason="non-root ownership check"
+)
+def test_private_foreign_lock_file_in_our_storage_is_used(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A single-link 0600 lock file in a .storage we own may be another uid's."""
+    storage = tmp_path / ".storage"
+    lock_file = _lock_file(storage)
+    _report_foreign_owner(monkeypatch, lock_file)
+
+    result = store_module.try_acquire_io_lock(storage)
+
+    assert result.descriptor is not None
+    assert registry_locks.unsafe_lock_condition(storage) is None
+    assert store_module.release_io_lock(result.descriptor)
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0, reason="non-root ownership check"
+)
+def test_foreign_lock_file_with_wrong_mode_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another uid's lock file must already be exactly 0600."""
+    storage = tmp_path / ".storage"
+    lock_file = _lock_file(storage, 0o640)
+    _report_foreign_owner(monkeypatch, lock_file)
+
+    _assert_unsafe(storage, store_module.try_acquire_io_lock(storage), "lock_owner")
+    assert lock_file.stat().st_mode & 0o777 == 0o640
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0, reason="non-root ownership check"
+)
+def test_hardlinked_foreign_lock_file_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another uid's private lock file still needs a single link."""
+    storage = tmp_path / ".storage"
+    lock_file = _lock_file(storage)
+    os.link(lock_file, tmp_path / "outside-lock")
+    _report_foreign_owner(monkeypatch, lock_file)
+
+    result = store_module.try_acquire_io_lock(storage)
+
+    _assert_unsafe(storage, result, "lock_link_count")
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0, reason="non-root ownership check"
+)
+def test_foreign_lock_file_in_foreign_storage_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another uid's lock file is used only in a .storage HA owns."""
+    storage = tmp_path / ".storage"
+    lock_file = _lock_file(storage)
+    _report_foreign_owner(monkeypatch, lock_file)
+    real_stat = os.stat
+
+    def stat_(
+        path: str | os.PathLike[str], *args: object, **kwargs: object
+    ) -> os.stat_result:
+        """Report the storage directory as owned by another uid."""
+        result = real_stat(path, *args, **kwargs)  # type: ignore[arg-type]
+        if Path(path) == storage:
+            values = list(result)
+            values[4] = os.geteuid() + 1
+            return os.stat_result(values)
+        return result
+
+    monkeypatch.setattr(registry_locks.os, "stat", stat_)
+
+    _assert_unsafe(storage, store_module.try_acquire_io_lock(storage), "lock_owner")
+
+
 @pytest.mark.skipif(os.name != "posix", reason="POSIX ownership check")
 @pytest.mark.parametrize("chown_works", [True, False])
 def test_root_takes_over_a_foreign_owned_lock_file(

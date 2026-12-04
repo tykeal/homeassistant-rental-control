@@ -179,7 +179,7 @@
     },
     "protected_registry_unsafe_storage_lock_owner": {
       "title": "The lock file is owned by another user",
-      "description": "Rental Control's private lock file `{path}` is owned by another user, not the user Home Assistant runs as (uid {uid}). Fix: run `chown {uid}:{gid} {path} && chmod 600 {path}`, then restart Home Assistant. If `{storage}` is on a network share that maps every file to another owner, move the configuration to local storage instead. Until then, entries with a lock cannot program codes. Entries without a lock can still publish theirs, unless an entry with a lock has not read its lock yet. Rental Control checks again only when Home Assistant restarts, so restart it after the fix."
+      "description": "Rental Control's private lock file `{path}` is owned by another user, not the user Home Assistant runs as (uid {uid}). Rental Control uses another user's lock file only if Home Assistant can open it for reading and writing, it has mode 0600 and `{storage}` belongs to uid {uid}. Fix: run `chown {uid}:{gid} {path} && chmod 600 {path}`, then restart Home Assistant. If `{storage}` is on a network share that maps every file to another owner, move the configuration to local storage instead. Until then, entries with a lock cannot program codes. Entries without a lock can still publish theirs, unless an entry with a lock has not read its lock yet. Rental Control checks again only when Home Assistant restarts, so restart it after the fix."
     },
     "protected_registry_unsafe_storage_filesystem": {
       "title": "The storage filesystem does not keep private permissions",
