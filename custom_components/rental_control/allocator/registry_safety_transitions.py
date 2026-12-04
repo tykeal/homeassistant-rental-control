@@ -202,6 +202,59 @@ def _owner_release_is_proven(
     )
 
 
+def unfenced_shadowed_release_is_proven(
+    prior_data: dict[str, Any],
+    target_data: dict[str, Any],
+    owner_reference: str,
+    owner: dict[str, Any],
+) -> bool:
+    """Accept dropping an unfenced, unobserved owner from a still-fenced slot.
+
+    A slot holds one allocation fence at a time, so a second owner adopted
+    at the same entry, lock and slot never receives one and could never be
+    released with tombstone proof. Its release is physically safe only
+    when it was not seen on the lock, it never held any fence, and the
+    fence that actually protects the slot survives unchanged in the target
+    together with its owner at the very same location.
+    """
+    lockname = owner.get("lockname")
+    slot = owner.get("slot")
+    if (
+        not isinstance(lockname, str)
+        or not isinstance(slot, int)
+        or isinstance(slot, bool)
+        or owner.get("lock_observed") is not False
+    ):
+        return False
+    prior_fences = prior_data["pending_fences"]
+    target_fences = target_data["pending_fences"]
+    if any(
+        fence["owner_ref"] == owner_reference
+        for fence in (*prior_fences, *target_fences)
+    ):
+        return False
+    target_owners = _serialized_owners(target_data)
+    for fence in prior_fences:
+        if (
+            fence["fence_type"] != "allocation"
+            or fence["rc_entry_id"] != owner["entry_id"]
+            or fence["slot"] != slot
+            or fence not in target_fences
+        ):
+            continue
+        sibling = target_owners.get(fence["owner_ref"])
+        if sibling is None:
+            continue
+        sibling_owner = sibling[1]
+        if (
+            sibling_owner["entry_id"] == owner["entry_id"]
+            and sibling_owner.get("lockname") == lockname
+            and sibling_owner.get("slot") == slot
+        ):
+            return True
+    return False
+
+
 def snapshot_requires_owner_authorization(
     prior_data: dict[str, Any] | None,
     target_data: dict[str, Any],
@@ -245,7 +298,9 @@ def _validate_ledger_transition(
     changes may evolve. A prior owner may not disappear or move unless its
     allocation fence is resolved by an exact ``owner_released`` tombstone in
     this target transaction. Association rebind history separately retains
-    known-original-entry claims in immutable holds. An entry whose newly
+    known-original-entry claims in immutable holds. An unfenced, unobserved
+    owner may also go while its slot's surviving fence still protects it
+    (see ``unfenced_shadowed_release_is_proven``). An entry whose newly
     appended lock-link change passes ``registry_lock_link_rules`` may release
     or re-key its own lock-bound owners without that proof.
     """
@@ -291,6 +346,11 @@ def _validate_ledger_transition(
         if prior_owner["entry_id"] in lock_link_entries:
             continue
         if not _owner_release_is_proven(
+            prior_data,
+            target_data,
+            reference,
+            prior_owner,
+        ) and not unfenced_shadowed_release_is_proven(
             prior_data,
             target_data,
             reference,
