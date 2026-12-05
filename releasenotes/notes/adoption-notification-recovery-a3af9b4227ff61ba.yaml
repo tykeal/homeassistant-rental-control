@@ -1,0 +1,8 @@
+---
+fixes:
+  - |
+    Update the shared code-adoption notification as entries finish adoption
+    and dismiss it after the final committed adoption or entry removal.
+    Repeated warnings about unchanged unreadable managed slots now log at
+    debug level; changed conditions and recurrence after recovery or reload
+    still produce warnings. Door-code safety gates are unchanged.

@@ -39,6 +39,7 @@ from custom_components.rental_control.allocator.models import AllocationOrigin
 from custom_components.rental_control.allocator.models import AllocationOwner
 from custom_components.rental_control.allocator.models import AllocationRecord
 from custom_components.rental_control.allocator.models import CycleObservation
+from custom_components.rental_control.allocator.models import CycleRequest
 from custom_components.rental_control.allocator.models import ProtectionLoadResult
 from custom_components.rental_control.allocator.models import ProtectionLoadState
 from custom_components.rental_control.allocator.protected_store import (
@@ -85,6 +86,8 @@ from custom_components.rental_control.allocator.store import code_ref_for
 from custom_components.rental_control.allocator.store import serialize_registry_ledger
 from custom_components.rental_control.const import CONF_EXCLUDED_SLOTS
 from custom_components.rental_control.const import DOMAIN
+from custom_components.rental_control.const import PROTECTED_REGISTRY_STORE
+from custom_components.rental_control.coordinator_helpers import slot_notifications
 from custom_components.rental_control.keymaster_slot_operations import (
     async_keymaster_slot_operation,
 )
@@ -232,6 +235,242 @@ async def _ready_store(
     loaded = await store.async_load()
     assert loaded.state is ProtectionLoadState.VALID_V2
     return store, lock
+
+
+def _notice_cycle(entry_id: str, *, complete: bool, code: str = "4831") -> CycleRequest:
+    """Build one synthetic physical-slot read for the protected cycle path."""
+    return CycleRequest(
+        observation=CycleObservation(
+            entry_id=entry_id,
+            lockname="front",
+            managed_slots=frozenset({1}),
+            observed_codes={code: 1} if complete else {},
+            unreadable_slots=frozenset() if complete else frozenset({1}),
+        ),
+        adoptions=[
+            AdoptionRequest(
+                entry_id=entry_id,
+                identity_key=entry_id,
+                code=code,
+                code_length=4,
+                lockname="front",
+                slot=1,
+            )
+        ]
+        if complete
+        else [],
+        rekeys=[],
+        allocations=[],
+        active_keys={entry_id},
+        adoption_complete=complete,
+    )
+
+
+async def _notice_allocator(
+    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[DoorCodeAllocator, dict[str, str]]:
+    """Use real protected storage, isolating only physical identity authorization."""
+    store, lock = await _ready_store(hass, tmp_path / ".storage")
+    allocator = DoorCodeAllocator(hass)
+    allocator._lock = lock
+    allocator._registry = AllocationRegistry(
+        code_ref_salt="persisted-code-reference-salt"
+    )
+    allocator._protection_required = True
+    allocator._pending_adoption = {"rc-a", "rc-b"}
+    allocator._gate_deadline = 1.0
+    hass.data[DOMAIN] = {PROTECTED_REGISTRY_STORE: store}
+    live: dict[str, str] = {}
+
+    def create(_hass, message: str, **kwargs: Any) -> None:
+        """Observe notices only while the real store has a ready committed state."""
+        assert store.operation_snapshot_ready()
+        live[kwargs["notification_id"]] = message
+
+    def dismiss(_hass, notification_id: str) -> None:
+        """Observe dismissals only after protected commit acknowledgement."""
+        assert store.operation_snapshot_ready()
+        live.pop(notification_id, None)
+
+    monkeypatch.setattr(
+        "custom_components.rental_control.allocator.allocator.async_create", create
+    )
+    monkeypatch.setattr(slot_notifications, "async_dismiss", dismiss)
+    monkeypatch.setattr(issuance, "observation_preflight", lambda *_args: None)
+    return allocator, live
+
+
+async def test_adoption_notice_tracks_committed_progress_and_recurrence(
+    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Timeout, partial adoption, completion and readoption reconcile durably."""
+    allocator, live = await _notice_allocator(hass, tmp_path, monkeypatch)
+    notice_id = f"{DOMAIN}_code_registry_adoption_pending"
+    await allocator.async_resolve_cycle(_notice_cycle("rc-a", complete=False))
+    assert "in 2 entries" in live[notice_id]
+    await allocator.async_resolve_cycle(_notice_cycle("rc-a", complete=True))
+    assert allocator._pending_adoption == {"rc-b"}
+    assert "in 1 entries" in live[notice_id]
+    await allocator.async_resolve_cycle(
+        _notice_cycle("rc-b", complete=True, code="5927")
+    )
+    assert allocator._pending_adoption == set()
+    assert notice_id not in live
+
+    await allocator.async_register_entry("rc-a")
+    await allocator.async_resolve_cycle(_notice_cycle("rc-a", complete=False))
+    assert notice_id not in live
+    allocator._gate_deadline = 1.0
+    await allocator.async_resolve_cycle(_notice_cycle("rc-a", complete=False))
+    assert "in 1 entries" in live[notice_id]
+    await allocator.async_resolve_cycle(_notice_cycle("rc-a", complete=True))
+    assert notice_id not in live
+
+
+@pytest.mark.parametrize("final", [False, True])
+async def test_failed_adoption_commit_keeps_notice_and_pending_entries(
+    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, final: bool
+) -> None:
+    """Neither progress nor completion is published on rejected marker writes."""
+    allocator, live = await _notice_allocator(hass, tmp_path, monkeypatch)
+    if final:
+        allocator._pending_adoption = {"rc-a"}
+    await allocator.async_resolve_cycle(_notice_cycle("rc-a", complete=False))
+    before = dict(live)
+    pending = set(allocator._pending_adoption)
+    monkeypatch.setattr(registry_commit, "_atomic_write_acknowledged", lambda *_: False)
+    result = await allocator.async_resolve_cycle(_notice_cycle("rc-a", complete=True))
+    assert result.blocked_reason == "protective_unknown"
+    assert live == before
+    assert allocator._pending_adoption == pending
+    assert not allocator._adopted_locks
+
+
+async def test_same_transaction_warning_cannot_resurrect_completed_notice(
+    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A queued timeout uses the final committed gate even if it completes later."""
+    from custom_components.rental_control.allocator import issuance_observation
+    from custom_components.rental_control.allocator.registry_mutation import (
+        async_commit_staged_registry,
+    )
+    from custom_components.rental_control.allocator.registry_mutation import (
+        clone_allocator,
+    )
+
+    allocator, live = await _notice_allocator(hass, tmp_path, monkeypatch)
+    allocator._pending_adoption = {"rc-a"}
+    baseline = copy.deepcopy(allocator._registry)
+    staged = clone_allocator(allocator)
+    staged._warn_if_gate_expired()
+    assert not live
+    issuance_observation.record_adoption(
+        staged, _notice_cycle("rc-a", complete=True), unaccounted=frozenset()
+    )
+    committed = await async_commit_staged_registry(allocator, baseline, staged)
+    assert committed.state is ProtectionLoadState.VALID_V2
+    assert not live
+
+
+async def test_restart_stale_notice_clears_after_committed_adoption(
+    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A notice from an earlier process clears even before the new timeout."""
+    allocator, live = await _notice_allocator(hass, tmp_path, monkeypatch)
+    allocator._pending_adoption = {"rc-a"}
+    allocator._gate_deadline = 1e20
+    notice_id = f"{DOMAIN}_code_registry_adoption_pending"
+    live[notice_id] = "earlier process"
+    await allocator.async_resolve_cycle(_notice_cycle("rc-a", complete=True))
+    assert not live
+
+
+async def test_adoption_notice_reconciles_unload_barriers_and_removal(
+    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unload keeps a readoption barrier; permanent removal drops its notice."""
+    allocator, live = await _notice_allocator(hass, tmp_path, monkeypatch)
+    notice_id = f"{DOMAIN}_code_registry_adoption_pending"
+    await allocator.async_resolve_cycle(_notice_cycle("rc-a", complete=False))
+    await allocator.async_unregister_entry("rc-b")
+    assert "in 1 entries" in live[notice_id]
+    allocator._readoption_barriers["rc-a"] = "front"
+    await allocator.async_unregister_entry("rc-a")
+    assert allocator._pending_adoption == {"rc-a"}
+    assert notice_id in live
+    await allocator.async_mark_entry_removed("rc-a")
+    assert not allocator._pending_adoption
+    assert notice_id not in live
+    await allocator.async_register_entry("rc-a")
+    assert not allocator._gate_warning_sent
+    assert notice_id not in live
+
+
+async def test_failed_commit_does_not_publish_initial_timeout_notice(
+    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rejected registry update also discards its first queued timeout notice."""
+    from dataclasses import replace
+
+    allocator, live = await _notice_allocator(hass, tmp_path, monkeypatch)
+    request = _notice_cycle("rc-a", complete=True)
+    request = replace(
+        request,
+        observation=replace(
+            request.observation,
+            managed_slots=frozenset({1, 2}),
+            unreadable_slots=frozenset({2}),
+        ),
+        adoption_complete=False,
+    )
+    monkeypatch.setattr(registry_commit, "_atomic_write_acknowledged", lambda *_: False)
+    result = await allocator.async_resolve_cycle(request)
+    assert result.blocked_reason == "protective_unknown"
+    assert not live
+    assert not allocator._gate_warning_sent
+    assert allocator._pending_adoption == {"rc-a", "rc-b"}
+
+
+@pytest.mark.parametrize("acknowledge", [False, True])
+async def test_cancelled_adoption_reconciles_only_acknowledged_storage(
+    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, acknowledge: bool
+) -> None:
+    """Cancellation still publishes notices for drained, acknowledged commits."""
+    allocator, live = await _notice_allocator(hass, tmp_path, monkeypatch)
+    allocator._pending_adoption = {"rc-a"}
+    await allocator.async_resolve_cycle(_notice_cycle("rc-a", complete=False))
+    before = dict(live)
+    started = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+    write = registry_commit._atomic_write_acknowledged
+
+    def delayed_write(path: Path, data: bytes, maximum: int) -> bool:
+        """Pause submitted real storage I/O until cancellation is pending."""
+        loop.call_soon_threadsafe(started.set)
+        assert release.wait(10)
+        return write(path, data, maximum) if acknowledge else False
+
+    monkeypatch.setattr(registry_commit, "_atomic_write_acknowledged", delayed_write)
+    task = asyncio.create_task(
+        allocator.async_resolve_cycle(_notice_cycle("rc-a", complete=True))
+    )
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        task.cancel()
+        await asyncio.sleep(0)
+        assert live == before
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    if acknowledge:
+        assert not live
+        assert not allocator._pending_adoption
+        assert allocator._registry.code_for_identity("rc-a") == "4831"
+    else:
+        assert live == before
+        assert allocator._pending_adoption == {"rc-a"}
 
 
 async def test_protected_alias_migration_uses_actual_adoption_path(

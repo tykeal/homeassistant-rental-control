@@ -30,6 +30,7 @@ from custom_components.rental_control.const import DEFAULT_CLEANING_WINDOW
 from custom_components.rental_control.const import DOMAIN
 from custom_components.rental_control.coordinator_helpers import adoption_gate
 from custom_components.rental_control.coordinator_helpers import allocation_failure
+from custom_components.rental_control.coordinator_helpers import unreadable_slots
 
 from tests.fixtures import calendar_data
 
@@ -149,9 +150,11 @@ def _reset_module_level_reporting():
     """
     adoption_gate.reset_reporting()
     allocation_failure.reset_reporting()
+    unreadable_slots.reset_reporting()
     yield
     adoption_gate.reset_reporting()
     allocation_failure.reset_reporting()
+    unreadable_slots.reset_reporting()
 
 
 @pytest.fixture(autouse=True)

@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -104,6 +105,49 @@ async def _cycle(hass: Any, slots: list[ManagedSlot]) -> None:
             reservations=[],
         )
     )
+
+
+async def test_unreadable_refresh_warnings_deduplicate_and_rearm(
+    notifications: dict[str, str], caplog: pytest.LogCaptureFixture
+) -> None:
+    """Repeated cycles retain notices but warn only on change or recurrence."""
+    hass = _hass(None)
+    caplog.set_level(logging.DEBUG)
+
+    def warnings() -> list[str]:
+        """Return just the two tightly coupled unreadable warning messages."""
+        return [
+            record.message
+            for record in caplog.records
+            if record.levelno == logging.WARNING
+            and (
+                "cannot read managed" in record.message
+                or "managed slots are unreadable and unaccounted" in record.message
+            )
+        ]
+
+    await _cycle(hass, _slots())
+    await _cycle(hass, _slots())
+    assert len(warnings()) == 2
+    assert any(
+        record.levelno == logging.DEBUG and "cannot read managed" in record.message
+        for record in caplog.records
+    )
+    assert notifications
+    changed = [
+        ManagedSlot(slot=10, managed=True, status=SlotStatus.UNKNOWN),
+        ManagedSlot(slot=11, managed=True, status=SlotStatus.UNKNOWN),
+    ]
+    await _cycle(hass, changed)
+    assert len(warnings()) == 4
+    await _cycle(hass, _slots(dead=False))
+    assert not notifications
+    await _cycle(hass, changed)
+    assert len(warnings()) == 6
+    unreadable_slots.dismiss_unreadable_slots(hass, "entry-a")
+    assert not notifications
+    await _cycle(hass, changed)
+    assert len(warnings()) == 8
 
 
 async def test_unexcluded_dead_slot_reports_only_the_block(

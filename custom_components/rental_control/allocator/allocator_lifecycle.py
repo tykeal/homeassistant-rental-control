@@ -16,6 +16,7 @@ from homeassistant.core import HomeAssistant
 
 from ..const import DOMAIN
 from ..const import PROTECTED_REGISTRY_STORE
+from . import adoption_notices
 from . import adoption_reports
 from . import lock_holds
 from . import orphans
@@ -232,9 +233,7 @@ class AllocatorLifecycleMixin(ABC):
         self._adopted_locks.pop(entry_id, None)
         lock_holds.forget_entry(self, entry_id)
         unverified_lockless.forget_removed_entry(self, entry_id)
-        if not self._pending_adoption:
-            self._gate_deadline = 0.0
-            self._gate_warning_sent = False
+        adoption_notices.finish_gate_change(self)
 
     def _mark_entry_removed_unlocked(
         self: AllocatorLifecycleMixin, entry_id: str
@@ -245,9 +244,7 @@ class AllocatorLifecycleMixin(ABC):
         self._readoption_barriers.pop(entry_id, None)
         self._adopted_locks.pop(entry_id, None)
         lock_holds.forget_entry(self, entry_id)
-        if not self._pending_adoption:
-            self._gate_deadline = 0.0
-            self._gate_warning_sent = False
+        adoption_notices.finish_gate_change(self)
         released = []
         retained = []
         for record in list(self._registry.records.values()):

@@ -26,6 +26,7 @@ from typing import Any
 from ..const import DOMAIN
 from ..const import PROTECTED_REGISTRY_STORE
 from ..helpers import configured_lock_slug
+from . import adoption_notices
 from .adoption_barriers import hold_for_adoption
 from .adoption_barriers import set_entry_barrier
 from .association_commit import add_association_transaction_to_envelope
@@ -202,6 +203,7 @@ class _Transition:
     kind: LockLinkKind
     predecessor: str | None
     transaction: AssociationTransaction | None = None
+    state_published: bool = False
 
     @property
     def legacy_slug(self) -> str | None:
@@ -360,6 +362,7 @@ class _Transition:
             allocator._gate_deadline = 0.0
             allocator._gate_warning_sent = False
         sync_barrier_repairs(allocator)
+        self.state_published = True
 
 
 def _exclusion_provider(
@@ -416,18 +419,22 @@ async def async_commit_lock_link_transition(
         _generation, exclusions = provider()
     except ValueError:
         return _unavailable("snapshot_exclusions_changed")
-    result = await async_commit_registry_snapshot(
-        allocator,
-        store,
-        transition.mutate,
-        copy.deepcopy(exclusions),
-        provider,
-        hooks=SnapshotCommitHooks(
-            authorize_owner_transition=transition.authorize,
-            safety_transition=transition.safety_transition,
-            publish_state=transition.publish_state,
-            unlocked_released_refs=lock_refs,
-        ),
-        operation_lock_held=True,
-    )
+    try:
+        result = await async_commit_registry_snapshot(
+            allocator,
+            store,
+            transition.mutate,
+            copy.deepcopy(exclusions),
+            provider,
+            hooks=SnapshotCommitHooks(
+                authorize_owner_transition=transition.authorize,
+                safety_transition=transition.safety_transition,
+                publish_state=transition.publish_state,
+                unlocked_released_refs=lock_refs,
+            ),
+            operation_lock_held=True,
+        )
+    finally:
+        if transition.state_published:
+            adoption_notices.reconcile(allocator)
     return LockLinkTransitionResult(result, transition.transaction, had_lock_tracking)
