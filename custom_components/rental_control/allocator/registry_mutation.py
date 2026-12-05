@@ -306,6 +306,7 @@ async def async_commit_staged_registry(
 
     exclusion_generation, exclusions = _current_exclusion_snapshot(allocator.hass)
     committed_registry: AllocationRegistry | None = None
+    state_published = False
 
     def replace_staged_registry(candidate: AllocationRegistry) -> None:
         """Replace only the exact registry from which this operation staged."""
@@ -331,28 +332,32 @@ async def async_commit_staged_registry(
 
     def publish_state() -> None:
         """Project non-ledger state under the protected commit locks."""
+        nonlocal state_published
         if committed_registry is None:
             raise ValueError("snapshot_projection_missing")
         staged._registry = committed_registry
         _publish_staged_state(allocator, staged)
+        state_published = True
 
-    result = await async_commit_registry_snapshot(
-        allocator,
-        store,
-        replace_staged_registry,
-        exclusions,
-        lambda: _current_exclusion_snapshot(allocator.hass),
-        hooks=SnapshotCommitHooks(
-            authorize_owner_transition=authorize_owner_transition,
-            safety_transition=persist_barriers,
-            event_loop_preflight=event_loop_preflight,
-            publish_state=publish_state,
-        ),
-        operation_lock_held=True,
-    )
-    if result.state is ProtectionLoadState.VALID_V2:
-        _publish_after_commit_actions(staged)
-    return result
+    try:
+        return await async_commit_registry_snapshot(
+            allocator,
+            store,
+            replace_staged_registry,
+            exclusions,
+            lambda: _current_exclusion_snapshot(allocator.hass),
+            hooks=SnapshotCommitHooks(
+                authorize_owner_transition=authorize_owner_transition,
+                safety_transition=persist_barriers,
+                event_loop_preflight=event_loop_preflight,
+                publish_state=publish_state,
+            ),
+            operation_lock_held=True,
+        )
+    finally:
+        # Submitted I/O drains and projects acknowledged state even on cancellation.
+        if state_published:
+            _publish_after_commit_actions(staged)
 
 
 def _publish_staged_state(allocator: AllocatorState, staged: AllocatorState) -> None:

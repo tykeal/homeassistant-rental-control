@@ -13,12 +13,14 @@ import logging
 from time import monotonic
 from typing import Any
 
-from homeassistant.components.persistent_notification import async_create
+from homeassistant.components.persistent_notification import (
+    async_create as async_create,
+)
 from homeassistant.core import HomeAssistant
 
-from ..const import DOMAIN
-from ..const import NAME
+from ..const import DOMAIN as DOMAIN
 from . import adoption
+from . import adoption_notices
 from . import adoption_reports
 from . import diagnostics
 from . import issuance
@@ -37,7 +39,6 @@ from .models import ProtectionLoadState
 from .models import ReissuePreview
 from .models import ReissuePreviewRequest
 from .registry import AllocationRegistry
-from .registry_mutation import after_commit
 from .registry_mutation import async_commit_staged_registry
 from .registry_mutation import clone_allocator
 from .registry_mutation import lockless_preflight
@@ -46,16 +47,6 @@ from .store import code_ref_for
 
 _LOGGER = logging.getLogger(__name__)
 _ADOPTION_GATE_WARNING_SECONDS = recovery.ADOPTION_GATE_WARNING_SECONDS
-_GATE_NOTIFICATION_ID = f"{DOMAIN}_code_registry_adoption_pending"
-_REGISTRY_LOST_NOTICE = (
-    " The door code registry was lost or found corrupt, so codes resume "
-    "only once every entry with a lock has read its whole slot range "
-    "again. A lock that cannot be reached keeps codes withheld until it "
-    "is back online; exclude a permanently dead slot with the "
-    "rental_control.set_slot_exclusion action. Enable disabled entries so "
-    "their locks can be read, or clear their codes from the lock before "
-    "deleting an entry."
-)
 
 
 class DoorCodeAllocator(AllocatorLifecycleMixin):
@@ -137,6 +128,7 @@ class DoorCodeAllocator(AllocatorLifecycleMixin):
             if self._gate_deadline == 0.0:
                 self._gate_deadline = monotonic() + _ADOPTION_GATE_WARNING_SECONDS
                 self._gate_warning_sent = False
+            adoption_notices.reconcile(self)
 
     async def async_unregister_entry(self, entry_id: str) -> None:
         """Remove an entry from the pending adoption gate."""
@@ -152,6 +144,7 @@ class DoorCodeAllocator(AllocatorLifecycleMixin):
             if not self._pending_adoption:
                 self._gate_deadline = 0.0
                 self._gate_warning_sent = False
+            adoption_notices.reconcile(self)
 
     def code_ref(self, code: str) -> str:
         """Return a masked diagnostic reference for a plain code."""
@@ -329,23 +322,5 @@ class DoorCodeAllocator(AllocatorLifecycleMixin):
             "%d entries. New code issuance remains disabled.",
             pending_count,
         )
-        message = (
-            "Rental Control is still waiting to read the door codes "
-            f"already programmed in {pending_count} entries. Those entries "
-            "issue no new door codes until that finishes. While any of their "
-            "locks still has a slot that has not been read, no other "
-            "entry issues new door codes either, because every entry "
-            "shares one door code space. Review the Keymaster readiness "
-            "status for affected entries."
-            + (_REGISTRY_LOST_NOTICE if self._registry_lost else "")
-        )
-        after_commit(
-            self,
-            lambda: async_create(
-                self.hass,
-                message,
-                title=f"{NAME} code adoption pending",
-                notification_id=_GATE_NOTIFICATION_ID,
-            ),
-        )
         self._gate_warning_sent = True
+        adoption_notices.reconcile(self)

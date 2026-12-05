@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from . import adoption_notices
 from . import lock_holds
 from . import recovery
 from .adoption_barriers import barrier_allows_adoption
@@ -67,6 +68,7 @@ def record_adoption(
         if not allocator._pending_adoption:
             allocator._gate_deadline = 0.0
             allocator._gate_warning_sent = False
+        adoption_notices.reconcile(allocator)
     track_read_pending_lock(allocator, request)
 
 

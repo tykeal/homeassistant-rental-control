@@ -15,6 +15,8 @@ _LOGGER = logging.getLogger(__name__)
 _UNREADABLE_NOTICE = slot_notifications.SlotNotice(
     prefix=f"{DOMAIN}_unreadable_slots", title=f"{NAME} unreadable lock slots"
 )
+_reported: dict[str, tuple[str | None, tuple[int, ...]]] = {}
+_unaccounted_reported: dict[str, tuple[str | None, tuple[int, ...]]] = {}
 
 
 def unreadable_slots_notification_id(entry_id: str) -> str:
@@ -24,7 +26,40 @@ def unreadable_slots_notification_id(entry_id: str) -> str:
 
 def dismiss_unreadable_slots(hass: object, entry_id: str) -> None:
     """Clear an entry's unreadable-slot notification."""
+    _reported.pop(entry_id, None)
+    _unaccounted_reported.pop(entry_id, None)
     _UNREADABLE_NOTICE.dismiss(hass, entry_id)
+
+
+def reset_reporting() -> None:
+    """Forget blocking conditions between Home Assistant instances."""
+    _reported.clear()
+    _unaccounted_reported.clear()
+
+
+def report_unaccounted_slots(
+    logger: logging.Logger,
+    entry_id: str,
+    lockname: str | None,
+    slots: frozenset[int],
+) -> None:
+    """Log the allocator's unreadable outcome once per blocking condition."""
+    if not slots:
+        _unaccounted_reported.pop(entry_id, None)
+        return
+    signature = (lockname, tuple(sorted(slots)))
+    log = (
+        logger.debug
+        if _unaccounted_reported.get(entry_id) == signature
+        else logger.warning
+    )
+    _unaccounted_reported[entry_id] = signature
+    log(
+        "Shared code allocator withheld issuance for entry %s because "
+        "managed slots are unreadable and unaccounted: %s",
+        entry_id,
+        sorted(slots),
+    )
 
 
 def report_unreadable_slots(
@@ -39,10 +74,14 @@ def report_unreadable_slots(
     if not slots:
         dismiss_unreadable_slots(hass, entry_id)
         return
+    slots = sorted(set(slots))
+    signature = (lockname, tuple(slots))
+    log = _LOGGER.debug if _reported.get(entry_id) == signature else _LOGGER.warning
+    _reported[entry_id] = signature
     slot_list = ", ".join(str(slot) for slot in slots)
     label = "slots" if len(slots) > 1 else "slot"
     lock_label = lockname or "unknown lock"
-    _LOGGER.warning(
+    log(
         "Entry %s cannot read managed %s %s on lock %s; issuance is withheld",
         entry_id,
         label,

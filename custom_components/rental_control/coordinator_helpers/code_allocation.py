@@ -219,13 +219,9 @@ def _record_cycle_outcome(
     reservations = request.reservations
     _report_blocked_cycle(allocator, entry_id, getattr(result, "blocked_reason", None))
     cycle_results.apply_adoption_results(allocator, entry_id, reservations, result)
-    if result.unaccounted_slots:
-        _LOGGER.warning(
-            "Shared code allocator withheld issuance for entry %s because "
-            "managed slots are unreadable and unaccounted: %s",
-            entry_id,
-            sorted(result.unaccounted_slots),
-        )
+    unreadable_slots.report_unaccounted_slots(
+        _LOGGER, entry_id, _lock_label(request), result.unaccounted_slots
+    )
     unreadable_slots.report_unreadable_slots(
         request.hass,
         entry_id,
