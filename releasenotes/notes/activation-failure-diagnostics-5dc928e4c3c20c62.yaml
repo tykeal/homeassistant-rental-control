@@ -1,0 +1,8 @@
+---
+fixes:
+  - |
+    Protected registry activation failures now report a sanitized category
+    in diagnostics and a startup warning. Protective-unknown transition
+    failures now recommend preserving registry files rather than assuming
+    they are unchanged. These diagnostic-only changes do not repair the
+    failure or themselves resume code issuance.

@@ -395,6 +395,10 @@ async def test_protective_unknown_diagnostics_preserve_safe_guidance(
     (
         ("snapshot_transition_invalid", "snapshot_transition_invalid"),
         ("snapshot_projection_failed", "snapshot_projection_failed"),
+        ("legacy_writer_quiesce_failed", "legacy_writer_quiesce_failed"),
+        ("legacy_state_without_disk", "legacy_state_without_disk"),
+        ("pending_marker_failed", "pending_marker_failed"),
+        ("protected_commit_failed", "protected_commit_failed"),
         (f"{GUEST_NAME}: {SECRET_CODE}", "operation_failed"),
     ),
 )
@@ -414,11 +418,7 @@ async def test_protection_diagnostics_export_only_fixed_failure_codes(
 
     protection = result["keymaster_status"]["protection"]
     assert protection["failure_code"] == expected
-    assert protection["next_step"] == (
-        "restart_to_reverify_unchanged_registry"
-        if failure == "snapshot_transition_invalid"
-        else "preserve_files_no_supported_restore_or_override"
-    )
+    assert protection["next_step"] == "preserve_files_no_supported_restore_or_override"
     serialized = json.dumps(result, cls=ExtendedJSONEncoder)
     assert GUEST_NAME not in serialized
     assert SECRET_CODE not in serialized

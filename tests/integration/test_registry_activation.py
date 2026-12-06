@@ -6,19 +6,26 @@ from __future__ import annotations
 
 import asyncio
 from copy import deepcopy
+import hashlib
 import json
+import logging
+import os
 from pathlib import Path
 import secrets
+import threading
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 from homeassistant.helpers.issue_registry import async_get as async_get_issue_registry
 from homeassistant.helpers.storage import Store
 import pytest
 
+from custom_components.rental_control.allocator import activation as activation_module
 from custom_components.rental_control.allocator import allocator as allocator_module
 from custom_components.rental_control.allocator import issuance
 from custom_components.rental_control.allocator import registry_commit
+from custom_components.rental_control.allocator import registry_transactions
 from custom_components.rental_control.allocator.allocator import DoorCodeAllocator
 from custom_components.rental_control.allocator.association_evidence import (
     AssociationRebindHold,
@@ -36,6 +43,7 @@ from custom_components.rental_control.allocator.models import AllocationRecord
 from custom_components.rental_control.allocator.models import AllocationRequest
 from custom_components.rental_control.allocator.models import CycleObservation
 from custom_components.rental_control.allocator.models import CycleRequest
+from custom_components.rental_control.allocator.models import EvidenceScanResult
 from custom_components.rental_control.allocator.models import ForcedReissueDirective
 from custom_components.rental_control.allocator.models import ProtectionLoadResult
 from custom_components.rental_control.allocator.models import ProtectionLoadState
@@ -44,6 +52,7 @@ from custom_components.rental_control.allocator.protected_store import (
     ProtectedRegistryStore,
 )
 from custom_components.rental_control.allocator.registry import AllocationRegistry
+from custom_components.rental_control.allocator.registry_files import _IO_LOCK_NAME
 from custom_components.rental_control.allocator.registry_mutation import (
     registry_changed,
 )
@@ -70,6 +79,9 @@ from custom_components.rental_control.const import COORDINATOR
 from custom_components.rental_control.const import DOMAIN
 from custom_components.rental_control.const import PROTECTED_REGISTRY_STORE
 from custom_components.rental_control.const import STORE_CODE_REGISTRY_KEY
+from custom_components.rental_control.coordinator_helpers.diagnostics import (
+    _protection_status_diagnostics,
+)
 from custom_components.rental_control.keymaster_lifecycle import get_keymaster_lifecycle
 from custom_components.rental_control.keymaster_lifecycle import (
     start_keymaster_lifecycle,
@@ -560,6 +572,256 @@ async def test_absent_store_commits_genesis_and_restart_preserves_it(hass) -> No
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize("cancel_during_commit", (False, True))
+async def test_activation_transition_after_pending_recovery_preserves_guidance(
+    hass,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cancel_during_commit: bool,
+) -> None:
+    """A recovered competing write makes unchanged-file guidance unsafe."""
+    monkeypatch.setattr(
+        hass.config, "path", lambda *parts: str(tmp_path.joinpath(*parts))
+    )
+    storage = tmp_path / ".storage"
+    storage.mkdir()
+    registry_path = storage / STORE_CODE_REGISTRY_KEY
+    marker_path = storage / "rental_control.code_registry_protection"
+    allocator = DoorCodeAllocator(hass)
+    allocator._protection_required = True
+    hass.data[DOMAIN] = {ALLOCATOR: allocator}
+    build_envelope = activation_module._new_v2_envelope
+    pending_markers: list[bytes] = []
+    target_registries: list[bytes] = []
+
+    def leave_competing_pending_target(
+        test_hass: Any, registry: AllocationRegistry
+    ) -> dict[str, Any]:
+        """Simulate another process leaving a recoverable target after load."""
+        envelope = build_envelope(test_hass, registry)
+        assert envelope is not None
+        target = deepcopy(envelope)
+        transaction_id = (
+            "2" * 32 if envelope["data"]["transaction_id"] == "1" * 32 else "1" * 32
+        )
+        target["data"]["transaction_id"] = transaction_id
+        target["data"]["pending_fences"] = [
+            {
+                "fence_id": "e" * 32,
+                "original_km_entry_id": "other-lock",
+                "slot": 7,
+                "rc_entry_id": "other-entry",
+                "owner_ref": "other-owner",
+                "allocation_ref": "other-allocation",
+                "created_transaction_id": transaction_id,
+                "created_generation": 1,
+                "fence_type": "pending_clear",
+            }
+        ]
+        target_bytes = json.dumps(
+            target, separators=(",", ":"), sort_keys=True
+        ).encode()
+        marker = {
+            "schema_version": 1,
+            "activation_id": "f" * 32,
+            "state": "pending",
+            "prior": {"state": "genesis_absent"},
+            "target_transaction_id": transaction_id,
+            "target_generation": 1,
+            "target_digest": hashlib.sha256(target_bytes).hexdigest(),
+            "kind": "genesis",
+        }
+        marker_bytes = json.dumps(
+            marker, separators=(",", ":"), sort_keys=True
+        ).encode()
+        registry_path.write_bytes(target_bytes)
+        marker_path.write_bytes(marker_bytes)
+        pending_markers.append(marker_bytes)
+        target_registries.append(target_bytes)
+        return envelope
+
+    monkeypatch.setattr(
+        activation_module, "_new_v2_envelope", leave_competing_pending_target
+    )
+    if cancel_during_commit:
+        original_commit = registry_commit._commit_transaction_locked
+        commit_started = threading.Event()
+        release_commit = threading.Event()
+
+        def delayed_commit(
+            directory: Path,
+            envelope: dict[str, Any],
+            *,
+            legacy_migration_verified: bool,
+        ) -> ProtectionLoadResult:
+            """Pause submitted I/O until activation has been cancelled."""
+            commit_started.set()
+            if not release_commit.wait(timeout=10):
+                raise TimeoutError("test commit was not released")
+            return original_commit(
+                directory,
+                envelope,
+                legacy_migration_verified=legacy_migration_verified,
+            )
+
+        monkeypatch.setattr(
+            registry_commit, "_commit_transaction_locked", delayed_commit
+        )
+        task = asyncio.create_task(allocator.async_load())
+        try:
+            assert await hass.async_add_executor_job(commit_started.wait, 10)
+            task.cancel()
+            await asyncio.sleep(0)
+        finally:
+            release_commit.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        await allocator.async_load()
+
+    store = hass.data[DOMAIN][PROTECTED_REGISTRY_STORE]
+    assert store.authorization_state.value == "protective_unknown"
+    assert store.last_result is not None
+    assert store.last_result.failure_code == "snapshot_transition_invalid"
+    assert _protection_status_diagnostics(hass) == {
+        "status": "protective_unknown",
+        "next_step": "preserve_files_no_supported_restore_or_override",
+        "failure_code": "snapshot_transition_invalid",
+    }
+    assert registry_path.read_bytes() == target_registries[0]
+    assert marker_path.read_bytes() != pending_markers[0]
+    assert json.loads(marker_path.read_bytes())["state"] == "finalized"
+    if not cancel_during_commit:
+        assert allocator._registry_lost
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize("failure_code", ("scan_failed", "scan_limit"))
+async def test_activation_commit_scan_failure_retains_scan_repair(
+    hass,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failure_code: str,
+) -> None:
+    """A scan that fails only during commit stays protective and actionable."""
+    monkeypatch.setattr(
+        hass.config, "path", lambda *parts: str(tmp_path.joinpath(*parts))
+    )
+    storage = tmp_path / ".storage"
+    storage.mkdir()
+    allocator = DoorCodeAllocator(hass)
+    allocator._protection_required = True
+    hass.data[DOMAIN] = {ALLOCATOR: allocator}
+    original_scan = registry_transactions.scan_corrupt_evidence
+    scan_count = 0
+
+    def fail_commit_scan(directory: Path) -> EvidenceScanResult:
+        """Allow the activation load, then fail its commit's evidence scan."""
+        nonlocal scan_count
+        scan_count += 1
+        if scan_count == 1:
+            return original_scan(directory)
+        return EvidenceScanResult(False, failure_code=failure_code)
+
+    monkeypatch.setattr(
+        registry_transactions, "scan_corrupt_evidence", fail_commit_scan
+    )
+    await allocator.async_load()
+
+    store = hass.data[DOMAIN][PROTECTED_REGISTRY_STORE]
+    assert scan_count == 2
+    assert store.authorization_state.value == "protective_unknown"
+    assert store.last_result is not None
+    assert store.last_result.failure_code == failure_code
+    assert _protection_status_diagnostics(hass) == {
+        "status": "protective_unknown",
+        "next_step": "preserve_files_no_supported_restore_or_override",
+        "failure_code": failure_code,
+    }
+    issues = async_get_issue_registry(hass)
+    issue = issues.async_get_issue(DOMAIN, "protected_registry_scan_incomplete")
+    assert issue is not None
+    assert issue.translation_key == "protected_registry_scan_incomplete"
+    assert issues.async_get_issue(DOMAIN, "protected_registry_unknown") is None
+    allocation = await allocator.async_allocate(
+        AllocationRequest(
+            entry_id="test-entry",
+            identity_key="test-reservation",
+            preferred_code="4836",
+            code_length=4,
+        )
+    )
+    assert allocation.code is None
+    assert allocation.reason == "protective_unknown"
+    warnings = [
+        record
+        for record in caplog.records
+        if record.name == activation_module.__name__
+        and record.levelno == logging.WARNING
+    ]
+    assert len(warnings) == 1
+    assert f"failure category {failure_code}" in warnings[0].getMessage()
+    assert str(tmp_path) not in warnings[0].getMessage()
+    assert "4836" not in warnings[0].getMessage()
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX registry lock checks")
+async def test_unsafe_commit_lock_preserves_conservative_diagnostics(
+    hass,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A lock becoming unsafe during commit never gets lockless-unverified advice."""
+    monkeypatch.setattr(
+        hass.config, "path", lambda *parts: str(tmp_path.joinpath(*parts))
+    )
+    storage = tmp_path / ".storage"
+    storage.mkdir()
+    allocator = DoorCodeAllocator(hass)
+    allocator._protection_required = True
+    hass.data[DOMAIN] = {ALLOCATOR: allocator}
+    build_envelope = activation_module._new_v2_envelope
+    unsafe_report = Mock()
+
+    def make_commit_lock_unsafe(
+        test_hass: Any, registry: AllocationRegistry
+    ) -> dict[str, Any] | None:
+        """Add a second hard link after load but before the commit lock check."""
+        envelope = build_envelope(test_hass, registry)
+        os.link(storage / _IO_LOCK_NAME, tmp_path / "lock-alias")
+        return envelope
+
+    monkeypatch.setattr(activation_module, "_new_v2_envelope", make_commit_lock_unsafe)
+    monkeypatch.setattr(activation_module, "report_unsafe_storage", unsafe_report)
+    await allocator.async_load()
+
+    store = hass.data[DOMAIN][PROTECTED_REGISTRY_STORE]
+    assert store.authorization_state.value == "protective_unknown"
+    assert _protection_status_diagnostics(hass) == {
+        "status": "protective_unknown",
+        "next_step": "preserve_files_no_supported_restore_or_override",
+        "failure_code": "unsafe_lock",
+        "lock_check": "lock_link_count",
+    }
+    unsafe_report.assert_not_called()
+    warnings = [
+        record
+        for record in caplog.records
+        if record.name == activation_module.__name__
+        and record.levelno == logging.WARNING
+    ]
+    assert len(warnings) == 1
+    message = warnings[0].getMessage()
+    assert "failure category unsafe_lock" in message
+    assert "preserve" in message.lower()
+    assert str(tmp_path) not in message
+    assert "restart" not in message.lower()
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
 async def test_v1_activation_rejects_mismatched_live_registry_without_rewrite(
     hass,
 ) -> None:
@@ -579,6 +841,7 @@ async def test_v1_activation_rejects_mismatched_live_registry_without_rewrite(
     protected = hass.data[DOMAIN][PROTECTED_REGISTRY_STORE]
     assert protected.authorization_state.value == "protective_unknown"
     assert protected.last_result is not None
+    assert protected.last_result.failure_code == "legacy_state_mismatch"
     assert allocator._registry.records == {}
     assert _registry_bytes(hass) == legacy_bytes
 
@@ -911,6 +1174,8 @@ async def test_absent_disk_cannot_replace_already_published_owner_state(hass) ->
 
     protected = hass.data[DOMAIN][PROTECTED_REGISTRY_STORE]
     assert protected.authorization_state.value == "protective_unknown"
+    assert protected.last_result is not None
+    assert protected.last_result.failure_code == "legacy_state_without_disk"
     assert allocator._registry.records == {}
     assert not Path(hass.config.path(".storage", STORE_CODE_REGISTRY_KEY)).exists()
     assert not Path(
@@ -946,6 +1211,7 @@ async def test_v2_activation_rejects_mismatched_delayed_legacy_writer(hass) -> N
     protected = hass.data[DOMAIN][PROTECTED_REGISTRY_STORE]
     assert protected.authorization_state.value == "protective_unknown"
     assert protected.last_result is not None
+    assert protected.last_result.failure_code == "legacy_writer_mismatch"
     legacy_store = restarted._store._store
     assert legacy_store._read_only
     assert legacy_store._delay_handle is None
@@ -974,6 +1240,8 @@ async def test_activation_writer_quiesce_failure_stays_non_raising(
 
     protected = hass.data[DOMAIN][PROTECTED_REGISTRY_STORE]
     assert protected.authorization_state.value == "protective_unknown"
+    assert protected.last_result is not None
+    assert protected.last_result.failure_code == "legacy_writer_quiesce_failed"
     assert allocator._registry.records == {}
 
 
@@ -1157,6 +1425,7 @@ async def test_failed_activation_keeps_two_lockless_entries_calendar_only(
     tmp_path: Path,
     failed_write: int,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Unknown activation preserves calendar tracking but issues no codes."""
     monkeypatch.setattr(
@@ -1186,10 +1455,30 @@ async def test_failed_activation_keeps_two_lockless_entries_calendar_only(
     )
     await allocator.async_load()
     assert write_count == failed_write
-    assert (
-        hass.data[DOMAIN][PROTECTED_REGISTRY_STORE].authorization_state.value
-        == "protective_unknown"
-    )
+    store = hass.data[DOMAIN][PROTECTED_REGISTRY_STORE]
+    assert store.authorization_state.value == "protective_unknown"
+    assert store.last_result is not None
+    expected_failure = (
+        "pending_marker_failed",
+        "envelope_write_failed",
+        "final_marker_failed",
+    )[failed_write - 1]
+    assert store.last_result.failure_code == expected_failure
+    assert _protection_status_diagnostics(hass) == {
+        "status": "protective_unknown",
+        "next_step": "preserve_files_no_supported_restore_or_override",
+        "failure_code": expected_failure,
+    }
+    warnings = [
+        record
+        for record in caplog.records
+        if record.name == activation_module.__name__
+        and record.levelno == logging.WARNING
+    ]
+    assert len(warnings) == 1
+    assert f"failure category {expected_failure}" in warnings[0].getMessage()
+    assert str(tmp_path) not in warnings[0].getMessage()
+    assert warnings[0].exc_info is None
 
     first = _lockless_entry("activation-unknown-first")
     second = _lockless_entry("activation-unknown-second")
