@@ -19,6 +19,7 @@ from typing import cast
 import pytest
 
 from custom_components.rental_control.allocator import adoption
+from custom_components.rental_control.allocator import adoption_reports
 from custom_components.rental_control.allocator import allocator as allocator_module
 from custom_components.rental_control.allocator import code_origin
 from custom_components.rental_control.allocator.allocator import DoorCodeAllocator
@@ -172,6 +173,28 @@ def test_last_four_sharing_logs_without_notifying(
     assert "Adopted a shared allocation for slot" in caplog.text
 
 
+def test_observed_alias_does_not_repeat_explained_booking_log(
+    notifications: _Notifications, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A mismatch alias does not log the same last-four verdict again."""
+    caplog.set_level("INFO")
+    allocator = _allocator(
+        _hass(entry_a="last_four", entry_b="last_four", entry_c="date_based")
+    )
+    _adopt(allocator, "entry_a", 3)
+    _adopt(allocator, "entry_b", 5)
+    assert "expected under the last_four generator" in caplog.text
+    _adopt(allocator, "entry_c", 7, code="8765")
+    caplog.clear()
+    _adopt(allocator, "entry_c", 7)
+    assert "expected under the last_four generator" not in caplog.text
+    assert not any(
+        call["notification_id"]
+        == adoption_reports.conflict_notification_id(allocator.code_ref(_CODE))
+        for call in notifications.calls
+    )
+
+
 def test_phoneless_last_four_sharing_still_notifies(
     notifications: _Notifications,
 ) -> None:
@@ -225,6 +248,24 @@ def test_date_based_sharing_still_notifies(notifications: _Notifications) -> Non
     _adopt(allocator, "entry_b", 5)
 
     assert len(notifications.calls) == 1
+
+
+def test_conflict_warning_contains_only_safe_reference(
+    notifications: _Notifications, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The notification's reference locates a warning without exposing the code."""
+    allocator = _allocator(_hass(entry_a="date_based", entry_b="date_based"))
+    _adopt(allocator, "entry_a", 3)
+    _adopt(allocator, "entry_b", 5)
+
+    reference = allocator.code_ref(_CODE)
+    warning = next(
+        record.getMessage() for record in caplog.records if record.levelno >= 30
+    )
+    assert f"code_ref {reference}" in warning
+    assert f"code_ref {reference}" in notifications.calls[0]["message"]
+    assert _CODE not in warning
+    assert "entry_a-guest-3" not in warning
 
 
 def test_static_random_sharing_still_notifies(

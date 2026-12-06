@@ -10,6 +10,7 @@ re-judgement and its dedupe: a stable verdict reports once.
 
 from __future__ import annotations
 
+import logging
 from types import MappingProxyType
 from types import SimpleNamespace
 from typing import Any
@@ -17,6 +18,7 @@ from typing import cast
 
 import pytest
 
+from custom_components.rental_control.allocator import adoption_reports
 from custom_components.rental_control.allocator import allocator as allocator_module
 from custom_components.rental_control.allocator import code_origin
 from custom_components.rental_control.allocator import conflict_notices
@@ -27,6 +29,7 @@ from custom_components.rental_control.allocator.models import AllocationOwner
 from custom_components.rental_control.allocator.models import CycleObservation
 from custom_components.rental_control.allocator.models import CycleRequest
 from custom_components.rental_control.allocator.models import ForcedReissueDirective
+from custom_components.rental_control.allocator.registry import physical_slots
 
 from tests.fixtures.fake_hass import fake_config
 
@@ -272,3 +275,58 @@ async def test_alias_does_not_unexplain_bookings_as_they_join(
 
     assert len(allocator._registry.records[_CODE].owners) == 3
     assert notifications == []
+
+
+async def test_explained_notice_defers_without_repeated_info(
+    notifications: list[str],
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Recheck withdrawal without repeatedly logging an unchanged explanation."""
+    caplog.set_level(logging.INFO)
+    alias = "other:observed:b:front:3"
+    allocator = _shared(
+        _hass(a="on", b="on"),
+        ("a", "guest-a"),
+        ("b", "guest-b"),
+        ("b", alias),
+    )
+    record = allocator._registry.records[_CODE]
+    allocator._registry.announced_conflicts[record.code_ref] = physical_slots(
+        record.owners
+    )
+    for entry, guest in (("a", "guest-a"), ("b", "guest-b")):
+        code_origin.record_cycle_evidence(
+            entry, [SimpleNamespace(identity_key=guest, phone_last_four=_CODE)]
+        )
+    dismissed: list[str] = []
+    monkeypatch.setattr(
+        conflict_notices,
+        "async_dismiss",
+        lambda _hass, notice: dismissed.append(notice),
+    )
+    adoption_reports.rejudge_conflicts(allocator, "a", can_withdraw=False)
+    for _ in range(3):
+        adoption_reports.rejudge_conflicts(allocator, "a")
+    assert dismissed == []
+    assert notifications == []
+    messages = [
+        record.getMessage()
+        for record in caplog.records
+        if "expected under" in record.getMessage()
+    ]
+    assert len(messages) == 1
+    assert "no notification" not in messages[0].lower()
+    allocator._registry.release(alias)
+    adoption_reports.rejudge_conflicts(allocator, "a")
+    assert len(dismissed) == 1
+    assert (
+        len(
+            [
+                record
+                for record in caplog.records
+                if "expected under" in record.getMessage()
+            ]
+        )
+        == 1
+    )

@@ -140,7 +140,9 @@ def _evidence_settled(
     return True
 
 
-def rejudge_conflicts(allocator: DoorCodeAllocator, entry_id: str) -> None:
+def rejudge_conflicts(
+    allocator: DoorCodeAllocator, entry_id: str, *, can_withdraw: bool = True
+) -> None:
     """Re-judge the shared codes this entry holds, once per cycle.
 
     Reporting a conflict only as an owner joins left two holes (#870):
@@ -154,14 +156,21 @@ def rejudge_conflicts(allocator: DoorCodeAllocator, entry_id: str) -> None:
     verdict is announced, while the announcement itself is persisted,
     so a conflict is reported once rather than on every refresh or
     restart. A code no longer in conflict has its notification
-    withdrawn. Observed aliases and forced-release holds are not
-    issuance owners and take no part.
+    withdrawn. Aliases and holds do not form booking conflicts, but a
+    previously announced physical conflict remains live while they occupy
+    distinct slots.
     """
     verdicts: dict[str, ConflictVerdict] = allocator._conflict_verdicts
     conflicts = {record.code_ref: record for record in allocator._registry.conflicts()}
     for code_ref in set(verdicts) - set(conflicts):
         del verdicts[code_ref]
-    conflict_notices.withdraw_resolved(allocator, conflicts)
+    live = {
+        record.code_ref
+        for record in allocator._registry.records.values()
+        if len(physical_slots(record.owners)) > 1
+    }
+    if can_withdraw:
+        conflict_notices.withdraw_resolved(allocator, live)
     for code_ref, record in conflicts.items():
         owners = issuance_owners(record)
         if not any(owner.entry_id == entry_id for owner in owners):
@@ -170,10 +179,18 @@ def rejudge_conflicts(allocator: DoorCodeAllocator, entry_id: str) -> None:
             continue
         explained = _conflict_is_expected(allocator, record, owners)
         verdict = _verdict(owners, explained)
+        if (
+            explained
+            and can_withdraw
+            and physical_slots(record.owners) == physical_slots(owners)
+        ):
+            conflict_notices.withdraw(allocator, code_ref)
         if verdicts.get(code_ref) == verdict:
             continue
         verdicts[code_ref] = verdict
-        _announce_conflict(allocator, record, explained, owners)
+        _announce_conflict(
+            allocator, record, explained, owners, claim_slots=physical_slots(owners)
+        )
 
 
 def report_adoption_conflict(
@@ -187,21 +204,31 @@ def report_adoption_conflict(
     Between bookings, only issuance owners are judged and the verdict is
     remembered for re-judgement, so an alias or hold without phone
     evidence cannot make otherwise explained sharing look unexplained.
-    A code shared by one booking's slot and an alias or hold on another
-    slot is still the same code presented by two slots of a lock, so it
-    is announced as it forms, judged over every owner, but is never
-    re-judged.
+    A code recorded for one booking and an alias or hold at another
+    location is announced as it forms and tracked until the registry no
+    longer records multiple locations.
     """
     owners = issuance_owners(record)
     if len(physical_slots(owners)) < 2:
         if len(physical_slots(record.owners)) < 2:
             return
         explained = _conflict_is_expected(allocator, record)
-        _announce_conflict(allocator, record, explained, record.owners, track=False)
+        _announce_conflict(
+            allocator,
+            record,
+            explained,
+            record.owners,
+            claim_slots=physical_slots(record.owners),
+        )
         return
     explained = _conflict_is_expected(allocator, record, owners)
-    allocator._conflict_verdicts[record.code_ref] = _verdict(owners, explained)
-    _announce_conflict(allocator, record, explained, owners)
+    verdict = _verdict(owners, explained)
+    if explained and allocator._conflict_verdicts.get(record.code_ref) == verdict:
+        return
+    allocator._conflict_verdicts[record.code_ref] = verdict
+    _announce_conflict(
+        allocator, record, explained, owners, claim_slots=physical_slots(owners)
+    )
 
 
 def _announce_conflict(
@@ -210,34 +237,28 @@ def _announce_conflict(
     explained: bool,
     owners: Sequence[AllocationOwner],
     *,
-    track: bool = True,
+    claim_slots: frozenset[SlotKey],
 ) -> None:
     """Log a shared code, and notify unless its sharing is explained.
 
-    A tracked conflict is announced once per set of physical slots and
-    withdrawn once it is explained or resolved; an untracked one, an
-    alias or hold beside a booking, is announced as it forms.
+    Announcements are deduplicated and persisted by physical slot set.
     """
     if explained:
-        if track:
-            conflict_notices.withdraw(allocator, record.code_ref)
         _LOGGER.info(
             "Shared code_ref %s has %d owners, which is expected under the "
             "last_four generator because the code is the guest's "
-            "phone digits. No code was rotated and no notification was "
-            "raised.",
+            "phone digits. No code was rotated.",
             record.code_ref,
             len(record.owners),
         )
         return
-    if track and not conflict_notices.claim(
-        allocator, record.code_ref, physical_slots(owners)
-    ):
+    if not conflict_notices.claim(allocator, record.code_ref, claim_slots):
         _LOGGER.debug("Shared code_ref conflict was already reported")
         return
     _LOGGER.warning(
-        "Shared code registry adoption conflict affecting %d owners. "
+        "Shared code registry adoption conflict for code_ref %s affecting %d owners. "
         "No code was rotated.",
+        record.code_ref,
         len(record.owners),
     )
     places = "\n".join(
@@ -246,8 +267,8 @@ def _announce_conflict(
     _notify(
         allocator,
         (
-            f"Rental Control found one door code in use by more than one "
-            f"booking:\n\n{places}\n\nThe code was left in place and "
+            f"Rental Control found one door code recorded against multiple "
+            f"locations:\n\n{places}\n\nThe code was left in place and "
             f"nothing was rotated. Search the Home Assistant log for "
             f"code_ref {record.code_ref} for the full details."
         ),

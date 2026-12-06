@@ -18,6 +18,7 @@ from ..const import DOMAIN
 from ..const import PROTECTED_REGISTRY_STORE
 from . import adoption_notices
 from . import adoption_reports
+from . import conflict_notices
 from . import lock_holds
 from . import orphans
 from . import protection_gate
@@ -258,6 +259,7 @@ class AllocatorLifecycleMixin(ABC):
                     released.append(outcome)
                 else:
                     retained.append(outcome)
+        conflict_notices.withdraw_released_resolved(self, released)
         return ReleaseReport(released=released, retained=retained)
 
     async def async_clear_orphans(
