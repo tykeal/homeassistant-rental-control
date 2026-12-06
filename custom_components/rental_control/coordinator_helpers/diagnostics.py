@@ -283,13 +283,7 @@ def _protection_status_diagnostics(hass: HomeAssistant) -> dict[str, str]:
         else None
     )
     if protection_status == ProtectionAuthorizationState.PROTECTIVE_UNKNOWN.value:
-        # A rejected transition is refused before any write, so the stored
-        # registry is intact and a restart re-verifies it.
-        protection_action = (
-            "restart_to_reverify_unchanged_registry"
-            if failure_code == "snapshot_transition_invalid"
-            else "preserve_files_no_supported_restore_or_override"
-        )
+        protection_action = "preserve_files_no_supported_restore_or_override"
     elif protection_status == ProtectionAuthorizationState.READY.value:
         protection_action = "none"
     elif store is None:

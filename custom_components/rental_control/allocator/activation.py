@@ -211,7 +211,10 @@ async def _commit_activation(
         _block_activation(store, "protected_commit_failed")
         return False
     if result.state is not ProtectionLoadState.VALID_V2:
-        _block_activation(store, "protected_commit_failed")
+        failure_code = result.failure_code
+        if not failure_code or failure_code == "operation_failed":
+            failure_code = "protected_commit_failed"
+        _block_activation(store, failure_code)
         return False
     return True
 
@@ -351,11 +354,16 @@ def _set_unknown_allocator_state(allocator: DoorCodeAllocator) -> None:
 
 def _block_activation(store: ProtectedRegistryStore, code: str) -> None:
     """Latch one fixed protective failure without exposing caller data."""
-    store._enter_protective_unknown(
-        ProtectionLoadResult(
-            ProtectionLoadState.PROTECTIVE_UNKNOWN,
-            failure_code=code,
-        )
+    result = ProtectionLoadResult(
+        ProtectionLoadState.PROTECTIVE_UNKNOWN,
+        failure_code=code,
+    )
+    store._enter_protective_unknown(result)
+    _LOGGER.warning(
+        "The shared door code registry could not be activated "
+        "(failure category %s). Door codes remain withheld. Preserve the "
+        "registry files and report the failure category when seeking support.",
+        result.failure_code or "operation_failed",
     )
 
 

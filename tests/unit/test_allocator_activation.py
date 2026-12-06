@@ -4,8 +4,11 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from typing import Any
 from typing import cast
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -24,8 +27,14 @@ from custom_components.rental_control.allocator.activation import (
     _validated_legacy_registry,
 )
 from custom_components.rental_control.allocator.allocator import DoorCodeAllocator
+from custom_components.rental_control.allocator.models import (
+    ProtectionAuthorizationState,
+)
 from custom_components.rental_control.allocator.models import ProtectionLoadResult
 from custom_components.rental_control.allocator.models import ProtectionLoadState
+from custom_components.rental_control.allocator.protected_store import (
+    ProtectedRegistryStore,
+)
 from custom_components.rental_control.allocator.registry import AllocationRegistry
 from custom_components.rental_control.allocator.store import serialize_registry_ledger
 
@@ -203,13 +212,14 @@ async def test_quiesce_failure_stops_protected_loading(
 
     assert load_calls == 0
     assert store.unknown_result is not None
-    assert store.unknown_result.failure_code == "operation_failed"
+    assert store.unknown_result.failure_code == "legacy_writer_quiesce_failed"
     assert allocator._registry_lost
 
 
 async def test_protected_load_exception_keeps_allocator_unknown(
     hass,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """An unavailable protected load does not continue with the legacy store."""
     allocator = DoorCodeAllocator(hass)
@@ -228,9 +238,10 @@ async def test_protected_load_exception_keeps_allocator_unknown(
     await activation.async_activate_protected_store(allocator)
 
     assert store.unknown_result is not None
-    assert store.unknown_result.failure_code == "operation_failed"
+    assert store.unknown_result.failure_code == "protected_load_failed"
     assert allocator._registry_lost
     assert allocator._registry_missing is False
+    assert "private load detail" not in caplog.text
 
 
 async def test_absent_store_rejects_unverifiable_pending_legacy_state(
@@ -251,7 +262,7 @@ async def test_absent_store_rejects_unverifiable_pending_legacy_state(
     await activation.async_activate_protected_store(allocator)
 
     assert store.unknown_result is not None
-    assert store.unknown_result.failure_code == "operation_failed"
+    assert store.unknown_result.failure_code == "legacy_state_without_disk"
     assert allocator._registry_lost
     assert allocator._registry_missing is False
 
@@ -275,7 +286,7 @@ async def test_absent_genesis_preflight_failure_stays_protective_unknown(
     await activation.async_activate_protected_store(allocator)
 
     assert store.unknown_result is not None
-    assert store.unknown_result.failure_code == "operation_failed"
+    assert store.unknown_result.failure_code == "snapshot_preflight_failed"
     assert allocator._registry_lost
     assert not allocator._registry_missing
 
@@ -323,22 +334,46 @@ def test_activation_envelope_serialization_failure_returns_no_snapshot(
         "no_envelope",
         "commit_raises",
         "expected_commits",
+        "expected_failure",
     ),
     (
-        (None, True, False, False, 0),
-        (ProtectionLoadState.VALID_V2, False, False, False, 0),
-        (ProtectionLoadState.LEGACY_V1, False, True, False, 0),
-        (ProtectionLoadState.LEGACY_V1, False, False, True, 1),
+        (None, True, False, False, 0, "protected_load_failed"),
+        (
+            ProtectionLoadState.VALID_V2,
+            False,
+            False,
+            False,
+            0,
+            "legacy_snapshot_changed",
+        ),
+        (
+            ProtectionLoadState.LEGACY_V1,
+            False,
+            True,
+            False,
+            0,
+            "snapshot_preflight_failed",
+        ),
+        (
+            ProtectionLoadState.LEGACY_V1,
+            False,
+            False,
+            True,
+            1,
+            "protected_commit_failed",
+        ),
     ),
 )
 async def test_legacy_activation_failure_boundaries_stay_unknown(
     hass,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
     retry_state: ProtectionLoadState | None,
     retry_raises: bool,
     no_envelope: bool,
     commit_raises: bool,
     expected_commits: int,
+    expected_failure: str,
 ) -> None:
     """Every post-parse migration failure remains non-raising and gated."""
     allocator = DoorCodeAllocator(hass)
@@ -365,11 +400,23 @@ async def test_legacy_activation_failure_boundaries_stay_unknown(
     await activation.async_activate_protected_store(allocator)
 
     assert store.unknown_result is not None
-    assert store.unknown_result.failure_code == "operation_failed"
+    assert store.unknown_result.state is ProtectionLoadState.PROTECTIVE_UNKNOWN
+    assert store.unknown_result.failure_code == expected_failure
     assert store.load_count == 2
     assert store.commit_count == expected_commits
     assert allocator._registry_lost
     assert not allocator._registry.records
+    warnings = [
+        record
+        for record in caplog.records
+        if record.name == activation.__name__ and record.levelno == logging.WARNING
+    ]
+    assert len(warnings) == 1
+    assert f"failure category {expected_failure}" in warnings[0].getMessage()
+    assert "preserve" in warnings[0].getMessage().lower()
+    assert warnings[0].exc_info is None
+    assert "private load failure" not in caplog.text
+    assert "private commit failure" not in caplog.text
 
 
 class _ActivationStore:
@@ -430,19 +477,19 @@ class _ActivationStore:
             ProtectionLoadResult(ProtectionLoadState.VALID_V2, data={}),
             None,
             True,
-            "operation_failed",
+            "ledger_invalid",
         ),
         (
             ProtectionLoadResult(ProtectionLoadState.VALID_V2, data={}),
             None,
             False,
-            "operation_failed",
+            "ledger_invalid",
         ),
         (
             ProtectionLoadResult(ProtectionLoadState.ABSENT),
             AllocationRegistry(code_ref_salt="pending-unwritten-owner"),
             True,
-            "operation_failed",
+            "legacy_state_without_disk",
         ),
         (
             ProtectionLoadResult(ProtectionLoadState.LEGACY_V1, data=None),
@@ -480,6 +527,117 @@ async def test_activation_rejects_unverified_load_and_pending_state(
     else:
         assert store.unknown_result is not None
         assert store.unknown_result.failure_code == expected_failure
+
+
+@pytest.mark.parametrize(
+    ("state", "failure", "expected"),
+    (
+        (
+            ProtectionLoadState.PROTECTIVE_UNKNOWN,
+            "pending_marker_failed",
+            "pending_marker_failed",
+        ),
+        (
+            ProtectionLoadState.PROTECTIVE_UNKNOWN,
+            "snapshot_transition_invalid",
+            "snapshot_transition_invalid",
+        ),
+        (ProtectionLoadState.UNAVAILABLE, "unsafe_lock", "unsafe_lock"),
+        (ProtectionLoadState.BUSY, None, "protected_commit_failed"),
+        (
+            ProtectionLoadState.PROTECTIVE_UNKNOWN,
+            "operation_failed",
+            "protected_commit_failed",
+        ),
+        (
+            ProtectionLoadState.UNAVAILABLE,
+            "guest Jasmine PIN 583206 /private/registry",
+            "protected_commit_failed",
+        ),
+    ),
+)
+async def test_failed_activation_commit_retains_sanitized_reason(
+    hass,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    state: ProtectionLoadState,
+    failure: str | None,
+    expected: str,
+) -> None:
+    """Keep a known commit failure while latching the same protective state."""
+    allocator = DoorCodeAllocator(hass)
+    allocator._protection_required = True
+    store = _FixedActivationStore(ProtectionLoadResult(ProtectionLoadState.ABSENT))
+    commit = AsyncMock(return_value=ProtectionLoadResult(state, failure_code=failure))
+    monkeypatch.setattr(store, "async_commit", commit, raising=False)
+    monkeypatch.setattr(activation, "ProtectedRegistryStore", lambda *_args: store)
+
+    await activation.async_activate_protected_store(allocator)
+
+    assert commit.await_count == 1
+    assert store.unknown_result is not None
+    assert store.unknown_result.state is ProtectionLoadState.PROTECTIVE_UNKNOWN
+    assert store.unknown_result.failure_code == expected
+    assert allocator._registry_lost
+    assert not allocator._registry_missing
+    warnings = [
+        record
+        for record in caplog.records
+        if record.name == activation.__name__ and record.levelno == logging.WARNING
+    ]
+    assert len(warnings) == 1
+    assert f"failure category {expected}" in warnings[0].getMessage()
+    assert warnings[0].exc_info is None
+    for private in ("Jasmine", "583206", "/private/registry"):
+        assert private not in caplog.text
+
+
+async def test_cancelled_activation_before_commit_keeps_unverified_state(
+    hass,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Cancellation before a committed result must not create a new latch."""
+    store = ProtectedRegistryStore(hass, asyncio.Lock())
+    monkeypatch.setattr(
+        store, "async_commit", AsyncMock(side_effect=asyncio.CancelledError)
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        await activation._commit_activation(store, {})
+
+    assert store.authorization_state is ProtectionAuthorizationState.UNVERIFIED
+    assert store.last_result is None
+    assert not [
+        record for record in caplog.records if record.name == activation.__name__
+    ]
+
+
+def test_activation_warning_normalizes_arbitrary_caller_text(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A caller cannot put a guest, access code, or path in the warning."""
+    store = _FixedActivationStore(ProtectionLoadResult(ProtectionLoadState.ABSENT))
+
+    activation._block_activation(
+        store,  # type: ignore[arg-type]
+        "guest Jasmine PIN 583206 /private/registry",
+    )
+
+    assert store.unknown_result is not None
+    assert store.unknown_result.state is ProtectionLoadState.PROTECTIVE_UNKNOWN
+    assert store.unknown_result.failure_code == "operation_failed"
+    warnings = [
+        record
+        for record in caplog.records
+        if record.name == activation.__name__ and record.levelno == logging.WARNING
+    ]
+    assert len(warnings) == 1
+    assert "failure category operation_failed" in warnings[0].getMessage()
+    assert "preserve" in warnings[0].getMessage().lower()
+    assert warnings[0].exc_info is None
+    for private in ("Jasmine", "583206", "/private/registry"):
+        assert private not in caplog.text
 
 
 class _FixedActivationStore:
