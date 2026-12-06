@@ -22,6 +22,7 @@ import pytest
 
 from custom_components.rental_control.allocator import adoption
 from custom_components.rental_control.allocator import allocator as allocator_module
+from custom_components.rental_control.allocator import conflict_notices
 from custom_components.rental_control.allocator.allocator import DoorCodeAllocator
 from custom_components.rental_control.allocator.models import AdoptionRequest
 from custom_components.rental_control.allocator.models import AllocationOrigin
@@ -52,6 +53,7 @@ def _inert_notifications(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(code_allocation, "async_create", lambda *_a, **_k: None)
     monkeypatch.setattr(slot_notifications, "async_create", lambda *_a, **_k: None)
     monkeypatch.setattr(slot_notifications, "async_dismiss", lambda *_a, **_k: None)
+    monkeypatch.setattr(conflict_notices, "async_dismiss", lambda *_a, **_k: None)
     monkeypatch.setattr(
         allocator_module,
         "async_create",

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 from . import adoption
 from . import adoption_reports
+from . import conflict_notices
 from . import protection_gate
 from . import recovery
 from . import reissue
@@ -32,6 +33,7 @@ from .models import ForcedReissueDirective
 from .models import ProtectionLoadState
 from .models import ReissueOutcome
 from .registry import AllocationRegistry
+from .registry import physical_slots
 from .registry_mutation import async_commit_staged_registry
 from .registry_mutation import clone_allocator
 from .registry_mutation import lockless_preflight
@@ -255,6 +257,7 @@ def _resolve_cycle_unlocked(
     persist: bool,
 ) -> CycleResult:
     """Calculate one cycle against an isolated registry while its lock is held."""
+    legacy_candidates = conflict_notices.legacy_candidates(allocator)
     reissue_outcomes, staged_reissues = _stage_forced_reissues(allocator, request)
     adopted = _apply_adoptions(allocator, request)
 
@@ -282,8 +285,39 @@ def _resolve_cycle_unlocked(
         allocator, reissue_outcomes, staged_reissues, allocated
     )
     released = allocator._sweep_unlocked(request.observation, request.active_keys)
-    adoption_reports.rejudge_conflicts(allocator, request.observation.entry_id)
     reissue_outcomes = _release_and_report_holds(allocator, request, reissue_outcomes)
+    can_withdraw = not (
+        allocator._registry_lost
+        or allocator._registry_missing
+        or allocator._pending_adoption
+        or allocator._readoption_barriers
+        or not request.adoption_complete
+        or request.observation.unreadable_slots
+        or unaccounted
+    )
+    adoption_reports.rejudge_conflicts(
+        allocator, request.observation.entry_id, can_withdraw=can_withdraw
+    )
+    if can_withdraw:
+        current_slots = {
+            record.code_ref: physical_slots(record.owners)
+            for record in allocator._registry.records.values()
+        }
+        live = {ref for ref, slots in current_slots.items() if len(slots) > 1}
+        observation = request.observation
+        witnessed = {
+            ref
+            for ref, (code, slots) in legacy_candidates.items()
+            if code not in observation.observed_codes
+            and all(
+                entry == observation.entry_id
+                and lock == observation.lockname
+                and slot.isdecimal()
+                and int(slot) in observation.managed_slots
+                for entry, lock, slot in slots - current_slots.get(ref, frozenset())
+            )
+        }
+        conflict_notices.withdraw_legacy_resolved(allocator, witnessed, live)
     recovery_declined = any(
         result.reason in ("recovery_fail_closed", "published_code_unknown")
         for result in allocated.values()

@@ -1,0 +1,13 @@
+---
+fixes:
+  - |
+    Track conflict notices raised during adoption involving observed
+    aliases or forced-release holds, and withdraw them when resolution
+    can be established. Notices describe codes as recorded against
+    multiple locations, without implying every location belongs to a
+    booking. Some older untracked notices and notices involving retained
+    aliases may remain until dismissed or Home Assistant restarts.
+    A dismissed alias- or hold-related notice may reappear if another
+    location is recorded or the code becomes shared by multiple bookings.
+    A previously announced conflict may not be announced again after
+    Home Assistant restarts until the conflict changes.

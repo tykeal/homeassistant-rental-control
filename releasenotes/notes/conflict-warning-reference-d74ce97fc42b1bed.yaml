@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    Include the safe code reference in shared-code conflict warnings so
+    the log entry can be found from the corresponding notification.

@@ -24,9 +24,13 @@ from homeassistant.components.persistent_notification import async_dismiss
 from ..const import DOMAIN
 from . import code_origin
 from . import entry_info
+from .allocator_protocol import AllocatorState
 from .models import AllocationOwner
+from .models import OrphanOutcome
 from .registry import SlotKey
+from .registry import issuance_owners
 from .registry import physical_slot
+from .registry import physical_slots
 from .registry_mutation import after_commit
 
 if TYPE_CHECKING:
@@ -61,11 +65,52 @@ def claim(
     return True
 
 
-def withdraw(allocator: DoorCodeAllocator, code_ref: str) -> None:
+def withdraw(allocator: AllocatorState, code_ref: str) -> None:
     """Forget an announcement and dismiss its notification."""
     if allocator._registry.announced_conflicts.pop(code_ref, None) is None:
         return
     _dismiss(allocator, conflict_notification_id(code_ref))
+
+
+def legacy_candidates(
+    allocator: AllocatorState,
+) -> dict[str, tuple[str, frozenset[SlotKey]]]:
+    """Snapshot untracked physical conflicts before a cycle mutates them."""
+    return {
+        record.code_ref: (record.code, physical_slots(record.owners))
+        for record in allocator._registry.records.values()
+        if record.code_ref not in allocator._registry.announced_conflicts
+        and len(physical_slots(record.owners)) > 1
+        and len(physical_slots(issuance_owners(record))) < 2
+    }
+
+
+def withdraw_released_resolved(
+    allocator: AllocatorState, released: Collection[OrphanOutcome]
+) -> None:
+    """Withdraw notices conclusively resolved by guarded entry removal."""
+    if not (
+        allocator._registry_lost
+        or allocator._registry_missing
+        or allocator._pending_adoption
+        or allocator._readoption_barriers
+    ):
+        live = {
+            record.code_ref
+            for record in allocator._registry.records.values()
+            if len(physical_slots(record.owners)) > 1
+        }
+        for code_ref in {item.code_ref for item in released} - live:
+            withdraw(allocator, code_ref)
+
+
+def withdraw_legacy_resolved(
+    allocator: DoorCodeAllocator, candidates: Collection[str], live: Collection[str]
+) -> None:
+    """Dismiss untracked legacy notices only for witnessed resolutions."""
+    for code_ref in set(candidates) - set(live):
+        if code_ref not in allocator._registry.announced_conflicts:
+            _dismiss(allocator, conflict_notification_id(code_ref))
 
 
 def withdraw_resolved(allocator: DoorCodeAllocator, live: Collection[str]) -> None:
@@ -140,7 +185,7 @@ def _day(value: Any) -> str:
     return ""
 
 
-def _dismiss(allocator: DoorCodeAllocator, notification_id: str) -> None:
+def _dismiss(allocator: AllocatorState, notification_id: str) -> None:
     """Dismiss one notification this module raised."""
     after_commit(
         allocator,
