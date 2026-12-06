@@ -38,8 +38,12 @@ from custom_components.rental_control.allocator.models import AdoptionRequest
 from custom_components.rental_control.allocator.models import AllocationOrigin
 from custom_components.rental_control.allocator.models import AllocationOwner
 from custom_components.rental_control.allocator.models import AllocationRecord
+from custom_components.rental_control.allocator.models import AllocationRequest
 from custom_components.rental_control.allocator.models import CycleObservation
 from custom_components.rental_control.allocator.models import CycleRequest
+from custom_components.rental_control.allocator.models import (
+    ProtectionAuthorizationState,
+)
 from custom_components.rental_control.allocator.models import ProtectionLoadResult
 from custom_components.rental_control.allocator.models import ProtectionLoadState
 from custom_components.rental_control.allocator.protected_store import (
@@ -79,6 +83,9 @@ from custom_components.rental_control.allocator.registry_snapshot_owner_transiti
 from custom_components.rental_control.allocator.registry_snapshot_owner_transitions import (
     owner_transition_slots,
 )
+from custom_components.rental_control.allocator.registry_validation import (
+    prepare_exact_json_bytes,
+)
 from custom_components.rental_control.allocator.release_guard import (
     release_guard_reason,
 )
@@ -87,7 +94,11 @@ from custom_components.rental_control.allocator.store import serialize_registry_
 from custom_components.rental_control.const import CONF_EXCLUDED_SLOTS
 from custom_components.rental_control.const import DOMAIN
 from custom_components.rental_control.const import PROTECTED_REGISTRY_STORE
+from custom_components.rental_control.const import STORE_CODE_REGISTRY_KEY
 from custom_components.rental_control.coordinator_helpers import slot_notifications
+from custom_components.rental_control.coordinator_helpers.diagnostics import (
+    _protection_status_diagnostics,
+)
 from custom_components.rental_control.keymaster_slot_operations import (
     async_keymaster_slot_operation,
 )
@@ -2210,6 +2221,123 @@ async def test_unproven_release_of_fenced_or_observed_owner_is_rejected(
     for record in unprotected_prior["ledger"]["records"]:
         record["owners"][0]["lock_observed"] = False
     assert not validate_snapshot_transition(unprotected_prior, unprotected)
+
+
+@pytest.mark.parametrize("commit_path", ("snapshot", "association"))
+async def test_runtime_transition_after_pending_recovery_preserves_guidance(
+    hass,
+    tmp_path: Path,
+    commit_path: str,
+) -> None:
+    """A runtime rejection can follow recovery that finalized a competing write."""
+    storage = tmp_path / ".storage"
+    store, lock = await _ready_store(hass, storage)
+    allocator = DoorCodeAllocator(hass)
+    allocator._lock = lock
+    allocator._protection_required = True
+    allocator._registry = AllocationRegistry(
+        code_ref_salt="persisted-code-reference-salt"
+    )
+    hass.data.setdefault(DOMAIN, {})[PROTECTED_REGISTRY_STORE] = store
+    loaded = store.loaded_result
+    assert loaded is not None and loaded.data is not None
+    target_data = copy.deepcopy(loaded.data)
+    target_data.update(transaction_id="b" * 32, generation=2)
+    target_data["pending_fences"].append(
+        PendingSlotFence(
+            fence_id="f" * 32,
+            original_km_entry_id="other-lock",
+            slot=7,
+            rc_entry_id="other-entry",
+            owner_ref="other-owner",
+            allocation_ref="other-allocation",
+            created_transaction_id="b" * 32,
+            created_generation=2,
+            fence_type="pending_clear",
+        ).to_record()
+    )
+    target = prepare_exact_json_bytes(
+        {
+            "version": 2,
+            "minor_version": 1,
+            "key": STORE_CODE_REGISTRY_KEY,
+            "data": target_data,
+        }
+    )
+    assert target.data is not None and target.digest is not None
+    registry_path = storage / STORE_CODE_REGISTRY_KEY
+    marker_path = storage / "rental_control.code_registry_protection"
+    prior = json.loads(marker_path.read_bytes())
+    pending = prepare_exact_json_bytes(
+        {
+            "schema_version": 1,
+            "activation_id": prior["activation_id"],
+            "state": "pending",
+            "prior": prior,
+            "target_transaction_id": "b" * 32,
+            "target_generation": 2,
+            "target_digest": target.digest,
+            "kind": "commit",
+        }
+    )
+    assert pending.data is not None
+    registry_path.write_bytes(target.data)
+    marker_path.write_bytes(pending.data)
+
+    if commit_path == "snapshot":
+        result = await async_commit_registry_snapshot(
+            allocator,
+            store,
+            lambda _candidate: None,
+            [],
+            current_exclusion_snapshot=_snapshot_provider([]),
+        )
+    else:
+        transaction_id = "c" * 32
+        previous = AssociationTuple(
+            True, "lock.front_door", None, 0, None, AssociationMode.LEGACY_UNRESOLVED
+        )
+        current = AssociationTuple(
+            True,
+            "lock.front_door",
+            "km-entry",
+            1,
+            transaction_id,
+            AssociationMode.VERIFIED,
+        )
+        result = await store.async_commit_association(
+            AssociationTransaction(
+                transaction_id,
+                2,
+                _BASE_TX,
+                (AssociationChange("rc-entry", previous, current),),
+            )
+        )
+
+    assert result.state is ProtectionLoadState.PROTECTIVE_UNKNOWN
+    assert result.failure_code == "snapshot_transition_invalid"
+    assert store.authorization_state is ProtectionAuthorizationState.PROTECTIVE_UNKNOWN
+    assert not store.operation_snapshot_ready()
+    assert _protection_status_diagnostics(hass) == {
+        "status": "protective_unknown",
+        "next_step": "preserve_files_no_supported_restore_or_override",
+        "failure_code": "snapshot_transition_invalid",
+    }
+    assert registry_path.read_bytes() == target.data
+    assert marker_path.read_bytes() != pending.data
+    finalized = json.loads(marker_path.read_bytes())
+    assert finalized["state"] == "finalized"
+    assert finalized["committed_transaction_id"] == "b" * 32
+    allocation = await allocator.async_allocate(
+        AllocationRequest(
+            entry_id="test-entry",
+            identity_key="test-reservation",
+            preferred_code="4836",
+            code_length=4,
+        )
+    )
+    assert allocation.code is None
+    assert allocation.reason == "protective_unknown"
 
 
 async def test_rejected_self_built_transition_warns_once_and_retries(
