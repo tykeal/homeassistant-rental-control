@@ -216,7 +216,7 @@ jobs:
 
       - name: 'Audit Python project'
         # yamllint disable-line rule:line-length
-        uses: lfreleng-actions/python-audit-action@8d65799880474362c993156b098062b80ede4043  # v0.6.6
+        uses: lfreleng-actions/python-audit-action@ce437f3be74580ebe58ce7ea56cb97c45d2321c3  # v0.6.9
         with:
           python_version: "${{ matrix.python-version }}"
           permit_fail: "${{ vars.NO_BLOCK_AUDIT_FAIL == 'true' }}"
