@@ -157,7 +157,7 @@ jobs:
       - name: 'Build Python project'
         id: python-build
         # yamllint disable-line rule:line-length
-        uses: lfreleng-actions/python-build-action@91bd8e8fd793b7e4b1743dab8493eb1b893c8c34  # v2.1.5
+        uses: lfreleng-actions/python-build-action@05eb59a05bf55096f2626f45220d3dc947c0a263  # v2.1.7
 
   python-tests:
     name: 'Python Tests'
