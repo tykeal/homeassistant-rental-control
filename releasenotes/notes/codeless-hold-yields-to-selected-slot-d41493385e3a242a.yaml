@@ -1,0 +1,12 @@
+---
+fixes:
+  - |
+    A lock slot whose name shows a current or upcoming stay is no longer
+    kept for a later reservation that has no door code yet just because
+    the slot was last recorded for that reservation. The stay shown on
+    the lock keeps its slot, so the sensors and check-in page report the
+    slot that actually holds its code, and the freed capacity lets
+    another reservation with a code use the empty slot instead of being
+    reported as having no empty slot. A slot that shows the codeless
+    reservation's own name or dates is still kept and never cleared while
+    its code is unavailable.
