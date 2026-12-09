@@ -72,14 +72,22 @@ def _codeless_occupied_holds(
         for ms in managed_slots
         if ms.managed and ms.status in {SlotStatus.OCCUPIED, SlotStatus.PHANTOM}
     ]
+    by_key = {res.identity_key: res for res in selected}
     claims = _selected_occupied_slots(selected, occupied)
-    holds = _codeless_identity_or_date_holds(codeless, occupied, claims)
+    holds = _codeless_identity_or_date_holds(codeless, occupied, claims, by_key)
     held_keys = set(holds.values())
     unheld_occupied = [ms for ms in occupied if ms.slot not in holds]
-    reserved_slots = _selected_occupied_slots(selected, unheld_occupied)
-    available = [ms for ms in unheld_occupied if ms.slot not in reserved_slots]
+    reserved = _selected_occupied_slots(selected, unheld_occupied)
     remaining_codeless = [res for res in codeless if res.identity_key not in held_keys]
     for desired_group in _group_codeless_by_stable_name(remaining_codeless).values():
+        available = [
+            ms
+            for ms in unheld_occupied
+            if any(
+                _claim_yields(ms, res, by_key.get(reserved.get(ms.slot, "")))
+                for res in desired_group
+            )
+        ]
         physical = managed_physical_group(desired_group, available, holds)
         if not physical:
             continue
@@ -93,14 +101,10 @@ def _codeless_occupied_holds(
 def _codeless_identity_or_date_holds(
     codeless: list[Reservation],
     occupied: list[ManagedSlot],
-    claims: set[int],
+    claims: dict[int, str],
+    by_key: dict[str, Reservation],
 ) -> dict[int, str]:
-    """Return unambiguous codeless holds before selected slots are reserved.
-
-    A slot claimed by a selected reservation is only held when it also shows
-    the codeless reservation's own name or window, so a stale persisted
-    identity cannot displace the stay the lock actually holds.
-    """
+    """Return unambiguous codeless holds before selected slots are reserved."""
     holds: dict[int, str] = {}
     for res in sorted(
         codeless,
@@ -114,7 +118,7 @@ def _codeless_identity_or_date_holds(
             ms
             for ms in occupied
             if ms.slot not in holds
-            and (ms.slot not in claims or _slot_shows_reservation(ms, res))
+            and _claim_yields(ms, res, by_key.get(claims.get(ms.slot, "")))
         ]
         identity_matches = [
             ms for ms in available if ms.persisted_identity_key == res.identity_key
@@ -136,19 +140,33 @@ def _codeless_identity_or_date_holds(
     return holds
 
 
-def _slot_shows_reservation(ms: ManagedSlot, res: Reservation) -> bool:
-    """Return whether a slot's observed name or window identifies *res*."""
-    return _names_match(
-        ms.actual_name, res.slot_name, res.display_slot_name
-    ) or _datetime_windows_match(
+def _claim_yields(
+    ms: ManagedSlot, res: Reservation, claimant: Reservation | None
+) -> bool:
+    """Return whether a selected claim on *ms* yields to codeless *res*.
+
+    Observed lock evidence outranks a persisted identity: a claimed slot is
+    held for *res* only when it shows *res*'s exact window, or *res*'s name
+    without also showing the claimant's name. On a shared name the persisted
+    identity breaks the tie.
+    """
+    if claimant is None:
+        return True
+    if _datetime_windows_match(
         ms.actual_start, ms.actual_end, res.buffered_start, res.buffered_end
+    ):
+        return True
+    if not _names_match(ms.actual_name, res.slot_name, res.display_slot_name):
+        return False
+    return ms.persisted_identity_key == res.identity_key or not _names_match(
+        ms.actual_name, claimant.slot_name, claimant.display_slot_name
     )
 
 
 def _selected_occupied_slots(
     selected: list[Reservation], occupied: list[ManagedSlot]
-) -> set[int]:
-    """Return occupied slots already attributable to selected reservations."""
+) -> dict[int, str]:
+    """Return occupied slots attributable to selected reservations."""
     selected_keys = {res.identity_key for res in selected}
     matched_slots: dict[int, str] = {
         ms.slot: ms.persisted_identity_key
@@ -170,7 +188,7 @@ def _selected_occupied_slots(
         )
         matched_slots.update({ms.slot: res.identity_key for ms, res in pairs})
         matched_reservations.update(res.identity_key for _ms, res in pairs)
-    return set(matched_slots)
+    return matched_slots
 
 
 def _group_by_stable_name(

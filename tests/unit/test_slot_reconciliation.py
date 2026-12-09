@@ -2575,6 +2575,37 @@ class TestComputeDesiredPlanSoonestN:
         assert plan.slots[5].action is ActionKind.NOOP
         assert all(action.slot != 5 for action in plan.actions)
 
+    @pytest.mark.parametrize(
+        ("slot_name", "expected_slot_owner"),
+        [("RC Guest r-codeless", "r-codeless"), ("RC Guest Shared", "r-active")],
+    )
+    def test_codeless_name_hold_against_selected_persisted_identity(
+        self, slot_name: str, expected_slot_owner: str
+    ) -> None:
+        """A codeless name keeps its slot unless the name is shared."""
+        reservations, slots = self._stale_hold_inputs()
+        active, _coded, codeless = reservations
+        if slot_name == "RC Guest Shared":
+            for res in (active, codeless):
+                res.slot_name = "Guest Shared"
+                res.display_slot_name = "RC Guest Shared"
+        slots[0].persisted_identity_key = "r-active"
+        slots[0].actual_name = slot_name
+        slots[0].actual_start = None
+        slots[0].actual_end = None
+
+        plan = compute_desired_plan(
+            reservations,
+            slots,
+            max_events=2,
+            plan_id="p-codeless-name-hold",
+            generated_at=_dt(2026, 7, 1),
+        )
+
+        assert plan.selected[expected_slot_owner] == 5
+        if expected_slot_owner == "r-codeless":
+            assert all(action.slot != 5 for action in plan.actions)
+
 
 # ---------------------------------------------------------------------------
 # T025: No-farther-before-nearer, tie-breaker, churn minimization, overflow rank
