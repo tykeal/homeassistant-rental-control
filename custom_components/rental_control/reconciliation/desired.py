@@ -369,7 +369,7 @@ def _compute_desired_plan_from_request(req: DesiredPlanRequest) -> DesiredPlan:
         for rank_offset, res in enumerate(overflow)
     }
     selected_np, overflow, retained_holds = retain_codeless_occupied_holds(
-        selected_np, overflow, req.managed_slots
+        selected_np, overflow, req.managed_slots, protected
     )
     selected = sorted(
         [*protected, *selected_np],

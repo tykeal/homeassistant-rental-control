@@ -7,6 +7,7 @@ from __future__ import annotations
 from .enums import SlotStatus
 from .identity import _datetime_as_utc
 from .identity import _datetime_windows_match
+from .identity import _names_match
 from .identity import _reservation_name_key
 from .pairing import managed_physical_group
 from .pairing import pair_managed_group
@@ -19,9 +20,16 @@ def retain_codeless_occupied_holds(
     selected: list[Reservation],
     overflow: list[Reservation],
     managed_slots: list[ManagedSlot],
+    protected: list[Reservation] | None = None,
 ) -> tuple[list[Reservation], list[Reservation], dict[int, str]]:
-    """Move occupied codeless reservations from capacity overflow to selected."""
-    held_slots = _codeless_occupied_holds(selected, overflow, managed_slots)
+    """Move occupied codeless reservations from capacity overflow to selected.
+
+    Protected reservations are not returned but take precedence over codeless
+    holds for occupied slots they identify.
+    """
+    held_slots = _codeless_occupied_holds(
+        [*(protected or []), *selected], overflow, managed_slots
+    )
     if not held_slots:
         return selected, overflow, {}
     hold_keys = set(held_slots.values())
@@ -64,7 +72,8 @@ def _codeless_occupied_holds(
         for ms in managed_slots
         if ms.managed and ms.status in {SlotStatus.OCCUPIED, SlotStatus.PHANTOM}
     ]
-    holds = _codeless_identity_or_date_holds(codeless, occupied)
+    claims = _selected_occupied_slots(selected, occupied)
+    holds = _codeless_identity_or_date_holds(codeless, occupied, claims)
     held_keys = set(holds.values())
     unheld_occupied = [ms for ms in occupied if ms.slot not in holds]
     reserved_slots = _selected_occupied_slots(selected, unheld_occupied)
@@ -82,9 +91,16 @@ def _codeless_occupied_holds(
 
 
 def _codeless_identity_or_date_holds(
-    codeless: list[Reservation], occupied: list[ManagedSlot]
+    codeless: list[Reservation],
+    occupied: list[ManagedSlot],
+    claims: set[int],
 ) -> dict[int, str]:
-    """Return unambiguous codeless holds before selected slots are reserved."""
+    """Return unambiguous codeless holds before selected slots are reserved.
+
+    A slot claimed by a selected reservation is only held when it also shows
+    the codeless reservation's own name or window, so a stale persisted
+    identity cannot displace the stay the lock actually holds.
+    """
     holds: dict[int, str] = {}
     for res in sorted(
         codeless,
@@ -94,7 +110,12 @@ def _codeless_identity_or_date_holds(
             item.identity_key,
         ),
     ):
-        available = [ms for ms in occupied if ms.slot not in holds]
+        available = [
+            ms
+            for ms in occupied
+            if ms.slot not in holds
+            and (ms.slot not in claims or _slot_shows_reservation(ms, res))
+        ]
         identity_matches = [
             ms for ms in available if ms.persisted_identity_key == res.identity_key
         ]
@@ -113,6 +134,15 @@ def _codeless_identity_or_date_holds(
         if matches:
             holds[sorted(matches, key=lambda ms: ms.slot)[0].slot] = res.identity_key
     return holds
+
+
+def _slot_shows_reservation(ms: ManagedSlot, res: Reservation) -> bool:
+    """Return whether a slot's observed name or window identifies *res*."""
+    return _names_match(
+        ms.actual_name, res.slot_name, res.display_slot_name
+    ) or _datetime_windows_match(
+        ms.actual_start, ms.actual_end, res.buffered_start, res.buffered_end
+    )
 
 
 def _selected_occupied_slots(
