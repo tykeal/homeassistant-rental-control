@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from dataclasses import field
 from datetime import UTC
 from datetime import datetime
 import hashlib
@@ -24,12 +26,76 @@ from .keymaster_operation_validation import _authorization_inputs
 from .keymaster_operation_validation import _resolve_required_capabilities
 
 
+@dataclass(frozen=True, slots=True)
+class FenceTarget:
+    """The exact slot, owner and kind one appended fence protects."""
+
+    keymaster_entry_id: str
+    slot: int
+    rc_entry_id: str
+    owner_reference: str = field(repr=False)
+    allocation_reference: str = field(repr=False)
+    fence_type: str
+
+
+def append_operation_fence(
+    data: dict[str, Any],
+    target: FenceTarget,
+    transaction_id: str,
+    generation: int,
+) -> None:
+    """Append one fence to a staged snapshot, refusing conflicting fences."""
+    from .allocator.registry_safety_models import PendingSlotFence
+
+    records = data.get("pending_fences")
+    if not isinstance(records, list) or not all(
+        validate_pending_fence(record) for record in records
+    ):
+        raise ValueError("invalid_fences")
+    same_slot = [
+        record
+        for record in records
+        if record["original_km_entry_id"] == target.keymaster_entry_id
+        and record["slot"] == target.slot
+    ]
+    if any(
+        record["rc_entry_id"] == target.rc_entry_id
+        and record["owner_ref"] == target.owner_reference
+        and record["allocation_ref"] == target.allocation_reference
+        and record["fence_type"] == target.fence_type
+        for record in same_slot
+    ):
+        raise ValueError("fence_already_present")
+    clears = [record for record in same_slot if record["fence_type"] == "pending_clear"]
+    if target.fence_type == "allocation" and clears:
+        raise ValueError("pending_clear")
+    if target.fence_type == "pending_clear" and any(
+        record["rc_entry_id"] != target.rc_entry_id
+        or record["owner_ref"] != target.owner_reference
+        or record["allocation_ref"] != target.allocation_reference
+        for record in clears
+    ):
+        raise ValueError("ambiguous_pending_clear")
+    records.append(
+        PendingSlotFence(
+            fence_id=secrets.token_hex(16),
+            original_km_entry_id=target.keymaster_entry_id,
+            slot=target.slot,
+            rc_entry_id=target.rc_entry_id,
+            owner_ref=target.owner_reference,
+            allocation_ref=target.allocation_reference,
+            created_transaction_id=transaction_id,
+            created_generation=generation,
+            fence_type=target.fence_type,
+        ).to_record()
+    )
+
+
 async def _async_acknowledge_fence(
     hass: HomeAssistant,
     request: _FenceRequest,
 ) -> bool:
     """Commit one current-generation fence with a locked live preflight."""
-    from .allocator.registry_safety_models import PendingSlotFence
     from .allocator.registry_snapshot import SnapshotCommitHooks
     from .allocator.registry_snapshot import async_commit_registry_snapshot
     from .allocator.registry_snapshot import serialize_exclusion_snapshots
@@ -63,53 +129,18 @@ async def _async_acknowledge_fence(
             request.slot,
         ):
             raise ValueError("owner_changed")
-        records = data.get("pending_fences")
-        if not isinstance(records, list) or not all(
-            validate_pending_fence(record) for record in records
-        ):
-            raise ValueError("invalid_fences")
-        if any(
-            record["original_km_entry_id"] == request.initial.keymaster_entry.entry_id
-            and record["slot"] == request.slot
-            and record["rc_entry_id"] == request.rc_entry_id
-            and record["owner_ref"] == request.owner_reference
-            and record["allocation_ref"] == request.allocation_reference
-            and record["fence_type"] == request.fence_type
-            for record in records
-        ):
-            raise ValueError("fence_already_present")
-        same_slot_clear = any(
-            record["original_km_entry_id"] == request.initial.keymaster_entry.entry_id
-            and record["slot"] == request.slot
-            and record["fence_type"] == "pending_clear"
-            for record in records
-        )
-        if request.fence_type == "allocation" and same_slot_clear:
-            raise ValueError("pending_clear")
-        if request.fence_type == "pending_clear" and any(
-            record["original_km_entry_id"] == request.initial.keymaster_entry.entry_id
-            and record["slot"] == request.slot
-            and record["fence_type"] == "pending_clear"
-            and (
-                record["rc_entry_id"] != request.rc_entry_id
-                or record["owner_ref"] != request.owner_reference
-                or record["allocation_ref"] != request.allocation_reference
-            )
-            for record in records
-        ):
-            raise ValueError("ambiguous_pending_clear")
-        records.append(
-            PendingSlotFence(
-                fence_id=secrets.token_hex(16),
-                original_km_entry_id=request.initial.keymaster_entry.entry_id,
+        append_operation_fence(
+            data,
+            FenceTarget(
+                keymaster_entry_id=request.initial.keymaster_entry.entry_id,
                 slot=request.slot,
                 rc_entry_id=request.rc_entry_id,
-                owner_ref=request.owner_reference,
-                allocation_ref=request.allocation_reference,
-                created_transaction_id=transaction_id,
-                created_generation=generation,
+                owner_reference=request.owner_reference,
+                allocation_reference=request.allocation_reference,
                 fence_type=request.fence_type,
-            ).to_record()
+            ),
+            transaction_id,
+            generation,
         )
 
     def event_loop_preflight() -> ProtectionLoadResult | None:
