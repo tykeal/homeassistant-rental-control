@@ -231,7 +231,8 @@ async def _apply_set_locked(self, coordinator: Any, slot: int, res, plan_id: str
         self._pending_fences.pop(slot, None)
         if mutation["status"] == "confirmed":
             self._logger.info(
-                "Set confirmed for slot %d: the lock reports the door code written",
+                "Set confirmed for slot %d: Keymaster shows the expected slot "
+                "name; the door code is verified by later lock reads",
                 slot,
             )
             _publish_written_override(self, slot, build_tentative_override(res))
