@@ -1,0 +1,21 @@
+---
+fixes:
+  - |
+    A booking whose door code record pointed at a different slot than the
+    one Rental Control planned for it, or at no lock slot at all (as after
+    switching an entry to lockless and back to the same lock), was never
+    programmed and nothing was logged. Before programming such a booking,
+    Rental Control now moves its record to the planned slot through the
+    protected code registry, but only when a fresh read of the lock shows
+    the planned slot empty, the booking's code absent from every managed
+    slot, the previous slot readable, adoption complete, and no pending
+    clear, hold or other protected operation depending on either slot. A
+    record on a slot that Rental Control never authorized a write for is
+    left in place. Whenever a planned door code or access date write is
+    refused, a warning naming the entry, slot and reason is logged once
+    until the reason changes; it states that nothing was written to the
+    lock, since an allocated code is not a programmed one. A door code
+    write that Keymaster confirms by its expected slot name is now logged
+    at info level.
+    Codes programmed by hand into a booking's matched slot are still kept
+    and never overwritten.

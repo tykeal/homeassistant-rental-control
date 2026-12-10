@@ -11,6 +11,7 @@ from ..keymaster_operations import persisted_owner_identity_for_slot
 from ..keymaster_operations import prepare_verified_intent
 from ..keymaster_operations import protected_registry_active
 from ..keymaster_operations import verified_lifecycle_active
+from ..keymaster_owner_relocation import async_relocate_owner_for_planned_set
 from ..keymaster_slot_operations import async_slot_operation
 from ..reconciliation import ActionKind
 from .apply_dispatch import classify_action
@@ -24,6 +25,8 @@ from .apply_update import build_replacement_plan_id
 from .apply_update import build_update_time_suppression
 from .apply_update import parse_drift_fields
 from .apply_update import realign_update_times_override
+from .set_refusals import report_intent_refusal
+from .set_refusals import report_set_refusal
 from .shell_apply_clear import apply_clear
 
 _apply_clear = apply_clear
@@ -173,17 +176,15 @@ async def _apply_set_locked(self, coordinator: Any, slot: int, res, plan_id: str
         guard = capture_reservation_guard(
             self, coordinator, slot, res.identity_key, include_code=True
         )
-        intent = await prepare_verified_intent(
-            coordinator,
-            slot,
-            res.identity_key,
-            tuple(key.format(slot=slot) for key in _SET_REQUIRED_PROPERTIES),
-            "allocation",
-            allow_native_empty_text=True,
-        )
+        intent = await _prepare_set_intent(self, coordinator, slot, res.identity_key)
         if intent is None:
             return self._operation_result_type(kind="set", slot=slot, unconfirmed=True)
-    if not await self._slot_confirmed_empty(coordinator, slot, intent=intent):
+    empty = await self._slot_confirmed_empty(coordinator, slot, intent=intent)
+    if verified:
+        report_set_refusal(
+            self, coordinator, slot, None if empty else "target_not_free"
+        )
+    if not empty:
         self._record_slot_error(slot, "slot not confirmed empty before set")
         return self._operation_result_type(
             kind="set", slot=slot, unconfirmed=True, error="slot not confirmed empty"
@@ -229,7 +230,11 @@ async def _apply_set_locked(self, coordinator: Any, slot: int, res, plan_id: str
             return self._operation_result_type(kind="set", slot=slot, unconfirmed=True)
         self._pending_fences.pop(slot, None)
         if mutation["status"] == "confirmed":
-            self._logger.debug("Set confirmed for slot %d", slot)
+            self._logger.info(
+                "Set confirmed for slot %d: Keymaster shows the expected slot "
+                "name; the door code is verified by later lock reads",
+                slot,
+            )
             _publish_written_override(self, slot, build_tentative_override(res))
             self._clear_slot_error(slot)
         elif mutation["revert"]:
@@ -243,6 +248,32 @@ async def _apply_set_locked(self, coordinator: Any, slot: int, res, plan_id: str
                 "Set unconfirmed for slot %d; keeping tentative assignment", slot
             )
     return result
+
+
+async def _prepare_set_intent(
+    self: Any, coordinator: Any, slot: int, identity_key: str
+) -> VerifiedOperationIntent | None:
+    """Bind the owner to its planned slot, then fence the write, or warn.
+
+    Recovery is reported only once the pre-write emptiness check passes.
+    """
+    properties = tuple(key.format(slot=slot) for key in _SET_REQUIRED_PROPERTIES)
+    reason = await async_relocate_owner_for_planned_set(
+        coordinator, slot, identity_key, properties
+    )
+    intent = None
+    if reason is None:
+        intent = await prepare_verified_intent(
+            coordinator,
+            slot,
+            identity_key,
+            properties,
+            "allocation",
+            allow_native_empty_text=True,
+        )
+    if intent is None:
+        report_intent_refusal(self, coordinator, slot, identity_key, reason=reason)
+    return intent
 
 
 async def _set_invalidation_reason(
@@ -304,9 +335,13 @@ async def _apply_update_times_locked(self, coordinator: Any, slot: int, res):
             "allocation",
         )
         if intent is None:
+            report_intent_refusal(
+                self, coordinator, slot, res.identity_key, "update_times"
+            )
             return self._operation_result_type(
                 kind="update_times", slot=slot, unconfirmed=True
             )
+        report_set_refusal(self, coordinator, slot, None, "update_times")
     async with self._lock:
         self.suppress_state_changes(
             slot,
