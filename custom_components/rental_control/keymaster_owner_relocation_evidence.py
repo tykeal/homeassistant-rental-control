@@ -205,18 +205,24 @@ def _slot_refusal(
     owner: AllocationOwner,
     observation: CycleObservation,
 ) -> str | None:
-    """Require the code absent from the lock and a readable old slot."""
+    """Require the code provably absent from the lock and a readable old slot.
+
+    An unreadable managed slot could hold the booking's code, so absence
+    is only proven when every managed slot the operator has not excluded
+    was read, as for every other allocator gate.
+    """
     if record.code in observation.observed_codes:
         return "code_observed"
-    if owner.slot is None:
-        return None
     excluded = slot_exclusions.load(request.coordinator.hass, request.rc_entry_id)
-    if (
-        owner.slot not in observation.managed_slots
-        or owner.slot in observation.unreadable_slots
-        or owner.slot in excluded
-    ):
-        return "source_unreadable"
+    if owner.slot is not None:
+        if (
+            owner.slot not in observation.managed_slots
+            or owner.slot in observation.unreadable_slots
+            or owner.slot in excluded
+        ):
+            return "source_unreadable"
+    if observation.unreadable_slots.difference(excluded):
+        return "slots_unreadable"
     return None
 
 

@@ -31,12 +31,16 @@ from custom_components.rental_control.allocator.reissue_holds import (
     forced_release_hold_key,
 )
 from custom_components.rental_control.allocator.singleton import get_allocator
+from custom_components.rental_control.const import CONF_EXCLUDED_SLOTS
 from custom_components.rental_control.coordinator_helpers import code_allocation
 from custom_components.rental_control.coordinator_helpers.models import (
     KeymasterSlotSnapshot,
 )
 from custom_components.rental_control.coordinator_helpers.reissue import (
     CodeResolutionRequest,
+)
+from custom_components.rental_control.event_overrides_helpers.set_refusals import (
+    ledger_refusal_reason,
 )
 from custom_components.rental_control.event_overrides_helpers.set_refusals import (
     report_set_refusal,
@@ -207,9 +211,9 @@ async def test_fenced_owner_move_resolves_its_old_fence(hass, tmp_path: Path) ->
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
-async def test_lockless_owner_binds_only_after_adoption(hass, tmp_path: Path) -> None:
+async def testlockless_owner_binds_only_after_adoption(hass, tmp_path: Path) -> None:
     """A lock-link change leaves lockless owners; they bind once adopted."""
-    coordinator, store, allocator, _lock = await _setup(
+    coordinator, store, allocator, lock = await _setup(
         hass, tmp_path, [(_CODE, _owner(_IDENTITY, None, None))]
     )
     allocator._readoption_barriers[_RC_ENTRY_ID] = _KM_ENTRY_ID
@@ -220,7 +224,16 @@ async def test_lockless_owner_binds_only_after_adoption(hass, tmp_path: Path) ->
     assert _location(allocator) == (None, None)
     assert _fences(store) == []
     allocator._pending_adoption.clear()
+    lock.unreadable.add(19)
+    assert await _relocate(coordinator, 17) == "slots_unreadable"
+    assert _location(allocator) == (None, None)
+    entry = coordinator.config_entry
+    hass.config_entries.async_update_entry(
+        entry,
+        data={**entry.data, CONF_EXCLUDED_SLOTS: [{"slot": 19, "reason": "dead"}]},
+    )
 
+    # An operator-excluded unreadable slot does not block, as elsewhere.
     assert await _relocate(coordinator, 17) is None
 
     assert _location(allocator) == (_KM_ENTRY_ID, 17)
@@ -253,6 +266,7 @@ async def _pending_clear_at_old_slot(hass, coordinator, lock) -> None:
         ("code_on_old_slot", "code_observed"),
         ("code_on_other_slot", "code_observed"),
         ("old_slot_unreadable", "source_unreadable"),
+        ("other_slot_unreadable", "slots_unreadable"),
         ("target_operator_code", "target_not_free"),
         ("target_unreadable", "target_not_free"),
         ("target_observed_owner", "target_claimed"),
@@ -307,9 +321,11 @@ async def test_unsafe_relocation_is_refused_without_change(
             "target_operator_code": {16: "9150"},
         }.get(case, {})
     )
-    lock.unreadable |= {"old_slot_unreadable": {18}, "target_unreadable": {16}}.get(
-        case, set()
-    )
+    lock.unreadable |= {
+        "old_slot_unreadable": {18},
+        "other_slot_unreadable": {19},
+        "target_unreadable": {16},
+    }.get(case, set())
     if case == "changed_during_commit":
         lock.after_reads = (4, {16: "9150"})
     ledger = deepcopy(allocator._registry)
@@ -349,20 +365,26 @@ def test_refused_write_warning_is_deduplicated(caplog) -> None:
         report_set_refusal(overrides, coordinator, 16, None)
         report_set_refusal(overrides, coordinator, 16, None)
         report_set_refusal(overrides, coordinator, 16, "target_not_free")
+        report_set_refusal(overrides, coordinator, 16, "owner_unbound", "update_times")
+        report_set_refusal(overrides, coordinator, 16, "owner_unbound", "update_times")
 
     warnings = [
         record.getMessage()
         for record in caplog.records
         if record.levelno == logging.WARNING
     ]
-    assert len(warnings) == 4
+    assert len(warnings) == 5
     assert all("entry-a" in message for message in warnings)
-    assert "slot 16" in warnings[0] and "(owner_other_lock)" in warnings[0]
+    assert all("Nothing was written" in message for message in warnings)
+    assert "allocated door code into slot 16" in warnings[0]
+    assert "(owner_other_lock)" in warnings[0]
     assert "slot 17" in warnings[1]
     assert "(target_not_free)" in warnings[2]
+    assert "access dates of slot 16" in warnings[4]
     assert overrides._set_refusals == {
-        16: "target_not_free",
-        17: "owner_other_lock",
+        (16, "set"): "target_not_free",
+        (17, "set"): "owner_other_lock",
+        (16, "update_times"): "owner_unbound",
     }
     infos = [r for r in caplog.records if r.levelno == logging.INFO]
     assert len(infos) == 1
@@ -442,3 +464,125 @@ async def test_operator_code_in_matched_slot_is_never_overwritten(
         assert await _relocate(coordinator) == (None if bound_first else "owner_held")
         assert allocator._registry.code_for_identity(_IDENTITY) == _CODE
         assert _location(allocator) == location
+
+
+_FUTURE = {"future-a": "3172", "future-b": "5284", "future-c": "6396"}
+
+
+def _future(identity: str, start: datetime) -> Reservation:
+    """Return a future reservation planned into a free managed slot."""
+    end = start + timedelta(days=2)
+    return Reservation(
+        identity_key=identity,
+        start=start,
+        end=end,
+        buffered_start=start,
+        buffered_end=end,
+        summary=f"Reserved: {identity}",
+        slot_name=identity,
+        display_slot_name=f"RC {identity}",
+        slot_code="0000",
+    )
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_field_lockless_owners_bind_free_slots_and_keep_guest(
+    hass, tmp_path: Path
+) -> None:
+    """Field state after a lockless switch back to the same lock.
+
+    Four lockless owners; the active guest's matched slot holds an
+    operator-kept code different from its allocation, and the three
+    future bookings plan SETs into free slots. The future owners bind
+    and may be written with their existing codes; the guest is never
+    bound to the occupied slot, re-issued or overwritten, and its date
+    update is refused with a reason rather than silently.
+    """
+    owners = [(_CODE, _owner(_IDENTITY, None, None))]
+    owners += [(code, _owner(key, None, None)) for key, code in _FUTURE.items()]
+    coordinator, store, allocator, lock = await _setup(hass, tmp_path, owners)
+    lock.pins[_START] = "9150"
+    start = datetime.now(UTC).replace(microsecond=0) - timedelta(days=1)
+    guest = _guest(start)
+    future = [
+        _future(key, start + timedelta(days=7 * n)) for n, key in enumerate(_FUTURE, 1)
+    ]
+    await code_allocation.async_resolve_codes(
+        CodeResolutionRequest(
+            hass,
+            _RC_ENTRY_ID,
+            _KM_ENTRY_ID,
+            4,
+            _observed(lock, start),
+            [guest, *future],
+        )
+    )
+    assert guest.slot_code == "9150"
+    assert [item.slot_code for item in future] == list(_FUTURE.values())
+
+    for slot, (identity, code) in enumerate(_FUTURE.items(), _START + 1):
+        assert (
+            await async_relocate_owner_for_planned_set(
+                coordinator, slot, identity, _set_properties(slot)
+            )
+            is None
+        )
+        assert _location(allocator, identity) == (_KM_ENTRY_ID, slot)
+        assert allocator._registry.code_for_identity(identity) == code
+        intent = await async_prepare_verified_operation_intent(
+            hass,
+            _RC_ENTRY_ID,
+            slot=slot,
+            owner_identity_key=identity,
+            required_properties=_set_properties(slot),
+            allow_native_empty_text=True,
+        )
+        assert intent is not None
+
+    assert await _relocate(coordinator) == "owner_held"
+    assert _location(allocator) == (None, None)
+    assert allocator._registry.code_for_identity(_IDENTITY) == _CODE
+    assert lock.pins == {_START: "9150"}
+    assert sorted(fence["slot"] for fence in _fences(store)) == [17, 18, 19]
+    assert ledger_refusal_reason(coordinator, _START, _IDENTITY) == "owner_unbound"
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_set_skipped_by_emptiness_check_is_reported(
+    hass, tmp_path: Path, caplog, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An authorized SET that the pre-write check blocks still warns once."""
+    coordinator, _store, _allocator, _lock = await _setup(
+        hass, tmp_path, [(_CODE, _owner(_IDENTITY, None, None))]
+    )
+    overrides = coordinator.event_overrides
+
+    async def _occupied(*_args: Any, **_kwargs: Any) -> bool:
+        """Report the target slot as not confirmed empty."""
+        return False
+
+    monkeypatch.setattr(overrides, "_slot_confirmed_empty", _occupied)
+    now = datetime.now(UTC)
+    reservation = SimpleNamespace(
+        identity_key=_IDENTITY,
+        slot_name="Guest",
+        slot_code=_CODE,
+        start=now + timedelta(hours=1),
+        end=now + timedelta(hours=2),
+        buffered_start=now + timedelta(hours=1),
+        buffered_end=now + timedelta(hours=2),
+        display_slot_name="Guest",
+    )
+
+    with caplog.at_level(logging.INFO):
+        for plan_id in ("first", "second"):
+            result = await overrides._apply_set(
+                coordinator, _START, reservation, plan_id
+            )
+            assert result.unconfirmed
+
+    messages = [r.getMessage() for r in caplog.records if r.levelno >= logging.INFO]
+    refusals = [m for m in messages if "(target_not_free)" in m]
+    assert len(refusals) == 1
+    assert not any("authorized to write slot" in m for m in messages)
+    assert overrides._set_refusals == {(_START, "set"): "target_not_free"}

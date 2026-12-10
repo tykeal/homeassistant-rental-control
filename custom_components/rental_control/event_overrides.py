@@ -214,7 +214,7 @@ class EventOverrides:
         self._retry_counts: dict[int, int] = {}
         self._slot_operations_pending: dict[int, int] = {}
         self._slot_miss_counts: dict[int, int] = {}
-        self._set_refusals: dict[int, str] = {}
+        self._set_refusals: dict[tuple[int, str], str] = {}
         self._slot_uids: dict[int, str | None] = {}
         self._start_slot = start_slot
         (

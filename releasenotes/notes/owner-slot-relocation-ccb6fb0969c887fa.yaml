@@ -11,7 +11,10 @@ fixes:
     slot, the previous slot readable, adoption complete, and no pending
     clear, hold or other protected operation depending on either slot. A
     record on a slot that Rental Control never authorized a write for is
-    left in place. Whenever a planned write is refused, a warning naming
-    the entry, slot and reason is logged once until the reason changes.
+    left in place. Whenever a planned door code or access date write is
+    refused, a warning naming the entry, slot and reason is logged once
+    until the reason changes; it states that nothing was written to the
+    lock, since an allocated code is not a programmed one. A confirmed
+    door code write is now logged at info level.
     Codes programmed by hand into a booking's matched slot are still kept
     and never overwritten.
