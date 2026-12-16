@@ -129,6 +129,9 @@ class RentalControlCoordinator(
     def __init__(self, hass: HomeAssistant, config_entry: ConfigEntry):
         """Set up a calendar coordinator."""
         self._init_config_state(config_entry, hass)
+        self.feed_last_successful_fetch = None
+        self.feed_fetch_failed = False
+        self.feed_using_cached_calendar = False
         super().__init__(
             hass=hass,
             logger=_LOGGER,
