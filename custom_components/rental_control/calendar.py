@@ -99,6 +99,16 @@ class RentalControlCalendar(
         return bool(self.coordinator.last_update_success)
 
     @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return booking-feed freshness independently of calendar occupancy."""
+        fetched = self.coordinator.feed_last_successful_fetch
+        return {
+            "feed_last_successful_fetch": fetched.isoformat() if fetched else None,
+            "feed_fetch_failed": self.coordinator.feed_fetch_failed,
+            "feed_using_cached_calendar": self.coordinator.feed_using_cached_calendar,
+        }
+
+    @property
     def _date_only(self) -> bool:
         """Return whether date-only display is enabled."""
         return bool(

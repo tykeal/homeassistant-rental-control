@@ -115,6 +115,21 @@ async def test_initial_data_load(
     assert coordinator.data is not None
     assert len(coordinator.data) > 0
 
+    calendar_entry = next(
+        entry
+        for entry in er.async_entries_for_config_entry(
+            er.async_get(hass), mock_config_entry.entry_id
+        )
+        if entry.domain == "calendar"
+    )
+    calendar_state = hass.states.get(calendar_entry.entity_id)
+    assert calendar_state is not None
+    assert calendar_state.attributes["feed_last_successful_fetch"] == (
+        coordinator.feed_last_successful_fetch.isoformat()
+    )
+    assert calendar_state.attributes["feed_fetch_failed"] is False
+    assert calendar_state.attributes["feed_using_cached_calendar"] is False
+
 
 # ---------------------------------------------------------------------------
 # T113 – scheduled refresh

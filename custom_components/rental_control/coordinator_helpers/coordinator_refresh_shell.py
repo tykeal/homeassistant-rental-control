@@ -50,6 +50,10 @@ def _verified_link(coordinator: Any) -> bool:
 class CoordinatorRefreshMixin(CoordinatorAllocationMixin):
     """Provide extracted coordinator shell behavior."""
 
+    feed_last_successful_fetch: datetime | None
+    feed_fetch_failed: bool
+    feed_using_cached_calendar: bool
+
     async def _async_get_events_impl(
         self, hass: HomeAssistant, start_date: datetime, end_date: datetime
     ) -> list[CalendarEvent]:
@@ -120,6 +124,8 @@ class CoordinatorRefreshMixin(CoordinatorAllocationMixin):
         try:
             new_calendar = await self._async_fetch_calendar()
         except UpdateFailed:
+            self.feed_fetch_failed = True
+            self.feed_using_cached_calendar = self.data is not None
             if self.data is not None:
                 _LOGGER.warning(
                     "Calendar fetch or parse failed; using cached data (%d events)",
@@ -132,6 +138,8 @@ class CoordinatorRefreshMixin(CoordinatorAllocationMixin):
 
         reconciliation_calendar = new_calendar
         if is_fresh_data:
+            self.feed_last_successful_fetch = dt.utcnow()
+            self.feed_fetch_failed = self.feed_using_cached_calendar = False
             # Miss tracking: preserve stale data when within tolerance
             previous: list[CalendarEvent] | None = self.data
             if (
@@ -148,6 +156,7 @@ class CoordinatorRefreshMixin(CoordinatorAllocationMixin):
                     self.max_misses,
                 )
                 new_calendar = list(previous)
+                self.feed_using_cached_calendar = True
             else:
                 _LOGGER.debug(
                     "Found %d calendar events",
