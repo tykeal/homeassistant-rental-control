@@ -15,3 +15,12 @@ fixes:
     withholds door codes from the entry. The existing code adoption
     notification covers that window; once the gate lifts the Repair
     counts and appears as before.
+features:
+  - |
+    Diagnostics now report, for each managed slot, the last reason a
+    planned door code write or access date update was refused and a
+    summary of the protected operations pending on the slot (their type,
+    whether this entry owns them and the masked reservation identity),
+    and flag each door code record owner that is an observed slot alias
+    or a forced re-issue hold. Door codes and identities stay redacted
+    or masked.
