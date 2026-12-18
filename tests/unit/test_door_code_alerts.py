@@ -1,0 +1,87 @@
+# SPDX-FileCopyrightText: 2026 Andrew Grimberg <tykeal@bardicgrove.org>
+# SPDX-License-Identifier: Apache-2.0
+"""Raise a Repair when a due guest's door code stays off the lock."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from types import SimpleNamespace
+from typing import Any
+
+from homeassistant.helpers import issue_registry as ir
+from homeassistant.util import dt
+
+from custom_components.rental_control.const import DOMAIN
+from custom_components.rental_control.coordinator_helpers import door_code_alerts
+
+_ENTRY = "door-code-entry"
+_SLOT = 12
+
+
+def _coordinator(hass: Any) -> Any:
+    """Return a coordinator whose lock has not confirmed any code."""
+    return SimpleNamespace(
+        hass=hass,
+        _entry_id=_ENTRY,
+        _observed_slot_codes={},
+        event_overrides=SimpleNamespace(_set_refusals={}),
+    )
+
+
+def _reservation(starts_in: timedelta) -> Any:
+    """Return a reservation starting ``starts_in`` from now for two days."""
+    start = dt.now() + starts_in
+    return SimpleNamespace(buffered_start=start, buffered_end=start + timedelta(2))
+
+
+def _refresh(coordinator: Any, reservations: dict[str, Any]) -> Any:
+    """Run one refresh's update with every reservation planned at ``_SLOT``."""
+    plan = SimpleNamespace(selected=dict.fromkeys(reservations, _SLOT))
+    door_code_alerts.update(coordinator, plan, reservations)
+    return ir.async_get(coordinator.hass).async_get_issue(
+        DOMAIN, door_code_alerts.issue_id(_ENTRY, _SLOT)
+    )
+
+
+async def test_repair_raised_after_two_refreshes_and_cleared(hass) -> None:
+    """Two refreshes without the code raise it; confirmation deletes it."""
+    coordinator = _coordinator(hass)
+    coordinator.event_overrides._set_refusals[(_SLOT, "set")] = "target_not_free"
+    guest = {"guest": _reservation(timedelta(hours=2))}
+
+    assert _refresh(coordinator, guest) is None
+    issue = _refresh(coordinator, guest)
+
+    assert issue is not None
+    assert issue.translation_key == "door_code_missing"
+    assert issue.translation_placeholders == {
+        "entry_name": f"unnamed entry {_ENTRY[:8]}",
+        "slot": str(_SLOT),
+        "reason": "target_not_free",
+    }
+    # Repeated refreshes keep one Repair, not a growing set.
+    assert _refresh(coordinator, guest) is not None
+    assert len(ir.async_get(hass).issues) == 1
+    coordinator._observed_slot_codes["guest"] = (_SLOT, "1234")
+    assert _refresh(coordinator, guest) is None
+    coordinator._observed_slot_codes.clear()
+    assert _refresh(coordinator, guest) is None
+
+
+async def test_repair_only_for_due_reservations(hass) -> None:
+    """A far-off stay never alerts; one that stops being due is cleared."""
+    coordinator = _coordinator(hass)
+    later = {"guest": _reservation(timedelta(days=3))}
+    assert _refresh(coordinator, later) is None
+    assert _refresh(coordinator, later) is None
+
+    due = {"guest": _reservation(timedelta(hours=-1))}
+    _refresh(coordinator, due)
+    assert _refresh(coordinator, due) is not None
+    assert _refresh(coordinator, {}) is None
+    # A new reservation in the slot starts its own count.
+    _refresh(coordinator, due)
+    assert _refresh(coordinator, {"next": _reservation(timedelta(0))}) is None
+
+    door_code_alerts.forget_entry(hass, _ENTRY)
+    assert not ir.async_get(hass).issues
