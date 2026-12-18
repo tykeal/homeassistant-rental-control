@@ -1,0 +1,9 @@
+---
+fixes:
+  - |
+    A booking whose adopted door code record was bound to another slot,
+    but whose code is no longer on the lock, is now moved to its planned
+    slot and programmed. Previously the slot was refused with
+    `owner_unfenced` on every refresh and the guest never received a
+    code. The move still requires a fresh read of every managed slot
+    showing the code absent; any other unfenced record keeps refusing.

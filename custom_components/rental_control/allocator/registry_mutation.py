@@ -31,6 +31,7 @@ from .registry_snapshot import SnapshotCommitHooks
 from .registry_snapshot import async_commit_registry_snapshot
 from .registry_snapshot import serialize_exclusion_snapshots
 from .store import serialize_registry_ledger
+from .unfenced_relocation import unfenced_move_authorized
 
 _PROJECTED_FIELDS = (
     "_registry_lost",
@@ -148,8 +149,13 @@ def owner_transition_authorizer(
     *,
     rekeys: tuple[tuple[str, str], ...] = (),
     forced_release_identities: frozenset[str] = frozenset(),
+    unfenced_moves: frozenset[str] = frozenset(),
 ) -> Callable[[AllocationRegistry, AllocationRegistry], bool]:
-    """Re-run the release guard for every protected owner transition."""
+    """Re-run the release guard for every protected owner transition.
+
+    ``unfenced_moves`` names owners that may also move within their lock
+    on the proof in ``unfenced_relocation`` when they hold no fence.
+    """
     rekey_map = dict(rekeys)
 
     def authorize(before: AllocationRegistry, after: AllocationRegistry) -> bool:
@@ -186,6 +192,13 @@ def owner_transition_authorizer(
             record = before.records.get(code)
             if record is None:
                 return False
+            if identity_key in unfenced_moves and unfenced_move_authorized(
+                allocator.hass,
+                (record, owner, new_owners.get(identity_key)),
+                observations,
+                frozenset(releasing),
+            ):
+                continue
             exemption = (
                 ForcedReleaseExemption(code, owner.entry_id, identity_key)
                 if (

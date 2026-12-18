@@ -270,7 +270,6 @@ async def _pending_clear_at_old_slot(hass, coordinator, lock) -> None:
         ("target_operator_code", "target_not_free"),
         ("target_unreadable", "target_not_free"),
         ("target_observed_owner", "target_claimed"),
-        ("never_fenced", "owner_unfenced"),
         ("other_lock", "owner_other_lock"),
         ("observed_owner", "owner_observed"),
         ("reissue_hold", "owner_held"),
@@ -312,7 +311,7 @@ async def test_unsafe_relocation_is_refused_without_change(
         assert fenced is not None
     if case == "pending_clear":
         await _pending_clear_at_old_slot(hass, coordinator, lock)
-    elif case not in {"never_fenced", "other_lock"}:
+    elif case != "other_lock":
         assert await _prepare(hass, 18) is not None
     lock.pins.update(
         {

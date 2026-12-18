@@ -7,11 +7,12 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from .association_references import ledger_owner_reference
 from .registry import is_observed_alias
 from .registry_association_transitions import same_slot_alias_transfer_is_safe
 from .registry_association_transitions import validate_association_history
 from .registry_lock_link_rules import authorized_lock_link_entries
+from .registry_owner_release_proofs import release_is_proven as _release_is_proven
+from .registry_owner_release_proofs import serialized_owners as _serialized_owners
 from .registry_safety_models import validate_snapshot_structure
 
 
@@ -84,17 +85,16 @@ def unproven_owner_releases(
     prior_owners = _serialized_owners(prior_data)
     target_owners = _serialized_owners(target_data)
     released = [
-        (reference, owner)
-        for reference, (_record, owner) in prior_owners.items()
+        (reference, record, owner)
+        for reference, (record, owner) in prior_owners.items()
         if reference not in target_owners
     ]
     unproven = tuple(
         sorted(
             reference[:8]
-            for reference, owner in released
-            if not _owner_release_is_proven(prior_data, target_data, reference, owner)
-            and not unfenced_shadowed_release_is_proven(
-                prior_data, target_data, reference, owner
+            for reference, record, owner in released
+            if not _release_is_proven(
+                prior_data, target_data, reference, (record, owner), target_owners
             )
         )
     )
@@ -177,27 +177,6 @@ def _validate_fence_transition(
     return True
 
 
-def _serialized_owners(
-    data: dict[str, Any],
-) -> dict[str, tuple[dict[str, Any], dict[str, Any]]]:
-    """Index serialized owners by their salted allocation/location reference."""
-    ledger = data.get("ledger")
-    if not isinstance(ledger, dict) or not isinstance(ledger.get("records"), list):
-        return {}
-    owners: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
-    for record in ledger["records"]:
-        if not isinstance(record, dict) or not isinstance(record.get("owners"), list):
-            return {}
-        for owner in record["owners"]:
-            if not isinstance(owner, dict):
-                return {}
-            reference = ledger_owner_reference(data, record, owner)
-            if reference is None or reference in owners:
-                return {}
-            owners[reference] = (record, owner)
-    return owners
-
-
 def _owners_by_identity(data: dict[str, Any]) -> dict[tuple[str, str], str]:
     """Map each exact config-entry owner identity to its opaque reference."""
     indexed: dict[tuple[str, str], str] = {}
@@ -207,100 +186,6 @@ def _owners_by_identity(data: dict[str, Any]) -> dict[tuple[str, str], str]:
             return {}
         indexed[key] = reference
     return indexed
-
-
-def _owner_release_is_proven(
-    prior_data: dict[str, Any],
-    target_data: dict[str, Any],
-    owner_reference: str,
-    owner: dict[str, Any],
-) -> bool:
-    """Require exact physical proof unless the owner has no lock or slot."""
-    if owner.get("lockname") is None and owner.get("slot") is None:
-        # A lockless reservation never addresses a Keymaster slot, so there is
-        # no physical allocation fence to resolve before releasing its owner.
-        return True
-    prior_fences = {
-        fence["fence_id"]: fence
-        for fence in prior_data["pending_fences"]
-        if fence["fence_type"] == "allocation"
-        and fence["owner_ref"] == owner_reference
-        and fence["rc_entry_id"] == owner["entry_id"]
-        and fence["slot"] == owner["slot"]
-    }
-    target_tombstones = {
-        tombstone["fence_id"]: tombstone
-        for tombstone in target_data["tombstones"]
-        if tombstone["resolution_kind"] == "owner_released"
-    }
-    transaction_id = target_data["transaction_id"]
-    generation = target_data["generation"]
-    return any(
-        fence_id in target_tombstones
-        and target_tombstones[fence_id]["resolved_transaction_id"] == transaction_id
-        and target_tombstones[fence_id]["resolved_generation"] == generation
-        for fence_id in prior_fences
-    )
-
-
-def unfenced_shadowed_release_is_proven(
-    prior_data: dict[str, Any],
-    target_data: dict[str, Any],
-    owner_reference: str,
-    owner: dict[str, Any],
-) -> bool:
-    """Accept dropping an unfenced, unobserved owner from a still-fenced slot.
-
-    A slot holds one allocation fence at a time, so a second owner adopted
-    at the same entry, lock and slot never receives one and could never be
-    released with tombstone proof. Its release is physically safe only
-    when it was not seen on the lock, it never held any fence, and the
-    fence that actually protects the slot either survives unchanged in the
-    target together with its owner at the very same location or is
-    resolved by that owner's proven release in the same transaction.
-    """
-    lockname = owner.get("lockname")
-    slot = owner.get("slot")
-    if (
-        not isinstance(lockname, str)
-        or not isinstance(slot, int)
-        or isinstance(slot, bool)
-        or owner.get("lock_observed") is not False
-    ):
-        return False
-    prior_fences = prior_data["pending_fences"]
-    target_fences = target_data["pending_fences"]
-    if any(
-        fence["owner_ref"] == owner_reference
-        for fence in (*prior_fences, *target_fences)
-    ):
-        return False
-    prior_owners = _serialized_owners(prior_data)
-    target_owners = _serialized_owners(target_data)
-    for fence in prior_fences:
-        if (
-            fence["fence_type"] != "allocation"
-            or fence["rc_entry_id"] != owner["entry_id"]
-            or fence["slot"] != slot
-        ):
-            continue
-        prior_sibling = prior_owners.get(fence["owner_ref"])
-        if fence in target_fences:
-            sibling = target_owners.get(fence["owner_ref"])
-        elif prior_sibling is not None and _owner_release_is_proven(
-            prior_data, target_data, fence["owner_ref"], prior_sibling[1]
-        ):
-            # The slot's fenced owner is provably released in this transaction.
-            sibling = prior_sibling
-        else:
-            continue
-        if sibling is not None and (
-            sibling[1]["entry_id"],
-            sibling[1].get("lockname"),
-            sibling[1].get("slot"),
-        ) == (owner["entry_id"], lockname, slot):
-            return True
-    return False
 
 
 def snapshot_requires_owner_authorization(
@@ -348,7 +233,8 @@ def _validate_ledger_transition(
     this target transaction. Association rebind history separately retains
     known-original-entry claims in immutable holds. An unfenced, unobserved
     owner may also go while its slot's surviving fence still protects it
-    (see ``unfenced_shadowed_release_is_proven``). An entry whose newly
+    (see ``registry_owner_release_proofs``), or move to a slot fenced in
+    this transaction (see ``unfenced_relocation``). An entry whose newly
     appended lock-link change passes ``registry_lock_link_rules`` may release
     or re-key its own lock-bound owners without that proof.
     """
@@ -393,16 +279,12 @@ def _validate_ledger_transition(
             lock_link_entries = authorized_lock_link_entries(prior_data, target_data)
         if prior_owner["entry_id"] in lock_link_entries:
             continue
-        if not _owner_release_is_proven(
+        if not _release_is_proven(
             prior_data,
             target_data,
             reference,
-            prior_owner,
-        ) and not unfenced_shadowed_release_is_proven(
-            prior_data,
-            target_data,
-            reference,
-            prior_owner,
+            (prior_record, prior_owner),
+            target_owners,
         ):
             return False
         if is_observed_alias(prior_owner["identity_key"]):
