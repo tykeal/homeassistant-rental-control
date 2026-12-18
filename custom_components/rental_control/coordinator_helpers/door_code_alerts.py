@@ -9,6 +9,11 @@ row, a Repair names the entry, the slot and the last refusal reason,
 and never the guest or the code. It is deleted as soon as the code is
 confirmed, the reservation stops being due or the slot passes to
 another reservation.
+
+While the shared allocator's adoption gate withholds codes from the
+entry, no refresh counts and no Repair is kept: the adoption pending
+notification already explains why codes are not written, and the count
+starts afresh once the gate lifts.
 """
 
 from __future__ import annotations
@@ -52,6 +57,9 @@ def update(coordinator: Any, plan: Any, res_by_key: dict[str, Any]) -> None:
     """Count each due slot's unconfirmed refreshes, raising or clearing Repairs."""
     hass, entry_id = coordinator.hass, coordinator._entry_id
     try:
+        if _adoption_gated(hass, entry_id):
+            _clear_entry(hass, entry_id)
+            return
         now = dt.now()
         due = {
             slot: identity
@@ -79,7 +87,8 @@ def prune(coordinator: Any) -> None:
     """Clear Repairs of reservations no longer due, counting no refresh.
 
     Every refresh runs it before any gate, so a Repair still expires
-    while the lock cannot be programmed or reconciliation fails.
+    while the lock cannot be programmed or reconciliation fails, and
+    every Repair of an entry the adoption gate blocks is cleared.
     """
     hass, entry_id = coordinator.hass, coordinator._entry_id
     if not isinstance(getattr(hass, "data", None), dict):
@@ -88,6 +97,9 @@ def prune(coordinator: Any) -> None:
         entries = hass.data.get(_STREAKS_KEY)
         streaks = entries.get(entry_id) if entries else None
         if not streaks:
+            return
+        if _adoption_gated(hass, entry_id):
+            _clear_entry(hass, entry_id)
             return
         reservations = getattr(coordinator, "_latest_res_by_key", None) or {}
         now = dt.now()
@@ -111,6 +123,21 @@ def forget_entry(hass: Any, entry_id: str) -> None:
     streaks.pop(entry_id, None)
     if not streaks:
         data.pop(_STREAKS_KEY, None)
+
+
+def _adoption_gated(hass: Any, entry_id: str) -> bool:
+    """Return whether the allocator's adoption gate withholds the entry's codes."""
+    from ..allocator import recovery
+    from ..allocator.singleton import get_allocator
+
+    allocator = get_allocator(hass)
+    if allocator is None:
+        return False
+    return (
+        entry_id in allocator._pending_adoption
+        or entry_id in allocator._readoption_barriers
+        or recovery.adoption_blocks(allocator, entry_id)
+    )
 
 
 def _is_due(reservation: Any, now: datetime) -> bool:
@@ -155,6 +182,12 @@ def _raise(coordinator: Any, slot: int) -> None:
             "reason": refusals.get((slot, "set"), "not_confirmed"),
         },
     )
+
+
+def _clear_entry(hass: Any, entry_id: str) -> None:
+    """Forget every slot's streak of one entry and delete its Repairs."""
+    for slot in list(_streaks(hass).get(entry_id, {})):
+        _clear(hass, entry_id, slot)
 
 
 def _clear(hass: Any, entry_id: str, slot: int) -> None:

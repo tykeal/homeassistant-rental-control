@@ -17,6 +17,7 @@ from . import recovery
 from . import reissue
 from .exclusions import parse_excluded_slots
 from .models import ProtectionLoadState
+from .registry import is_observed_alias
 from .registry_safety_models import tombstone_pressure
 
 if TYPE_CHECKING:
@@ -135,6 +136,8 @@ def _owner_diagnostics(owner: Any) -> dict[str, Any]:
         "lockname": owner.lockname,
         "slot": owner.slot,
         "lock_observed": owner.lock_observed,
+        "observed_alias": is_observed_alias(owner.identity_key),
+        "forced_release_hold": reissue.is_forced_release_hold(owner.identity_key),
     }
 
 

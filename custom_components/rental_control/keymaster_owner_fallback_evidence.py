@@ -32,6 +32,7 @@ from .keymaster_owner_relocation_evidence import RelocationRequest
 from .keymaster_owner_relocation_evidence import _observe
 from .keymaster_owner_relocation_evidence import _owner
 from .keymaster_owner_relocation_evidence import _slot_refusal
+from .keymaster_owner_relocation_evidence import reserves_source_code
 from .keymaster_runtime import coordinator_lock_key
 
 # Relocation refusals that only describe ledger bookkeeping, never the lock.
@@ -91,7 +92,9 @@ def evaluate_stale_bookkeeping(
     fences = _stale_fences(request, inputs, owner, observation)
     if isinstance(fences, str):
         return fences
-    unseen = _stale_sightings(allocator, owner, lockname, request, observation)
+    unseen = _stale_sightings(
+        allocator, (record, owner), lockname, request, observation
+    )
     if isinstance(unseen, str):
         return unseen
     if not fences and not unseen:
@@ -181,7 +184,7 @@ def _stale_fences(
 
 def _stale_sightings(
     allocator: Any,
-    owner: AllocationOwner,
+    moving: tuple[AllocationRecord, AllocationOwner],
     lockname: str,
     request: RelocationRequest,
     observation: CycleObservation,
@@ -189,11 +192,13 @@ def _stale_sightings(
     """Return owners recorded as seen on the lock whose codes are now gone.
 
     Only the reservation's own owner and this entry's ordinary owners of
-    the planned slot qualify. A hold or observed alias of either slot or
-    of the reservation, another entry's observed owner of the planned
-    slot or an owner whose code is still read anywhere refuses, as in
-    the relocation's own claim check.
+    the planned slot qualify. A hold or observed alias of the planned
+    slot or of the reservation, one reserving the moving code at its old
+    slot, another entry's observed owner of the planned slot or an owner
+    whose code is still read anywhere refuses, as in the relocation's
+    own claim check.
     """
+    moving_record, owner = moving
     unseen = [owner.identity_key] if owner.lock_observed else []
     for record in allocator._registry.records.values():
         for other in record.owners:
@@ -206,7 +211,7 @@ def _stale_sightings(
                 return "owner_held"
             if other.lockname != lockname:
                 continue
-            if physical and owner.slot is not None and other.slot == owner.slot:
+            if physical and reserves_source_code(record, moving_record, other, owner):
                 return "source_held"
             if other.slot != request.slot:
                 continue

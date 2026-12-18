@@ -1,0 +1,26 @@
+---
+fixes:
+  - |
+    A reservation whose door code record still pointed at a slot where an
+    operator had since programmed a different code by hand is now written
+    to its newly planned free slot. Previously the integration refused
+    that slot forever ("a hold still depends on the record's previous
+    slot") because it treated the record reserving the operator's code as
+    a hold on the reservation's own code. The operator's code is never
+    released or overwritten and stays reserved; a record that reserves
+    the reservation's own code at its old slot still keeps it in place.
+  - |
+    The "door code missing" Repair is no longer raised, and refreshes no
+    longer count toward it, while the code registry's adoption gate
+    withholds door codes from the entry. The existing code adoption
+    notification covers that window; once the gate lifts the Repair
+    counts and appears as before.
+features:
+  - |
+    Diagnostics now report, for each managed slot, the last reason a
+    planned door code write or access date update was refused and a
+    summary of the protected operations pending on the slot (their type,
+    whether this entry owns them and the masked reservation identity),
+    and flag each door code record owner that is an observed slot alias
+    or a forced re-issue hold. Door codes and identities stay redacted
+    or masked.

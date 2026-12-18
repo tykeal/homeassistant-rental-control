@@ -73,6 +73,7 @@ from .const import DOMAIN
 from .const import VERSION
 from .coordinator_helpers import allocation_failure
 from .coordinator_helpers import generator_divergence
+from .coordinator_helpers import slot_write_diagnostics
 from .coordinator_helpers.diagnostics import keymaster_status_diagnostics
 
 #: Keys whose values are secret (door codes), free-form text that can echo
@@ -151,7 +152,7 @@ async def async_get_config_entry_diagnostics(
             if coordinator is not None
             else None
         ),
-        "slots": _slot_diagnostics(coordinator, set(exclusions)),
+        "slots": _slot_diagnostics(coordinator, allocator, set(exclusions)),
         "reservations": _reservation_diagnostics(coordinator),
         "keymaster_status": keymaster_status_diagnostics(hass, entry, coordinator),
         "allocation_failure": allocation_failure.diagnostics(entry.entry_id),
@@ -271,7 +272,7 @@ def _config_diagnostics(entry: ConfigEntry, coordinator: Any | None) -> dict[str
 
 
 def _slot_diagnostics(
-    coordinator: Any | None, excluded: set[int]
+    coordinator: Any | None, allocator: Any | None, excluded: set[int]
 ) -> list[dict[str, Any]] | None:
     """Return per-slot Keymaster observations without any door code.
 
@@ -279,7 +280,8 @@ def _slot_diagnostics(
     identity and retry fields it leaves at their defaults are filled in
     from the latest plan, the persisted Store mappings and the
     :class:`EventOverrides` retry counters instead of reporting ``None``
-    and ``0`` as if they were observed facts.
+    and ``0`` as if they were observed facts. Each row also names the
+    slot's last write refusals and pending fences (``slot_write_diagnostics``).
     """
     if coordinator is None:
         return None
@@ -320,6 +322,7 @@ def _slot_diagnostics(
                 "last_error_present": bool(slot.last_error),
             }
         )
+    slot_write_diagnostics.annotate(coordinator, allocator, rows)
     return rows
 
 
