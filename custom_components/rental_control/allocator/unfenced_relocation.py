@@ -156,6 +156,7 @@ def unfenced_relocation_is_proven(
         fence["fence_type"] == "allocation"
         and fence["owner_ref"] == reference
         and fence["rc_entry_id"] == owner["entry_id"]
+        and fence["original_km_entry_id"] == lockname
         and fence["slot"] == new_slot
         and fence["created_transaction_id"] == target_data["transaction_id"]
         and fence["created_generation"] == target_data["generation"]

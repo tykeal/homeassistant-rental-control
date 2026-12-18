@@ -181,7 +181,9 @@ def _with(fence: dict[str, Any], **changes: Any) -> dict[str, Any]:
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
-@pytest.mark.parametrize("tamper", ["none", "observed", "new_fence", "own_fence"])
+@pytest.mark.parametrize(
+    "tamper", ["none", "observed", "new_fence", "own_fence", "other_lock_fence"]
+)
 async def test_snapshot_validator_bounds_unfenced_move(
     hass, tmp_path: Path, tamper: str
 ) -> None:
@@ -201,6 +203,8 @@ async def test_snapshot_validator_bounds_unfenced_move(
         owner["lock_observed"] = True
     if tamper == "new_fence":
         target["pending_fences"] = []
+    if tamper == "other_lock_fence":
+        new_fence["original_km_entry_id"] = "other-keymaster"
     if tamper == "own_fence":
         prior["pending_fences"].append(
             _with(
