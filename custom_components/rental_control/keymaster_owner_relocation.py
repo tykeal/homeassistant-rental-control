@@ -6,7 +6,8 @@ The move is one protected snapshot: the staged ledger places the owner at
 the planned slot, the snapshot appends the new slot's allocation fence
 through the same path a write acknowledgement uses, and any allocation
 fence at the old slot is resolved as released. The allocator release
-guard must authorize the transition from a fresh observation, and the
+guard must authorize the transition from a fresh observation (bound to
+the verified lifecycle for an owner that never held a fence), and the
 whole evidence is re-read before any file I/O. Nothing is written to the
 lock here; a refused or failed commit leaves the ledger untouched.
 """
@@ -221,7 +222,9 @@ async def _async_commit_relocation(
         lambda: _current_exclusion_snapshot(hass, serialize_exclusion_snapshots),
         hooks=SnapshotCommitHooks(
             authorize_owner_transition=owner_transition_authorizer(
-                allocator, [plan.observation]
+                allocator,
+                [plan.observation],
+                unfenced_moves=frozenset({plan.identity_key}),
             ),
             safety_transition=safety_transition,
             event_loop_preflight=event_loop_preflight,

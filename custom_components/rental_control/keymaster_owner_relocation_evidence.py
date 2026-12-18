@@ -248,10 +248,13 @@ def _safety_refusal(
         data, request.rc_entry_id, request.identity_key
     )
     keymaster_entry_id = inputs.keymaster_entry.entry_id
-    fenced = False
+    fenced = own_any = False
     for fence in fences:
         if not validate_pending_fence(fence):
             return "safety_history_invalid"
+        own_any = own_any or (
+            references is not None and fence["owner_ref"] == references[0]
+        )
         if fence["original_km_entry_id"] != keymaster_entry_id:
             continue
         if fence["slot"] == request.slot:
@@ -267,5 +270,11 @@ def _safety_refusal(
     if references is None:
         return "owner_invalid"
     # The release guard binds a lock-bound owner's release to its own
-    # allocation fence, so an unfenced one can never be authorized to move.
-    return None if fenced else "owner_unfenced"
+    # allocation fence. An owner that never held any fence and was not
+    # seen on the lock, whose code ``_slot_refusal`` proved absent from
+    # every readable managed slot including its own, holds nothing on the
+    # lock, so its move is bound to the verified lifecycle instead. Any
+    # other unfenced owner stays put.
+    if fenced or not (own_any or owner.lock_observed):
+        return None
+    return "owner_unfenced"
