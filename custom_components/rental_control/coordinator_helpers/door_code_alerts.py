@@ -75,6 +75,29 @@ def update(coordinator: Any, plan: Any, res_by_key: dict[str, Any]) -> None:
         _LOGGER.warning("Failed to update Rental Control door code Repairs")
 
 
+def prune(coordinator: Any) -> None:
+    """Clear Repairs of reservations no longer due, counting no refresh.
+
+    Every refresh runs it before any gate, so a Repair still expires
+    while the lock cannot be programmed or reconciliation fails.
+    """
+    hass, entry_id = coordinator.hass, coordinator._entry_id
+    if not isinstance(getattr(hass, "data", None), dict):
+        return
+    try:
+        entries = hass.data.get(_STREAKS_KEY)
+        streaks = entries.get(entry_id) if entries else None
+        if not streaks:
+            return
+        reservations = getattr(coordinator, "_latest_res_by_key", None) or {}
+        now = dt.now()
+        for slot, (identity, _count) in list(streaks.items()):
+            if not _is_due(reservations.get(identity), now):
+                _clear(hass, entry_id, slot)
+    except Exception:
+        _LOGGER.warning("Failed to update Rental Control door code Repairs")
+
+
 def forget_entry(hass: Any, entry_id: str) -> None:
     """Delete every door code Repair of an unloaded or removed entry."""
     data = getattr(hass, "data", None)
@@ -83,7 +106,7 @@ def forget_entry(hass: Any, entry_id: str) -> None:
     streaks = data.get(_STREAKS_KEY)
     if not streaks:
         return
-    for slot in list(streaks.get(entry_id, {})):
+    for slot in list(streaks.get(entry_id) or ()):
         _clear(hass, entry_id, slot)
     streaks.pop(entry_id, None)
     if not streaks:

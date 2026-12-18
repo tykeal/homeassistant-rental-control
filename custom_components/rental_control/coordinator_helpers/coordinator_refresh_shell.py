@@ -28,6 +28,7 @@ from ..const import REQUEST_TIMEOUT
 from ..keymaster_runtime import coordinator_keymaster_runtime_enabled
 from ..keymaster_runtime import lockless_allocation_allowed
 from . import calendar_parsing
+from . import door_code_alerts
 from . import lock_link
 from .coordinator_allocation_shell import CoordinatorAllocationMixin
 
@@ -165,6 +166,7 @@ class CoordinatorRefreshMixin(CoordinatorAllocationMixin):
                     break
 
         self._advance_calendar_misses = is_fresh_data
+        door_code_alerts.prune(self)
         try:
             if self.event_overrides and coordinator_keymaster_runtime_enabled(self):
                 await self._run_reconciliation(reconciliation_calendar)

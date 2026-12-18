@@ -93,3 +93,19 @@ async def test_repair_only_for_due_reservations(hass) -> None:
 
     door_code_alerts.forget_entry(hass, _ENTRY)
     assert not ir.async_get(hass).issues
+
+
+async def test_prune_expires_repair_without_counting(hass) -> None:
+    """A skipped refresh still expires a Repair once its stay has ended."""
+    coordinator = _coordinator(hass)
+    guest = {"guest": _reservation(timedelta(hours=-1))}
+    _refresh(coordinator, guest)
+    assert _refresh(coordinator, guest) is not None
+    coordinator._latest_res_by_key = guest
+    door_code_alerts.prune(coordinator)
+    assert ir.async_get(hass).issues
+
+    coordinator._latest_res_by_key = {"guest": _reservation(timedelta(days=-3))}
+    door_code_alerts.prune(coordinator)
+
+    assert not ir.async_get(hass).issues
