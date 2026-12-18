@@ -69,12 +69,20 @@ def _fences_by_slot(
 
 
 def _acknowledged_data(coordinator: Any) -> dict[str, Any] | None:
-    """Return the validated protected store snapshot, if one is loaded."""
+    """Return the current protected snapshot, or None while it is not ready.
+
+    A store that is unauthorized or mid-commit still holds an earlier
+    snapshot, whose fences may no longer be current.
+    """
     hass = getattr(coordinator, "hass", None)
     domain_data = getattr(hass, "data", {}).get(DOMAIN)
     if not isinstance(domain_data, dict):
         return None
-    loaded = getattr(domain_data.get(PROTECTED_REGISTRY_STORE), "loaded_result", None)
+    store = domain_data.get(PROTECTED_REGISTRY_STORE)
+    ready = getattr(store, "operation_snapshot_ready", None)
+    if not callable(ready) or not ready():
+        return None
+    loaded = getattr(store, "loaded_result", None)
     data = getattr(loaded, "data", None)
     if getattr(loaded, "state", None) is not ProtectionLoadState.VALID_V2:
         return None

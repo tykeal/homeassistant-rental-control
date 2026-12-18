@@ -85,5 +85,26 @@ async def test_slot_rows_report_refusals_fences_and_owner_kinds(
     assert slots[18]["last_set_refusal"] == "source_held"
     assert slots[18]["pending_fences"] == []
     dump = json.dumps(result, cls=ExtendedJSONEncoder)
-    for secret in (*_CODES, *_CODES.values(), "previous-guest", "earlier-guest"):
-        assert secret not in dump
+    # Tokens are random hex, so codes are checked as whole JSON strings.
+    for code in _CODES.values():
+        assert f'"{code}"' not in dump
+    for identity in (*_CODES, "previous-guest", "earlier-guest"):
+        assert identity not in dump
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_fences_unknown_while_snapshot_not_current(
+    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A store that is not ready reports fences as unknown, not as none."""
+    coordinator, store, _allocator, _lock = await _setup(
+        hass, tmp_path, [(_CODES[_BOOKING], _owner(_BOOKING, 16))]
+    )
+    coordinator._observe_managed_slots = lambda: observe_managed_slots_without_mutation(
+        coordinator
+    )
+    monkeypatch.setattr(store, "operation_snapshot_ready", lambda: False)
+
+    result = await async_get_config_entry_diagnostics(hass, coordinator.config_entry)
+
+    assert {row["pending_fences"] for row in result["slots"]} == {None}
