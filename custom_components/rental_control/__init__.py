@@ -43,6 +43,7 @@ from .const import PLATFORMS
 from .const import UNSUB_LISTENERS
 from .coordinator import RentalControlCoordinator
 from .coordinator_helpers import allocation_failure
+from .coordinator_helpers import door_code_alerts
 from .coordinator_helpers import generator_divergence
 from .coordinator_helpers.adoption_gate import forget_entry as forget_gate_report
 from .coordinator_helpers.config_update import preserve_committed_association_tuple
@@ -262,6 +263,7 @@ async def async_unload_entry(hass: HomeAssistant, config_entry: ConfigEntry):
         dismiss_excluded_slots(hass, config_entry.entry_id)
         forget_gate_report(config_entry.entry_id)
         allocation_failure.forget_entry(hass, config_entry.entry_id)
+        door_code_alerts.forget_entry(hass, config_entry.entry_id)
         generator_divergence.forget_entry(config_entry.entry_id)
         code_origin.forget_entry(config_entry.entry_id)
 
@@ -282,6 +284,7 @@ async def async_remove_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> 
     dismiss_excluded_slots(hass, config_entry.entry_id)
     forget_gate_report(config_entry.entry_id)
     allocation_failure.forget_entry(hass, config_entry.entry_id)
+    door_code_alerts.forget_entry(hass, config_entry.entry_id)
     generator_divergence.forget_entry(config_entry.entry_id)
     code_origin.forget_entry(config_entry.entry_id)
     dismiss_barrier_repairs(hass, config_entry.entry_id)

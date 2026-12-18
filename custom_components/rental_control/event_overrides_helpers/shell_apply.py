@@ -11,7 +11,7 @@ from ..keymaster_operations import persisted_owner_identity_for_slot
 from ..keymaster_operations import prepare_verified_intent
 from ..keymaster_operations import protected_registry_active
 from ..keymaster_operations import verified_lifecycle_active
-from ..keymaster_owner_relocation import async_relocate_owner_for_planned_set
+from ..keymaster_owner_fallback import async_bind_owner_for_planned_set
 from ..keymaster_slot_operations import async_slot_operation
 from ..reconciliation import ActionKind
 from .apply_dispatch import classify_action
@@ -258,7 +258,7 @@ async def _prepare_set_intent(
     Recovery is reported only once the pre-write emptiness check passes.
     """
     properties = tuple(key.format(slot=slot) for key in _SET_REQUIRED_PROPERTIES)
-    reason = await async_relocate_owner_for_planned_set(
+    reason = await async_bind_owner_for_planned_set(
         coordinator, slot, identity_key, properties
     )
     intent = None

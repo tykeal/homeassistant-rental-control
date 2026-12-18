@@ -85,6 +85,10 @@
         }
       }
     },
+    "door_code_missing": {
+      "title": "Door code not on the lock for {entry_name} slot {slot}",
+      "description": "Rental Control entry **{entry_name}** has a reservation that is under way or starts within a day, but its door code has not been confirmed in lock slot {slot} for several refreshes (last reason: `{reason}`). Rental Control retries on every refresh and never overwrites a code already on the lock. Check that the lock and its Keymaster slot are online and that slot {slot} is empty, then see the Rental Control log for details. This Repair clears itself once the code is confirmed on the lock."
+    },
     "keymaster_association_invalid": {
       "title": "Invalid Keymaster association for {entry_name}",
       "description": "Rental Control entry **{entry_name}** has incomplete or invalid saved Keymaster lock details. Calendar display remains available, but code publication and Keymaster operations are blocked. Preserve the current configuration, registry, protection marker, and quarantine evidence without editing or restoring files, and contact the integration maintainer for investigation. Investigate whether a complete, current, consistent backup can be independently verified against authoritative history; a matching backup alone does not prove completeness or recency. This release has no historical-backup verifier or supported external restore or override when history cannot be verified. Reinstalling alone cannot establish missing history."

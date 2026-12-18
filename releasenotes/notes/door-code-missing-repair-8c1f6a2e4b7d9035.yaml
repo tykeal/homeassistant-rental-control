@@ -1,0 +1,9 @@
+---
+features:
+  - |
+    A Repair now appears when a reservation that is under way, or starts
+    within the next day, has a planned lock slot but its door code has
+    not been confirmed on the lock for two refreshes in a row. It names
+    the entry, the slot and the last reason the write was held back,
+    never the guest or the code, and clears itself once the code is on
+    the lock or the reservation is no longer due.

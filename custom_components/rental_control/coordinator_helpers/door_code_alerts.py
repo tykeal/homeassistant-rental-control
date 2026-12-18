@@ -1,0 +1,163 @@
+# SPDX-FileCopyrightText: 2026 Andrew Grimberg <tykeal@bardicgrove.org>
+# SPDX-License-Identifier: Apache-2.0
+"""Repairs for guests whose door code has not reached the lock.
+
+A reservation that is under way, or starts within the next day, and
+holds a planned slot must find its code on the lock. When the slot's
+read does not confirm the code for ``MISSING_REFRESHES`` refreshes in a
+row, a Repair names the entry, the slot and the last refusal reason,
+and never the guest or the code. It is deleted as soon as the code is
+confirmed, the reservation stops being due or the slot passes to
+another reservation.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from datetime import timedelta
+import logging
+from typing import Any
+from typing import Final
+
+from homeassistant.helpers.issue_registry import IssueSeverity
+from homeassistant.helpers.issue_registry import async_create_issue
+from homeassistant.helpers.issue_registry import async_delete_issue
+from homeassistant.util import dt
+
+from ..allocator.entry_info import config_entry
+from ..allocator.entry_info import entry_name
+from ..const import DOMAIN
+
+DOOR_CODE_MISSING_PREFIX: Final = "door_code_missing_"
+MISSING_REFRESHES: Final = 2
+DUE_WITHIN: Final = timedelta(hours=24)
+_LOGGER = logging.getLogger(__name__)
+
+_STREAKS_KEY: Final = f"{DOMAIN}_door_code_streaks"
+
+
+def _streaks(hass: Any) -> dict[str, dict[int, tuple[str, int]]]:
+    """Return per entry: slot -> (reservation identity, unconfirmed refreshes)."""
+    streaks: dict[str, dict[int, tuple[str, int]]]
+    streaks = hass.data.setdefault(_STREAKS_KEY, {})
+    return streaks
+
+
+def issue_id(entry_id: str, slot: int) -> str:
+    """Return the Repair ID of one entry's slot."""
+    return f"{DOOR_CODE_MISSING_PREFIX}{entry_id}_{slot}"
+
+
+def update(coordinator: Any, plan: Any, res_by_key: dict[str, Any]) -> None:
+    """Count each due slot's unconfirmed refreshes, raising or clearing Repairs."""
+    hass, entry_id = coordinator.hass, coordinator._entry_id
+    try:
+        now = dt.now()
+        due = {
+            slot: identity
+            for identity, slot in plan.selected.items()
+            if _is_due(res_by_key.get(identity), now)
+            and not _confirmed(coordinator, res_by_key[identity], slot)
+        }
+        streaks = _streaks(hass).setdefault(entry_id, {})
+        for slot in set(streaks) - set(due):
+            _clear(hass, entry_id, slot)
+        for slot, identity in due.items():
+            previous = streaks.get(slot)
+            if previous is not None and previous[0] != identity:
+                _clear(hass, entry_id, slot)
+                previous = None
+            count = 1 if previous is None else previous[1] + 1
+            streaks[slot] = (identity, count)
+            if count >= MISSING_REFRESHES:
+                _raise(coordinator, slot)
+    except Exception:
+        _LOGGER.warning("Failed to update Rental Control door code Repairs")
+
+
+def prune(coordinator: Any) -> None:
+    """Clear Repairs of reservations no longer due, counting no refresh.
+
+    Every refresh runs it before any gate, so a Repair still expires
+    while the lock cannot be programmed or reconciliation fails.
+    """
+    hass, entry_id = coordinator.hass, coordinator._entry_id
+    if not isinstance(getattr(hass, "data", None), dict):
+        return
+    try:
+        entries = hass.data.get(_STREAKS_KEY)
+        streaks = entries.get(entry_id) if entries else None
+        if not streaks:
+            return
+        reservations = getattr(coordinator, "_latest_res_by_key", None) or {}
+        now = dt.now()
+        for slot, (identity, _count) in list(streaks.items()):
+            if not _is_due(reservations.get(identity), now):
+                _clear(hass, entry_id, slot)
+    except Exception:
+        _LOGGER.warning("Failed to update Rental Control door code Repairs")
+
+
+def forget_entry(hass: Any, entry_id: str) -> None:
+    """Delete every door code Repair of an unloaded or removed entry."""
+    data = getattr(hass, "data", None)
+    if not isinstance(data, dict):
+        return
+    streaks = data.get(_STREAKS_KEY)
+    if not streaks:
+        return
+    for slot in list(streaks.get(entry_id) or ()):
+        _clear(hass, entry_id, slot)
+    streaks.pop(entry_id, None)
+    if not streaks:
+        data.pop(_STREAKS_KEY, None)
+
+
+def _is_due(reservation: Any, now: datetime) -> bool:
+    """Return whether the reservation is under way or starts within a day."""
+    if reservation is None:
+        return False
+    start, end = reservation.buffered_start, reservation.buffered_end
+    return bool(start <= now + DUE_WITHIN and end > now)
+
+
+def _confirmed(coordinator: Any, reservation: Any, slot: int) -> bool:
+    """Return whether the latest read shows the reservation's code in its slot.
+
+    A different code left in the slot, such as one an unconfirmed
+    replacement has not yet overwritten, does not count.
+    """
+    code = reservation.slot_code
+    observed = coordinator._observed_slot_codes.get(reservation.identity_key)
+    return bool(code) and observed == (slot, code)
+
+
+def _raise(coordinator: Any, slot: int) -> None:
+    """Create or refresh the slot's Repair with the last refusal reason."""
+    hass, entry_id = coordinator.hass, coordinator._entry_id
+    overrides = coordinator.event_overrides
+    refusals = getattr(overrides, "_set_refusals", None) or {}
+    async_create_issue(
+        hass,
+        DOMAIN,
+        issue_id(entry_id, slot),
+        config_entry_id=(
+            entry_id if config_entry(hass, entry_id) is not None else None
+        ),
+        is_fixable=False,
+        is_persistent=False,
+        issue_domain=DOMAIN,
+        severity=IssueSeverity.WARNING,
+        translation_key="door_code_missing",
+        translation_placeholders={
+            "entry_name": entry_name(hass, entry_id),
+            "slot": str(slot),
+            "reason": refusals.get((slot, "set"), "not_confirmed"),
+        },
+    )
+
+
+def _clear(hass: Any, entry_id: str, slot: int) -> None:
+    """Forget the slot's streak and delete its Repair."""
+    _streaks(hass).get(entry_id, {}).pop(slot, None)
+    async_delete_issue(hass, DOMAIN, issue_id(entry_id, slot))

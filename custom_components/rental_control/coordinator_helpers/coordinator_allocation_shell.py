@@ -23,6 +23,7 @@ from ..reconciliation.desired import select_eligible_reservations
 from ..util import OperationResult
 from . import allocation_failure
 from . import code_allocation
+from . import door_code_alerts
 from . import lockless_store
 from . import reissue
 
@@ -109,6 +110,7 @@ class CoordinatorAllocationMixin:
                 )
             self._apply_observed_code_results(plan, res_by_key, operation_results)
             self._sync_slot_store_from_plan(plan, res_by_key, operation_results)
+            door_code_alerts.update(self, plan, res_by_key)
 
             self._latest_plan = plan
             self._latest_res_by_key = res_by_key
@@ -153,6 +155,7 @@ class CoordinatorAllocationMixin:
         allocation_failure.forget(
             self.hass, self._entry_id, allocation_failure.RECONCILIATION
         )
+        door_code_alerts.forget_entry(self.hass, self._entry_id)
         try:
             reservations = self._prepare_reservations_for_adoption(new_calendar, [])
             self._apply_checkin_protection(reservations)

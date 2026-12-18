@@ -1,0 +1,14 @@
+---
+fixes:
+  - |
+    A guest no longer goes without a door code because the integration's
+    own records were out of date. When the code record of a reservation,
+    or of another reservation of the same entry, was still marked as
+    seen on the lock, or kept a write reservation for a slot it had
+    left, the code was never written. Now, if a fresh read of every
+    managed slot shows the planned slot empty, the code absent from the
+    lock and no other write or clear pending for the slot, the stale
+    records are corrected and the code is written. A code or manual
+    override already in the slot, the code read elsewhere on the lock,
+    a slot that cannot be read, or a pending clear still stops the
+    write.
