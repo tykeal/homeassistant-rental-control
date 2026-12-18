@@ -57,7 +57,7 @@ def update(coordinator: Any, plan: Any, res_by_key: dict[str, Any]) -> None:
             slot: identity
             for identity, slot in plan.selected.items()
             if _is_due(res_by_key.get(identity), now)
-            and not _confirmed(coordinator, identity, slot)
+            and not _confirmed(coordinator, res_by_key[identity], slot)
         }
         streaks = _streaks(hass).setdefault(entry_id, {})
         for slot in set(streaks) - set(due):
@@ -98,10 +98,15 @@ def _is_due(reservation: Any, now: datetime) -> bool:
     return bool(start <= now + DUE_WITHIN and end > now)
 
 
-def _confirmed(coordinator: Any, identity: str, slot: int) -> bool:
-    """Return whether the latest read shows a code in the planned slot."""
-    observed = coordinator._observed_slot_codes.get(identity)
-    return observed is not None and observed[0] == slot and bool(observed[1])
+def _confirmed(coordinator: Any, reservation: Any, slot: int) -> bool:
+    """Return whether the latest read shows the reservation's code in its slot.
+
+    A different code left in the slot, such as one an unconfirmed
+    replacement has not yet overwritten, does not count.
+    """
+    code = reservation.slot_code
+    observed = coordinator._observed_slot_codes.get(reservation.identity_key)
+    return bool(code) and observed == (slot, code)
 
 
 def _raise(coordinator: Any, slot: int) -> None:

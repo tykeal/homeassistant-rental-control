@@ -28,10 +28,15 @@ def _coordinator(hass: Any) -> Any:
     )
 
 
-def _reservation(starts_in: timedelta) -> Any:
+def _reservation(starts_in: timedelta, identity: str = "guest") -> Any:
     """Return a reservation starting ``starts_in`` from now for two days."""
     start = dt.now() + starts_in
-    return SimpleNamespace(buffered_start=start, buffered_end=start + timedelta(2))
+    return SimpleNamespace(
+        identity_key=identity,
+        slot_code="1234",
+        buffered_start=start,
+        buffered_end=start + timedelta(2),
+    )
 
 
 def _refresh(coordinator: Any, reservations: dict[str, Any]) -> Any:
@@ -62,6 +67,9 @@ async def test_repair_raised_after_two_refreshes_and_cleared(hass) -> None:
     # Repeated refreshes keep one Repair, not a growing set.
     assert _refresh(coordinator, guest) is not None
     assert len(ir.async_get(hass).issues) == 1
+    # A different code still in the slot is not this guest's code.
+    coordinator._observed_slot_codes["guest"] = (_SLOT, "9876")
+    assert _refresh(coordinator, guest) is not None
     coordinator._observed_slot_codes["guest"] = (_SLOT, "1234")
     assert _refresh(coordinator, guest) is None
     coordinator._observed_slot_codes.clear()
@@ -81,7 +89,7 @@ async def test_repair_only_for_due_reservations(hass) -> None:
     assert _refresh(coordinator, {}) is None
     # A new reservation in the slot starts its own count.
     _refresh(coordinator, due)
-    assert _refresh(coordinator, {"next": _reservation(timedelta(0))}) is None
+    assert _refresh(coordinator, {"next": _reservation(timedelta(0), "next")}) is None
 
     door_code_alerts.forget_entry(hass, _ENTRY)
     assert not ir.async_get(hass).issues
