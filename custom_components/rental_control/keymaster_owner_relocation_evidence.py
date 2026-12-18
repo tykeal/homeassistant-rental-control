@@ -140,11 +140,32 @@ def _owner_refusal(
         return "owner_other_lock"
     if owner.lock_observed:
         return "owner_observed"
-    return _claim_refusal(allocator, owner, lockname, request)
+    return _claim_refusal(allocator, record, owner, lockname, request)
+
+
+def reserves_source_code(
+    other_record: AllocationRecord,
+    record: AllocationRecord,
+    other: AllocationOwner,
+    owner: AllocationOwner,
+) -> bool:
+    """Return whether a physical owner reserves the moving code at its slot.
+
+    An observed alias or forced-release hold at the owner's old slot only
+    depends on that slot when it stands for the code being moved. One for
+    another code (an operator's manual code adopted there) keeps
+    reserving that code wherever the reservation's owner goes.
+    """
+    return (
+        owner.slot is not None
+        and other.slot == owner.slot
+        and other_record.code == record.code
+    )
 
 
 def _claim_refusal(
     allocator: Any,
+    record: AllocationRecord,
     owner: AllocationOwner,
     lockname: str,
     request: RelocationRequest,
@@ -164,7 +185,7 @@ def _claim_refusal(
                 continue
             if other.slot == request.slot and (other.lock_observed or physical):
                 return "target_claimed"
-            if physical and owner.slot is not None and other.slot == owner.slot:
+            if physical and reserves_source_code(other_record, record, other, owner):
                 return "source_held"
     return None
 

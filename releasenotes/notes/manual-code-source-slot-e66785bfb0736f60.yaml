@@ -1,0 +1,11 @@
+---
+fixes:
+  - |
+    A reservation whose door code record still pointed at a slot where an
+    operator had since programmed a different code by hand is now written
+    to its newly planned free slot. Previously the integration refused
+    that slot forever ("a hold still depends on the record's previous
+    slot") because it treated the record reserving the operator's code as
+    a hold on the reservation's own code. The operator's code is never
+    released or overwritten and stays reserved; a record that reserves
+    the reservation's own code at its old slot still keeps it in place.
