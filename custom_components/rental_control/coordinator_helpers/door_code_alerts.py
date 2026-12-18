@@ -58,8 +58,7 @@ def update(coordinator: Any, plan: Any, res_by_key: dict[str, Any]) -> None:
     hass, entry_id = coordinator.hass, coordinator._entry_id
     try:
         if _adoption_gated(hass, entry_id):
-            for slot in list(_streaks(hass).get(entry_id, {})):
-                _clear(hass, entry_id, slot)
+            _clear_entry(hass, entry_id)
             return
         now = dt.now()
         due = {
@@ -88,7 +87,8 @@ def prune(coordinator: Any) -> None:
     """Clear Repairs of reservations no longer due, counting no refresh.
 
     Every refresh runs it before any gate, so a Repair still expires
-    while the lock cannot be programmed or reconciliation fails.
+    while the lock cannot be programmed or reconciliation fails, and
+    every Repair of an entry the adoption gate blocks is cleared.
     """
     hass, entry_id = coordinator.hass, coordinator._entry_id
     if not isinstance(getattr(hass, "data", None), dict):
@@ -97,6 +97,9 @@ def prune(coordinator: Any) -> None:
         entries = hass.data.get(_STREAKS_KEY)
         streaks = entries.get(entry_id) if entries else None
         if not streaks:
+            return
+        if _adoption_gated(hass, entry_id):
+            _clear_entry(hass, entry_id)
             return
         reservations = getattr(coordinator, "_latest_res_by_key", None) or {}
         now = dt.now()
@@ -179,6 +182,12 @@ def _raise(coordinator: Any, slot: int) -> None:
             "reason": refusals.get((slot, "set"), "not_confirmed"),
         },
     )
+
+
+def _clear_entry(hass: Any, entry_id: str) -> None:
+    """Forget every slot's streak of one entry and delete its Repairs."""
+    for slot in list(_streaks(hass).get(entry_id, {})):
+        _clear(hass, entry_id, slot)
 
 
 def _clear(hass: Any, entry_id: str, slot: int) -> None:

@@ -141,3 +141,25 @@ async def test_no_repair_while_adoption_gate_blocks(
     blocked["siblings"] = False
     assert _refresh(coordinator, guest) is None
     assert _refresh(coordinator, guest) is not None
+
+
+async def test_prune_clears_repair_while_adoption_gate_blocks(
+    hass, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refresh skipped before reconciliation still drops a gated Repair."""
+    allocator = SimpleNamespace(_pending_adoption=set(), _readoption_barriers={})
+    monkeypatch.setattr(singleton, "get_allocator", lambda _hass: allocator)
+    monkeypatch.setattr(recovery, "adoption_blocks", lambda _alloc, _entry: False)
+    coordinator = _coordinator(hass)
+    guest = {"guest": _reservation(timedelta(hours=-1))}
+    coordinator._latest_res_by_key = guest
+    _refresh(coordinator, guest)
+    assert _refresh(coordinator, guest) is not None
+
+    allocator._pending_adoption = {_ENTRY}
+    door_code_alerts.prune(coordinator)
+
+    assert not ir.async_get(hass).issues
+    allocator._pending_adoption = set()
+    assert _refresh(coordinator, guest) is None
+    assert _refresh(coordinator, guest) is not None
