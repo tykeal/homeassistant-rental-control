@@ -15,9 +15,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..allocator.association_references import ledger_allocation_references
 from ..allocator.models import ProtectionLoadState
 from ..allocator.registry_safety_models import validate_pending_fence
+from ..allocator.registry_snapshot_owner_transitions import ledger_owner_references
 from ..const import DOMAIN
 from ..const import PROTECTED_REGISTRY_STORE
 from ..keymaster_runtime import coordinator_lock_key
@@ -47,13 +47,15 @@ def _fences_by_slot(
     if data is None or lock_key is None or not isinstance(fences, list):
         return None
     entry_id = getattr(coordinator, "_entry_id", None)
-    owners = _owner_references(data, allocator)
-    found: dict[int, list[dict[str, Any]]] = {}
+    mine = []
     for fence in fences:
         if not validate_pending_fence(fence):
             return None
-        if fence["original_km_entry_id"] != lock_key:
-            continue
+        if fence["original_km_entry_id"] == lock_key:
+            mine.append(fence)
+    owners = _owner_identities(data, allocator) if mine else {}
+    found: dict[int, list[dict[str, Any]]] = {}
+    for fence in mine:
         found.setdefault(fence["slot"], []).append(
             {
                 "fence_type": fence["fence_type"],
@@ -79,17 +81,26 @@ def _acknowledged_data(coordinator: Any) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
-def _owner_references(
+def _owner_identities(
     data: dict[str, Any], allocator: Any | None
 ) -> dict[tuple[str, str], str]:
-    """Map each current ledger owner's opaque reference to its identity key."""
+    """Map each current ledger owner's opaque reference to its identity key.
+
+    Only identities the in-memory ledger also holds are returned, since
+    those are the ones the diagnostics masker tokenizes.
+    """
     registry = getattr(allocator, "_registry", None)
-    found: dict[tuple[str, str], str] = {}
-    for record in getattr(registry, "records", {}).values():
-        for owner in getattr(record, "owners", ()):
-            references = ledger_allocation_references(
-                data, owner.entry_id, owner.identity_key
-            )
-            if references is not None:
-                found[(owner.entry_id, references[0])] = owner.identity_key
-    return found
+    known = {
+        (owner.entry_id, owner.identity_key)
+        for record in getattr(registry, "records", {}).values()
+        for owner in getattr(record, "owners", ())
+    }
+    try:
+        references = ledger_owner_references(data)
+    except ValueError:
+        return {}
+    return {
+        (entry_id, reference): identity_key
+        for reference, (entry_id, identity_key, _slot) in references.items()
+        if (entry_id, identity_key) in known
+    }
