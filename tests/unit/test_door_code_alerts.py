@@ -10,7 +10,10 @@ from typing import Any
 
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.util import dt
+import pytest
 
+from custom_components.rental_control.allocator import recovery
+from custom_components.rental_control.allocator import singleton
 from custom_components.rental_control.const import DOMAIN
 from custom_components.rental_control.coordinator_helpers import door_code_alerts
 
@@ -109,3 +112,32 @@ async def test_prune_expires_repair_without_counting(hass) -> None:
     door_code_alerts.prune(coordinator)
 
     assert not ir.async_get(hass).issues
+
+
+async def test_no_repair_while_adoption_gate_blocks(
+    hass, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The adoption notice covers the gate; counting starts once it lifts."""
+    allocator = SimpleNamespace(_pending_adoption=set(), _readoption_barriers={})
+    blocked = {"siblings": False}
+    monkeypatch.setattr(singleton, "get_allocator", lambda _hass: allocator)
+    monkeypatch.setattr(
+        recovery, "adoption_blocks", lambda _alloc, _entry: blocked["siblings"]
+    )
+    coordinator = _coordinator(hass)
+    guest = {"guest": _reservation(timedelta(hours=2))}
+
+    _refresh(coordinator, guest)
+    assert _refresh(coordinator, guest) is not None
+    for gate in ("pending", "readoption", "siblings"):
+        allocator._pending_adoption = {_ENTRY} if gate == "pending" else set()
+        allocator._readoption_barriers = (
+            {_ENTRY: "lock"} if gate == "readoption" else {}
+        )
+        blocked["siblings"] = gate == "siblings"
+        for _ in range(3):
+            assert _refresh(coordinator, guest) is None
+
+    blocked["siblings"] = False
+    assert _refresh(coordinator, guest) is None
+    assert _refresh(coordinator, guest) is not None
