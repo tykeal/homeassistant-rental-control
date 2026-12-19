@@ -10,7 +10,11 @@ from pathlib import Path
 import pytest
 
 from custom_components.rental_control import event_overrides as overrides_module
+from custom_components.rental_control.keymaster_owner_relocation import (
+    async_relocate_owner_for_planned_set,
+)
 
+from tests.integration.test_owner_slot_relocation import _set_properties
 from tests.integration.test_stale_slot_clear import _KM_ENTRY_ID
 from tests.integration.test_stale_slot_clear import _RC_ENTRY_ID
 from tests.integration.test_stale_slot_clear import _REMOVED
@@ -143,6 +147,46 @@ async def test_clear_carrier_outlasts_sibling_still_shown_elsewhere(
 
     del lock.pins[_SLOT + 1]
     for _ in range(3):
+        await allocator.async_sweep(_observation(hass, lock), set())
+    for identity in (_REMOVED, "moved-booking"):
+        assert allocator._registry.code_for_identity(identity) is None
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_relocated_carrier_still_proves_sibling_release(
+    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A carrier moved since its clear still proves its old slot's release.
+
+    The sibling's code is shown elsewhere while the carrier moves, so the
+    carrier is held until the sibling is released from the cleared slot.
+    """
+    owners = [
+        (_STALE_CODE, _owner(_REMOVED, _SLOT)),
+        ("6043", _owner("moved-booking", _SLOT)),
+    ]
+    coordinator, allocator, lock, result, calls = await _clear(
+        hass, tmp_path, monkeypatch, owners, None, set()
+    )
+    assert result.confirmed and calls == [_SLOT]
+    lock.pins[_SLOT + 1] = "6043"
+    await allocator.async_sweep(_observation(hass, lock), set())
+    moved = _SLOT + 2
+    assert (
+        await async_relocate_owner_for_planned_set(
+            coordinator, moved, _REMOVED, _set_properties(moved)
+        )
+        is None
+    )
+    assert allocator._registry.record_for_identity(_REMOVED).owners[0].slot == moved
+
+    for _ in range(3):
+        await allocator.async_sweep(_observation(hass, lock), set())
+        assert allocator._registry.code_for_identity(_REMOVED) == _STALE_CODE
+    assert allocator._registry.code_for_identity("moved-booking") == "6043"
+
+    del lock.pins[_SLOT + 1]
+    for _ in range(4):
         await allocator.async_sweep(_observation(hass, lock), set())
     for identity in (_REMOVED, "moved-booking"):
         assert allocator._registry.code_for_identity(identity) is None

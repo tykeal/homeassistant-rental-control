@@ -77,8 +77,9 @@ def cleared_slot_tombstones(
     one of them as the pending-clear carrier (see
     ``keymaster_stale_clear``). The confirmed clear's tombstone then binds
     every unfenced owner still stored at that entry, lock and slot to the
-    clearing Keymaster lifecycle, as a sibling's allocation fence does.
-    Only an owner holding no fence qualifies, and, unless
+    clearing Keymaster lifecycle, as a sibling's allocation fence does,
+    for as long as the carrier itself is still stored, wherever it has
+    since moved. Only an owner holding no fence qualifies, and, unless
     ``require_unseen`` is false, only once it is stored as no longer seen.
     """
     owners = _owners_by_reference(data)
@@ -105,9 +106,7 @@ def cleared_slot_tombstones(
             tombstone["slot"],
         )
         == location
-        and (holder := owners.get(tombstone["owner_ref"])) is not None
-        and (holder.get("entry_id"), holder.get("lockname"), holder.get("slot"))
-        == location
+        and tombstone["owner_ref"] in _carriers_at(data, location)
     ][-1:]
 
 
@@ -124,27 +123,30 @@ def stored_cleared_owners(hass: HomeAssistant, entry_id: str) -> frozenset[str]:
     )
 
 
-def stored_clear_carriers(hass: HomeAssistant, entry_id: str) -> frozenset[str]:
-    """Return identities of an entry that carried a stored slot clear.
+def stored_clear_carriers(
+    hass: HomeAssistant, entry_id: str
+) -> dict[str, frozenset[tuple[str, int]]]:
+    """Return an entry's stored clear carriers and the slots they cleared.
 
     A carrier's clear proves the release of every unfenced owner still at
-    its slot, so the sweep holds it back like a fence holder until they go.
+    the cleared slot, so the sweep holds it back like a fence holder, even
+    once it has moved, until they go.
     """
     data = _stored_data(hass)
-    if data is None:
-        return frozenset()
-    owners = _owners_by_reference(data)
-    return frozenset(
-        owner["identity_key"]
-        for tombstone in data.get("tombstones", [])
-        if validate_resolution_tombstone(tombstone)
-        and tombstone["fence_type"] == "pending_clear"
-        and tombstone["resolution_kind"] == "clear_confirmed"
-        and tombstone["rc_entry_id"] == entry_id
-        and (owner := owners.get(tombstone["owner_ref"])) is not None
-        and (owner.get("entry_id"), owner.get("lockname"), owner.get("slot"))
-        == (entry_id, tombstone["original_km_entry_id"], tombstone["slot"])
-    )
+    carriers: dict[str, set[tuple[str, int]]] = {}
+    for tombstone in data.get("tombstones", []) if data is not None else []:
+        if not (
+            validate_resolution_tombstone(tombstone)
+            and tombstone["fence_type"] == "pending_clear"
+            and tombstone["resolution_kind"] == "clear_confirmed"
+            and tombstone["rc_entry_id"] == entry_id
+        ):
+            continue
+        slot = (tombstone["original_km_entry_id"], tombstone["slot"])
+        identity = _carriers_at(data, (entry_id, *slot)).get(tombstone["owner_ref"])
+        if identity is not None:
+            carriers.setdefault(identity, set()).add(slot)
+    return {identity: frozenset(slots) for identity, slots in carriers.items()}
 
 
 def stored_fence_holders(hass: HomeAssistant, entry_id: str) -> frozenset[str]:
@@ -185,6 +187,25 @@ def _stored_data(hass: HomeAssistant) -> dict[str, Any] | None:
     )
     data = getattr(getattr(store, "loaded_result", None), "data", None)
     return data if isinstance(data, dict) else None
+
+
+def _carriers_at(data: Any, location: tuple[Any, Any, Any]) -> dict[str, str]:
+    """Map the reference each stored owner would have at ``location``.
+
+    An owner reference names its slot, so a carrier that has moved since
+    its clear is found under the reference it had at the cleared slot.
+    """
+    ledger = data.get("ledger")
+    records = ledger.get("records") if isinstance(ledger, dict) else None
+    carriers: dict[str, str] = {}
+    for record in records if isinstance(records, list) else []:
+        for item in record.get("owners", []) if isinstance(record, dict) else []:
+            if not isinstance(item, dict) or item.get("entry_id") != location[0]:
+                continue
+            placed = {**item, "lockname": location[1], "slot": location[2]}
+            if reference := ledger_owner_reference(data, record, placed):
+                carriers[reference] = item["identity_key"]
+    return carriers
 
 
 def _owners_by_reference(data: dict[str, Any]) -> dict[str, dict[str, Any]]:

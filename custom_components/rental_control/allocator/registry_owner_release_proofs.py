@@ -154,8 +154,8 @@ def cleared_slot_release_is_proven(
 
     The stored snapshot must already show the owner as no longer seen, with
     no fence of its own, and retain the confirmed clear of its exact entry,
-    lock and slot taken by an owner stored at that same location; the
-    owner may take no fence in the target either.
+    lock and slot taken by an owner still stored, wherever it has since
+    moved; the owner may take no fence in the target either.
     """
     return bool(cleared_slot_tombstones(prior_data, owner_reference)) and not any(
         fence["owner_ref"] == owner_reference for fence in target_data["pending_fences"]

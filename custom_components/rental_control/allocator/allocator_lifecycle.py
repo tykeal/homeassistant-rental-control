@@ -146,9 +146,8 @@ class AllocatorLifecycleMixin(ABC):
         released, retained, pending, pinned = [], [], [], set()
         observations = [observation]
         entry_id = observation.entry_id
-        holders = sibling_fences.stored_fence_holders(
-            self.hass, entry_id
-        ) | sibling_fences.stored_clear_carriers(self.hass, entry_id)
+        carried = sibling_fences.stored_clear_carriers(self.hass, entry_id)
+        holders = sibling_fences.stored_fence_holders(self.hass, entry_id) | {*carried}
         deferred = release_guard.shared_slot_deferrals(
             self._registry,
             observation.entry_id,
@@ -167,8 +166,10 @@ class AllocatorLifecycleMixin(ABC):
                     self._refresh_owner_observed(record, owner, observations)
                 elif owner.identity_key not in deferred:
                     pending.append((record, owner))
+                else:
+                    pinned.add((owner.lockname, owner.slot))
         for record, owner in release_guard.fence_holders_last(pending, holders):
-            if owner.identity_key in holders and (owner.lockname, owner.slot) in pinned:
+            if release_guard.holder_pinned(owner, holders, carried, pinned):
                 continue
             reason = self._release_guard_reason(record, [owner], observations)
             outcome = orphans.build_outcome(record, owner, reason)

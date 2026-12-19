@@ -204,6 +204,24 @@ def shared_slot_deferrals(
     return deferred
 
 
+def holder_pinned(
+    owner: AllocationOwner,
+    holders: Collection[str],
+    carried: Mapping[str, Collection[tuple[str, int]]],
+    pinned: Collection[tuple[str | None, int | None]],
+) -> bool:
+    """Return whether a holder is kept for a retained owner it stands for.
+
+    A fence holder stands for its own slot; a clear carrier also for every
+    slot it cleared, wherever it has moved since.
+    """
+    if owner.identity_key not in holders:
+        return False
+    return (owner.lockname, owner.slot) in pinned or any(
+        slot in pinned for slot in carried.get(owner.identity_key, ())
+    )
+
+
 def fence_holders_last(
     candidates: list[tuple[AllocationRecord, AllocationOwner]],
     fence_holders: Collection[str],
