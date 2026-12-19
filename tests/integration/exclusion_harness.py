@@ -35,7 +35,7 @@ from custom_components.rental_control.reconciliation import SlotStatus
 from tests.fixtures.fake_hass import fake_config
 
 DEAD_SLOT = 11
-START = datetime(2026, 9, 17, 16, tzinfo=dt_util.UTC)
+START = datetime(2099, 9, 17, 16, tzinfo=dt_util.UTC)
 
 
 @dataclass(frozen=True, slots=True)

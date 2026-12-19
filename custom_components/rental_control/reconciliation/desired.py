@@ -12,11 +12,19 @@ from .action_models import SlotAction
 from .actions import classify_matched_desired_slot
 from .desired_capacity import record_capacity_overflow
 from .desired_capacity import retain_codeless_occupied_holds
+from .desired_ownership import match_code_owned_slots
+from .desired_ownership import match_jointly_owned_slots
+from .desired_ownership import owner_safe_pairs
+from .desired_request import DesiredPlanRequest as DesiredPlanRequest
+from .desired_request import build_desired_plan_request as build_desired_plan_request
 from .diagnostics import _build_plan_diagnostics_snapshot
 from .enums import ActionKind
 from .enums import SlotStatus
 from .identity import _datetime_as_utc
 from .identity import _reservation_name_key
+from .ownership import code_in_other_slot
+from .ownership import owned_by_other_live
+from .ownership import stay_ended
 from .pairing import _select_managed_subset
 from .pairing import managed_physical_group
 from .pairing import pair_managed_group
@@ -26,21 +34,6 @@ from .plan_models import PlannedSlot
 from .plan_models import Reservation
 
 _LOGGER = logging.getLogger(__name__)
-_ALLOWED_CONTEXT = {"entry_id", "lockname", "start_slot"}
-
-
-@dataclass(slots=True)
-class DesiredPlanRequest:
-    """Bundled inputs for desired-plan computation."""
-
-    reservations: list[Reservation]
-    managed_slots: list[ManagedSlot]
-    max_events: int
-    plan_id: str
-    generated_at: datetime
-    entry_id: str | None = None
-    lockname: str | None = None
-    start_slot: int | None = None
 
 
 @dataclass(slots=True)
@@ -56,80 +49,35 @@ class DesiredPlanState:
     matched_reservations: set[str]
     duplicate_slots: set[int]
     occupied_matched_slots: set[int]
+    live_keys: set[str]
     action_rows: list[
         tuple[ManagedSlot, ActionKind, str | None, str | None, str | None]
     ]
 
 
-def build_desired_plan_request(
-    reservations: list[Reservation] | DesiredPlanRequest,
-    managed_slots: list[ManagedSlot] | None = None,
-    max_events: int | None = None,
-    plan_id: str | None = None,
-    generated_at: datetime | None = None,
-    **context: object,
-) -> DesiredPlanRequest:
-    """Validate legacy arguments and return a desired-plan request."""
-    unknown = set(context) - _ALLOWED_CONTEXT
-    if unknown:
-        raise TypeError(
-            f"Unknown compute_desired_plan context keys: {sorted(unknown)!r}"
-        )
-    if isinstance(reservations, DesiredPlanRequest):
-        if (
-            any(
-                value is not None
-                for value in (managed_slots, max_events, plan_id, generated_at)
-            )
-            or context
-        ):
-            raise TypeError("DesiredPlanRequest cannot be combined with legacy args")
-        return reservations
-    if (
-        managed_slots is None
-        or max_events is None
-        or plan_id is None
-        or generated_at is None
-    ):
-        raise TypeError(
-            "compute_desired_plan requires managed_slots, max_events, plan_id, and generated_at"
-        )
-    entry_id = context.get("entry_id")
-    lockname = context.get("lockname")
-    start_slot = context.get("start_slot")
-    if entry_id is not None and not isinstance(entry_id, str):
-        raise TypeError("entry_id must be a string or None")
-    if lockname is not None and not isinstance(lockname, str):
-        raise TypeError("lockname must be a string or None")
-    if start_slot is not None and not isinstance(start_slot, int):
-        raise TypeError("start_slot must be an integer or None")
-    return DesiredPlanRequest(
-        reservations=reservations,
-        managed_slots=managed_slots,
-        max_events=max_events,
-        plan_id=plan_id,
-        generated_at=generated_at,
-        entry_id=entry_id,
-        lockname=lockname,
-        start_slot=start_slot,
-    )
-
-
 def select_eligible_reservations(
-    reservations: list[Reservation], *, include_checked_out: bool = False
+    reservations: list[Reservation],
+    *,
+    include_checked_out: bool = False,
+    now: datetime | None = None,
 ) -> list[Reservation]:
     """Return reservations eligible for slot planning.
 
     A checked-out stay gives up its lock slot, so it is dropped by
     default. An entry without a lock has no slot to give up and keeps
     publishing the stay's code while the event is listed, so it passes
-    ``include_checked_out=True``.
+    ``include_checked_out=True``. When *now* is given, an unprotected
+    stay whose buffered end has passed is dropped as well, even when
+    check-in tracking never marked it checked out, so an ended stay
+    neither holds a slot nor outranks an upcoming guest.
     """
     result: list[Reservation] = []
     for res in reservations:
         if not res.eligible:
             continue
         if res.checked_out and not include_checked_out:
+            continue
+        if stay_ended(res, now):
             continue
         if res.missing_count >= 3:
             continue
@@ -199,6 +147,7 @@ def _record_matched_group(
 
 def match_existing_managed_slots(state: DesiredPlanState) -> None:
     """Preserve stable-name and persisted-identity matches for occupied slots."""
+    match_code_owned_slots(state)
     occupied = [
         ms
         for ms in state.managed_by_slot.values()
@@ -212,7 +161,15 @@ def match_existing_managed_slots(state: DesiredPlanState) -> None:
         ]
         if not desired_group:
             continue
-        physical = managed_physical_group(desired_group, occupied, state.matched_slots)
+        group_keys = {res.identity_key for res in desired_group}
+        candidates = [
+            ms
+            for ms in occupied
+            if not owned_by_other_live(ms, state.live_keys, group_keys)
+        ]
+        physical = managed_physical_group(
+            desired_group, candidates, state.matched_slots
+        )
         if not physical:
             continue
         extras: list[ManagedSlot] = []
@@ -225,7 +182,9 @@ def match_existing_managed_slots(state: DesiredPlanState) -> None:
             physical, desired_group
         )
         duplicates = [*remaining_physical[len(remaining_desired) :], *extras]
+        pairs = owner_safe_pairs(state, pairs, remaining_desired)
         _record_matched_group(state, desired_group, pairs, duplicates)
+    match_jointly_owned_slots(state)
     state.occupied_matched_slots = set(state.matched_slots)
 
 
@@ -251,6 +210,14 @@ def assign_unmatched_reservations(state: DesiredPlanState) -> None:
             state.plan.overflow[res.identity_key] = "code_unavailable"
             _LOGGER.warning(
                 "Overflow: reservation has no available code for assignment"
+            )
+            continue
+        if code_in_other_slot(
+            state.managed_by_slot.values(), res.slot_code, res.identity_key
+        ):
+            state.plan.overflow[res.identity_key] = "code_in_other_slot"
+            _LOGGER.warning(
+                "Overflow: reservation code is already programmed in another slot"
             )
             continue
         if free_slots:
@@ -360,7 +327,7 @@ def build_desired_diagnostics(state: DesiredPlanState) -> None:
 def _compute_desired_plan_from_request(req: DesiredPlanRequest) -> DesiredPlan:
     """Compute a desired plan from a validated request."""
     plan = DesiredPlan(plan_id=req.plan_id, generated_at=req.generated_at)
-    eligible = select_eligible_reservations(req.reservations)
+    eligible = select_eligible_reservations(req.reservations, now=req.generated_at)
     protected, selected_np, overflow, capacity = select_desired_candidates(
         eligible, req.max_events
     )
@@ -391,6 +358,7 @@ def _compute_desired_plan_from_request(req: DesiredPlanRequest) -> DesiredPlan:
         matched_reservations=set(retained_holds.values()),
         duplicate_slots=set(),
         occupied_matched_slots=set(),
+        live_keys={res.identity_key for res in eligible},
         action_rows=[],
     )
     match_existing_managed_slots(state)

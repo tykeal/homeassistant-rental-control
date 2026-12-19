@@ -145,7 +145,7 @@ async def test_restart_and_reload_preserve_allocations(
 
 def _event(summary: str, description: str, uid: str) -> CalendarEvent:
     """Build a calendar event with identical reservation dates."""
-    start = datetime(2026, 9, 17, 16, tzinfo=dt_util.UTC)
+    start = datetime(2099, 9, 17, 16, tzinfo=dt_util.UTC)
     return CalendarEvent(
         summary=summary,
         description=description,

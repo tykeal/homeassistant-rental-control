@@ -7514,8 +7514,8 @@ class TestCoordinatorPersistenceUpdate:
         entry = self._make_persist_entry(max_events=1)
         entry.add_to_hass(hass)
         coordinator = RentalControlCoordinator(hass, entry)
-        start = datetime(2026, 7, 1, 14, tzinfo=dt_util.UTC)
-        end = datetime(2026, 7, 8, 11, tzinfo=dt_util.UTC)
+        start = datetime(2099, 7, 1, 14, tzinfo=dt_util.UTC)
+        end = datetime(2099, 7, 8, 11, tzinfo=dt_util.UTC)
         event = CalendarEvent(summary="Guest", start=start, end=end, uid="one")
         key = make_reservation_fingerprint(entry.entry_id, "Guest", start, end)
         coordinator.data = [event]

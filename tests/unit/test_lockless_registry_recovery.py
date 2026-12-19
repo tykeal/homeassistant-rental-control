@@ -46,7 +46,7 @@ from custom_components.rental_control.reconciliation import SlotStatus
 
 from tests.fixtures.fake_hass import fake_config
 
-_START = datetime(2026, 9, 17, 16, tzinfo=dt_util.UTC)
+_START = datetime(2099, 9, 17, 16, tzinfo=dt_util.UTC)
 _END = _START + timedelta(days=3)
 _CODE = "9999"
 

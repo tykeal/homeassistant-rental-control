@@ -1,0 +1,16 @@
+---
+fixes:
+  - |
+    A Keymaster slot programmed with a guest's door code now stays with
+    the booking that owns that code, even when the same guest has
+    back-to-back bookings with the same slot name. Previously the slot
+    could be matched to the guest's other booking, leaving one booking
+    without a slot and another upcoming guest without a door code.
+  - |
+    A booking whose lock access window has ended no longer keeps or
+    takes a Keymaster slot when check-in tracking did not mark it as
+    checked out, so it no longer pushes upcoming guests out of the
+    available slots. A guest who is still checked in keeps their slot.
+  - |
+    Rental Control no longer tries to program a door code into a second
+    Keymaster slot while that code is still present in another slot.

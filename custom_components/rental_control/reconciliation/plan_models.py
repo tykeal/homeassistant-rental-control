@@ -196,6 +196,10 @@ class ManagedSlot:
             this slot, if any.  Populated by the apply-plan phase and
             carried forward to the next refresh cycle for diagnostics.
             Not persisted in the HA Store.
+        code_owner_keys: Reservation identities the shared code registry
+            records as lock-observed issuance owners of this slot's
+            observed code for this entry, lock and slot. Observed aliases
+            and forced-release holds are excluded. Empty when unknown.
     """
 
     slot: int
@@ -216,6 +220,7 @@ class ManagedSlot:
     last_operation_id: str | None = None
     dirty_during_operation: bool = False
     last_error: str | None = None
+    code_owner_keys: frozenset[str] = frozenset()
 
 
 @dataclass(slots=True)

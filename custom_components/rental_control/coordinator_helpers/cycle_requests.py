@@ -18,12 +18,14 @@ from ..allocator.models import AllocationOrigin
 from ..allocator.models import AllocationRequest
 from ..allocator.models import CycleObservation
 from ..allocator.models import ProtectionAuthorizationState
+from ..allocator.registry import issuance_owners
 from ..const import DOMAIN
 from ..const import PROTECTED_REGISTRY_STORE
 from ..keymaster_lifecycle import get_keymaster_lifecycle
 from ..reconciliation import SlotStatus
 from ..reconciliation import compute_desired_plan
 from ..reconciliation.desired import select_eligible_reservations
+from ..reconciliation.ownership import owned_slot_claims
 from . import reissue
 from .models import ObservedSlotQuery
 from .reissue import ReissueSuppression
@@ -41,11 +43,41 @@ _ISSUED_ORIGINS = {
 
 
 def active_keys(reservations: list[Reservation], lockname: str | None) -> set[str]:
-    """Return the identities whose codes the allocator keeps this cycle."""
+    """Return the identities whose codes the allocator keeps this cycle.
+
+    On a lock an ended stay gives up its slot like a checked-out one, so
+    it is not kept active; a lockless entry keeps every listed stay.
+    """
     kept = select_eligible_reservations(
-        reservations, include_checked_out=lockname is None
+        reservations,
+        include_checked_out=lockname is None,
+        now=dt.now() if lockname is not None else None,
     )
     return {reservation.identity_key for reservation in kept}
+
+
+def annotate_code_owners(
+    allocator: object,
+    entry_id: str,
+    lockname: str | None,
+    managed_slots: list[ManagedSlot],
+) -> None:
+    """Record each slot's lock-observed registry owners for the planner."""
+    registry = getattr(allocator, "_registry", None)
+    records = getattr(registry, "records", None)
+    if not isinstance(records, dict):
+        return
+    for slot in managed_slots:
+        record = records.get(slot.actual_code) if slot.actual_code else None
+        slot.code_owner_keys = frozenset(
+            owner.identity_key
+            for owner in (issuance_owners(record) if record is not None else ())
+            if lockname is not None
+            and owner.entry_id == entry_id
+            and owner.lockname == lockname
+            and owner.slot == slot.slot
+            and owner.lock_observed
+        )
 
 
 def build_cycle_observation(
@@ -134,10 +166,31 @@ def build_adoption_requests(
     suppression = suppression or ReissueSuppression()
     if lockname is None:
         return []
-    consumed_slots: set[int] = set()
     requests = reissue.AdoptionRequests()
-    for reservation in reservations:
-        slot = matched_code_slot(reservation, managed_slots, consumed_slots)
+    live = active_keys(reservations, lockname)
+    owned = {
+        key: slot
+        for slot, key in owned_slot_claims(
+            [slot for slot in managed_slots if slot.managed], live
+        ).items()
+    }
+    consumed_slots: set[int] = set(owned.values())
+    by_slot = {slot.slot: slot for slot in managed_slots}
+    for reservation in _live_first(reservations, live):
+        owned_slot = owned.get(reservation.identity_key)
+        slot = (
+            by_slot[owned_slot]
+            if owned_slot is not None
+            else matched_code_slot(
+                reservation,
+                [
+                    item
+                    for item in managed_slots
+                    if not _owned_by_other_live(item, reservation, live)
+                ],
+                consumed_slots,
+            )
+        )
         if slot is None or slot.actual_code is None:
             continue
         if reservation.identity_key in suppression.identity_keys or (
@@ -176,6 +229,23 @@ def build_adoption_requests(
             )
         )
     return requests
+
+
+def _live_first(reservations: list[Reservation], live: set[str]) -> list[Reservation]:
+    """Order live stays first so an ended stay cannot claim a successor's slot."""
+    return sorted(reservations, key=lambda item: item.identity_key not in live)
+
+
+def _owned_by_other_live(
+    slot: ManagedSlot, reservation: Reservation, live: set[str]
+) -> bool:
+    """Return whether another live stay owns the code a name match found.
+
+    Adopting it would give one PIN two live owners, so the slot is left
+    for its owner instead.
+    """
+    owners = slot.code_owner_keys & live
+    return bool(owners) and reservation.identity_key not in owners
 
 
 def _reserve_observed_code(
@@ -322,6 +392,7 @@ def matched_code_slot(
 
 __all__ = [
     "active_keys",
+    "annotate_code_owners",
     "build_adoption_requests",
     "build_allocation_requests",
     "build_cycle_observation",
