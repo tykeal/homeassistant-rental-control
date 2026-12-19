@@ -357,7 +357,11 @@ class AllocatorLifecycleMixin(ABC):
         releasing: Collection[str] = (),
     ) -> str | None:
         """Return why owners must be retained, or None when safe to release."""
-        required_keymaster_identities = self._required_keymaster_identities(owners)
+        required = self._required_keymaster_identities(owners)
+        if sibling_fences.all_cleared(self.hass, owners):
+            return release_guard.cleared_release_reason(
+                record, owners, observations, refresh_observed, required
+            )
         return release_guard.release_guard_reason(
             record,
             owners,
@@ -365,7 +369,7 @@ class AllocatorLifecycleMixin(ABC):
             refresh_observed=refresh_observed,
             forced_release=forced_release,
             releasing=releasing,
-            required_keymaster_identities=required_keymaster_identities,
+            required_keymaster_identities=required,
         )
 
     def _required_keymaster_identities(
@@ -373,12 +377,9 @@ class AllocatorLifecycleMixin(ABC):
     ) -> dict[tuple[str, str], tuple[str, int] | None] | None:
         """Bind protected-owner release evidence to its acknowledged KM epoch.
 
-        A missing protected store means the legacy allocator path is still in
-        use. Once protected state exists, every owner must have one exact
-        allocation fence and a live observation from that fence's original
-        selected Keymaster lifecycle; an unfenced owner sharing its slot with
-        a fenced one binds to that slot's fence, and one whose slot was
-        cleared for stale owners binds to that confirmed clear.
+        Without a protected store the legacy path is in use. Otherwise every
+        owner needs one exact allocation fence (an unfenced one its slot's
+        fence or confirmed clear) observed from that fence's KM lifecycle.
         """
         domain_data = self.hass.data.get(DOMAIN)
         store = (

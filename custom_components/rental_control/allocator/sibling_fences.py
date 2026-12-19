@@ -11,6 +11,7 @@ from homeassistant.core import HomeAssistant
 from ..const import DOMAIN
 from ..const import PROTECTED_REGISTRY_STORE
 from .association_references import ledger_owner_reference
+from .models import AllocationOwner
 from .registry_safety_models import validate_pending_fence
 from .registry_safety_models import validate_resolution_tombstone
 
@@ -120,6 +121,15 @@ def stored_cleared_owners(hass: HomeAssistant, entry_id: str) -> frozenset[str]:
         for reference, item in _owners_by_reference(data).items()
         if item.get("entry_id") == entry_id
         and cleared_slot_tombstones(data, reference, require_unseen=False)
+    )
+
+
+def all_cleared(hass: HomeAssistant, owners: list[AllocationOwner]) -> bool:
+    """Return whether every owner is stored unseen at a slot cleared for it."""
+    return bool(owners) and all(
+        owner.lock_observed is False
+        and owner.identity_key in stored_cleared_owners(hass, owner.entry_id)
+        for owner in owners
     )
 
 

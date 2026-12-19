@@ -44,9 +44,52 @@ def release_guard_reason(
         and not reissue._conflict_exempt(record, owners, forced_release)
     ):
         return "adoption_conflict"
+    return _owners_reason(
+        record,
+        [owner for owner in owners if owner.identity_key not in shadowed],
+        observations,
+        (),
+        refresh_observed,
+        required_keymaster_identities,
+    )
+
+
+def cleared_release_reason(
+    record: AllocationRecord,
+    owners: list[AllocationOwner],
+    observations: list[CycleObservation],
+    refresh_observed: bool,
+    required_keymaster_identities: Mapping[tuple[str, str], tuple[str, int] | None]
+    | None,
+) -> str | None:
+    """Return why unseen owners of a cleared slot must be retained.
+
+    A slot cleared for stale owners no longer holds their copy of the code,
+    though another slot may still present it for a current guest. Such an
+    owner forms no conflict any more and, while that guest's owner keeps
+    the code reserved, is judged by its own slot alone.
+    """
+    return _owners_reason(
+        record,
+        owners,
+        observations,
+        {owner.identity_key for owner in owners},
+        refresh_observed,
+        required_keymaster_identities,
+    )
+
+
+def _owners_reason(
+    record: AllocationRecord,
+    owners: list[AllocationOwner],
+    observations: list[CycleObservation],
+    cleared_owners: Collection[str],
+    refresh_observed: bool,
+    required_keymaster_identities: Mapping[tuple[str, str], tuple[str, int] | None]
+    | None,
+) -> str | None:
+    """Return why owners must be retained by lock evidence, or None."""
     for owner in owners:
-        if owner.identity_key in shadowed:
-            continue
         if required_keymaster_identities is not None and owner.lockname is not None:
             required = required_keymaster_identities.get(
                 (owner.entry_id, owner.identity_key)
@@ -72,11 +115,8 @@ def release_guard_reason(
         ]
         if owner.lockname is not None and not covered_observations:
             return "unverifiable_lock"
-        if owner_still_programmed(
-            record,
-            owner,
-            covered_observations,
-            refresh_observed=refresh_observed,
+        if _programmed(
+            record, owner, covered_observations, cleared_owners, refresh_observed
         ):
             return "code_still_programmed"
     return None
@@ -112,6 +152,39 @@ def owner_still_programmed(
             owner.lock_observed = False
         return False
     return owner.lock_observed
+
+
+def _programmed(
+    record: AllocationRecord,
+    owner: AllocationOwner,
+    observations: list[CycleObservation],
+    cleared_owners: Collection[str],
+    refresh_observed: bool,
+) -> bool:
+    """Return whether an owner may still be programmed, by slot if cleared.
+
+    Another slot may still present a cleared owner's code for a current
+    guest, so only the cleared owner's own slot speaks for it, but only
+    while an owner outside the cleared ones keeps the code reserved.
+    """
+    if owner.identity_key not in cleared_owners or all(
+        other.identity_key in cleared_owners for other in record.owners
+    ):
+        return owner_still_programmed(
+            record, owner, observations, refresh_observed=refresh_observed
+        )
+    presented = any(
+        observation.lockname == owner.lockname
+        and (
+            owner.slot in observation.unreadable_slots
+            or observation.slot_codes.get(owner.slot or 0) == record.code
+            or observation.observed_codes.get(record.code) == owner.slot
+        )
+        for observation in observations
+    )
+    if refresh_observed:
+        owner.lock_observed = presented
+    return presented
 
 
 def shared_slot_deferrals(
@@ -168,9 +241,7 @@ def shared_slot_deferrals(
             for record, owner in inactive
             if owner.lock_observed
             and (
-                not owner_still_programmed(
-                    record, owner, observations, refresh_observed=False
-                )
+                not _programmed(record, owner, observations, cleared_owners, False)
                 or (
                     owner.identity_key not in fence_holders
                     and any(
@@ -190,9 +261,7 @@ def shared_slot_deferrals(
             and (
                 owner.identity_key in active_keys
                 or owner.lock_observed
-                or owner_still_programmed(
-                    record, owner, observations, refresh_observed=False
-                )
+                or _programmed(record, owner, observations, cleared_owners, False)
             )
             for record, owner in members
         ):

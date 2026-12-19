@@ -11,7 +11,9 @@ the slot instead: every owner of the code it presents and every owner
 bound to it must belong to this entry and to no current reservation, and
 the carrier is one of those stale owners. Any current owner keeps the
 slot, so an operator's in-stay PIN override is never cleared during the
-stay. Nothing is written here; refusals are returned as reason codes.
+stay, unless the same fresh read shows its code in the other slot it is
+bound to: a duplicate of a current guest's code left in a second slot is
+stale, since the guest's own slot still presents it. Nothing is written here; refusals are returned as reason codes.
 """
 
 from __future__ import annotations
@@ -64,9 +66,10 @@ def stale_clear_carrier(
     reason = _allocator_refusal(allocator, rc_entry_id)
     if reason is not None:
         return None, reason
-    reason, observed = _observe(coordinator, rc_entry_id, slot, inputs)
+    reason, codes = _observe(coordinator, rc_entry_id, slot, inputs)
     if reason is not None:
         return None, reason
+    observed = codes.get(slot, "")
     registry = allocator._registry
     record = registry.records.get(observed) if observed else None
     bound = sorted(
@@ -82,6 +85,12 @@ def stale_clear_carrier(
         planned = None
     for owner in getattr(record, "owners", ()):
         reason = _code_owner_refusal(owner, rc_entry_id, current_keys, planned)
+        if reason == "code_owner_current" and (
+            owner.lockname == lockname
+            and owner.slot not in (None, slot)
+            and codes.get(owner.slot) == observed
+        ):
+            continue
         if reason is not None:
             return None, reason
     for _item, owner in bound:
@@ -96,23 +105,30 @@ def stale_clear_carrier(
 
 def _observe(
     coordinator: Any, rc_entry_id: str, slot: int, inputs: _AuthorizationInputs
-) -> tuple[str | None, str]:
-    """Return a refusal, or the slot's freshly read code (``""`` if none)."""
+) -> tuple[str | None, dict[int, str]]:
+    """Return a refusal, or the code each readable managed slot presents."""
     from .allocator.reissue_preview import observe_managed_slots_without_mutation
 
     identity = cycle_requests.verified_observation_identity(
         coordinator.hass, rc_entry_id
     )
     if identity != (inputs.keymaster_entry.entry_id, inputs.lifecycle.generation):
-        return "observation_not_current", ""
+        return "observation_not_current", {}
     managed = observe_managed_slots_without_mutation(coordinator)
     target = next((item for item in managed if item.slot == slot), None)
     excluded = slot_exclusions.load(coordinator.hass, rc_entry_id)
     if target is None or not target.managed or slot in excluded:
-        return "target_unmanaged", ""
+        return "target_unmanaged", {}
     if target.status is SlotStatus.UNKNOWN:
-        return "slot_unreadable", ""
-    return None, target.actual_code or ""
+        return "slot_unreadable", {}
+    return None, {
+        item.slot: item.actual_code
+        for item in managed
+        if item.managed
+        and item.slot not in excluded
+        and item.status is not SlotStatus.UNKNOWN
+        and item.actual_code
+    }
 
 
 def _code_owner_refusal(

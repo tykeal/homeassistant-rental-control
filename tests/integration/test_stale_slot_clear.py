@@ -134,6 +134,11 @@ def _observation(hass, lock: _Lock) -> CycleObservation:
         unreadable_slots=frozenset(lock.unreadable),
         keymaster_entry_id=_KM_ENTRY_ID,
         keymaster_generation=lifecycle.generation,
+        slot_codes={
+            slot: code
+            for slot, code in lock.pins.items()
+            if slot not in lock.unreadable
+        },
     )
 
 

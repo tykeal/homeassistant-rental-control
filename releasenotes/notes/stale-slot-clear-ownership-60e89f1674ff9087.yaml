@@ -13,6 +13,13 @@ fixes:
     kept until that stay ends, and codes outside the entry's slot range
     are never touched.
   - |
+    A door code record shared by a current reservation and an ended one
+    no longer keeps the ended reservation forever. When both stand for
+    the same slot, the ended one is released. When the ended one left a
+    copy of the current guest's code in a second managed slot, that copy
+    is cleared and the ended reservation released, but only while the
+    guest's own slot still shows the code.
+  - |
     Refused slot clears are now logged once per slot and reason, reported
     as `last_clear_refusal` for each slot in diagnostics, and used as the
     reason of the missing door code repair.
