@@ -7,12 +7,16 @@ from __future__ import annotations
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
+from types import SimpleNamespace
 
 from custom_components.rental_control.reconciliation import ActionKind
 from custom_components.rental_control.reconciliation import ManagedSlot
 from custom_components.rental_control.reconciliation import Reservation
 from custom_components.rental_control.reconciliation import SlotStatus
 from custom_components.rental_control.reconciliation import compute_desired_plan
+from custom_components.rental_control.reconciliation.desired_ownership import (
+    owner_safe_pairs,
+)
 
 NOW = datetime(2026, 7, 10, 15, tzinfo=timezone.utc)
 
@@ -253,3 +257,16 @@ def test_codeless_overflow_cannot_hold_a_jointly_owned_slot() -> None:
 
     assert set(plan.selected) == {"p", "q"}
     assert plan.selected["p"] == 2 or plan.selected["q"] == 2
+
+
+def test_owner_safe_pairs_never_reuses_a_paired_owner() -> None:
+    """An owner already safely paired is not handed a second slot."""
+    p = _res("p", "Guest P", _at(11, 16), _at(12, 11), "2222")
+    q = _res("q", "Guest P", _at(12, 16), _at(13, 11), "3333")
+    joint = _slot(1, p, owners=frozenset({"q", "r"}))
+    plain = _slot(2, q)
+    state = SimpleNamespace(live_keys={"p", "q", "r"})
+
+    pairs = owner_safe_pairs(state, [(joint, p), (plain, q)], [q])  # type: ignore[arg-type]
+
+    assert pairs == [(plain, q)]

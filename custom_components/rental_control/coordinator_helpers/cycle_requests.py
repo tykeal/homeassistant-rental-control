@@ -181,12 +181,17 @@ def build_adoption_requests(
         slot = (
             by_slot[owned_slot]
             if owned_slot is not None
-            else matched_code_slot(reservation, managed_slots, consumed_slots)
+            else matched_code_slot(
+                reservation,
+                [
+                    item
+                    for item in managed_slots
+                    if not _owned_by_other_live(item, reservation, live)
+                ],
+                consumed_slots,
+            )
         )
         if slot is None or slot.actual_code is None:
-            continue
-        if _owned_by_other_live(slot, reservation, live):
-            consumed_slots.discard(slot.slot)
             continue
         if reservation.identity_key in suppression.identity_keys or (
             slot.slot in suppression.slots and reservation.protected_active

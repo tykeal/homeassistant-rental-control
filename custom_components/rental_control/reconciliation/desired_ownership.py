@@ -53,12 +53,16 @@ def owner_safe_pairs(
     A slot whose code a live stay owns goes to an unpaired owner from the
     same group, or stays unmatched, so a non-owner falls back to a free slot.
     """
-    spare = list(unpaired)
-    spare.extend(
-        res
+    kept = {
+        res.identity_key
         for ms, res in pairs
-        if owned_by_other_live(ms, state.live_keys, {res.identity_key})
-    )
+        if not owned_by_other_live(ms, state.live_keys, {res.identity_key})
+    }
+    spare: list[Reservation] = []
+    for res in [*unpaired, *(res for _ms, res in pairs)]:
+        if res.identity_key not in kept:
+            kept.add(res.identity_key)
+            spare.append(res)
     safe: list[tuple[ManagedSlot, Reservation]] = []
     for ms, res in pairs:
         if not owned_by_other_live(ms, state.live_keys, {res.identity_key}):

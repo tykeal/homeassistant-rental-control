@@ -119,3 +119,18 @@ def test_annotate_code_owners_keeps_lock_observed_issuance_owners() -> None:
 
     assert slots[0].code_owner_keys == frozenset({"b1", "b2"})
     assert slots[1].code_owner_keys == frozenset()
+
+
+def test_stale_row_on_foreign_owned_slot_still_finds_own_slot() -> None:
+    """A stale row on another live stay's slot does not hide a real match."""
+    third = _res(
+        "b3",
+        "Guest C",
+        datetime(2099, 7, 14, 16, tzinfo=timezone.utc),
+        datetime(2099, 7, 15, 11, tzinfo=timezone.utc),
+    )
+    joint = _slot(2, "Guest A", "1111", persisted="r")
+    joint.code_owner_keys = frozenset({"b2", "b3"})
+    own = _slot(3, "Guest R", "7777")
+
+    assert _adopted([joint, own], [OTHER, NEXT, third]) == {"r": 3, "b2": 2}
