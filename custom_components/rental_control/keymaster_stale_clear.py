@@ -19,6 +19,7 @@ stale, since the guest's own slot still presents it. Nothing is written here; re
 from __future__ import annotations
 
 from collections.abc import Iterable
+from datetime import datetime
 from typing import Any
 
 from .allocator.association_references import ledger_allocation_references
@@ -34,11 +35,17 @@ from .reconciliation import SlotStatus
 from .reconciliation.desired import select_eligible_reservations
 
 
-def current_reservation_keys(reservations: Iterable[Any]) -> frozenset[str]:
-    """Return identities, past fingerprints included, of current stays."""
+def current_reservation_keys(
+    reservations: Iterable[Any], now: datetime
+) -> frozenset[str]:
+    """Return identities, past fingerprints included, of current stays.
+
+    A listed stay whose buffered end has passed is not current, as the
+    planner drops it too, unless check-in tracking still protects it.
+    """
     return frozenset(
         key
-        for reservation in select_eligible_reservations(list(reservations))
+        for reservation in select_eligible_reservations(list(reservations), now=now)
         for key in (reservation.identity_key, *reservation.fingerprint_history)
     )
 

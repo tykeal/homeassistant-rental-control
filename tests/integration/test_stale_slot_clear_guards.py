@@ -5,11 +5,18 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import UTC
+from datetime import datetime
+from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from custom_components.rental_control import event_overrides as overrides_module
+from custom_components.rental_control.event_overrides_helpers.shell_apply_clear import (
+    clear_owner_arguments,
+)
 from custom_components.rental_control.keymaster_owner_relocation import (
     async_relocate_owner_for_planned_set,
 )
@@ -190,3 +197,45 @@ async def test_relocated_carrier_still_proves_sibling_release(
         await allocator.async_sweep(_observation(hass, lock), set())
     for identity in (_REMOVED, "moved-booking"):
         assert allocator._registry.code_for_identity(identity) is None
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_listed_ended_stay_does_not_keep_its_operator_code(
+    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stay still listed after its buffered end no longer keeps the slot.
+
+    The planner drops it, so its operator code alias is stale as well.
+    """
+    alias = f"listed-ended:observed:{_RC_ENTRY_ID}:{_KM_ENTRY_ID}:{_SLOT}"
+    owners = [
+        (_STALE_CODE, _owner(_ENDED, _SLOT)),
+        (_STALE_CODE, _owner(alias, _SLOT)),
+    ]
+    listed = SimpleNamespace(
+        identity_key="listed-ended",
+        eligible=True,
+        checked_out=False,
+        missing_count=0,
+        fingerprint_history=set(),
+        protected_active=False,
+        buffered_end=datetime.now(UTC) - timedelta(hours=1),
+    )
+    action = SimpleNamespace(slot=_SLOT, identity_key=None, desired_id=None)
+    coordinator, _store, _allocator, lock, entity_ids = await _setup(
+        hass, tmp_path, owners
+    )
+    arguments = clear_owner_arguments(coordinator, action, {"listed-ended": listed})
+    assert arguments["current_keys"] == frozenset()
+    calls: list[int] = []
+    monkeypatch.setattr(
+        overrides_module,
+        "async_fire_clear_code",
+        _reset_slot(hass, entity_ids, lock, calls),
+    )
+
+    result = await coordinator.event_overrides._apply_clear(
+        coordinator, _SLOT, preflight_read=True, **arguments
+    )
+
+    assert result.confirmed and calls == [_SLOT]

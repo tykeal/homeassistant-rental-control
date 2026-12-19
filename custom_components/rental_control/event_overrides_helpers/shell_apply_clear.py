@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from homeassistant.util import dt as dt_util
+
 from ..keymaster_operations import async_resolve_verified_clear_fence
 from ..keymaster_operations import persisted_owner_identity_for_slot
 from ..keymaster_operations import prepare_verified_intent
@@ -37,7 +39,7 @@ def clear_owner_arguments(
         "owner_identity_key": persisted_owner_identity_for_slot(
             coordinator, action.slot
         ),
-        "current_keys": current_reservation_keys(res_by_key.values()),
+        "current_keys": current_reservation_keys(res_by_key.values(), dt_util.now()),
     }
 
 

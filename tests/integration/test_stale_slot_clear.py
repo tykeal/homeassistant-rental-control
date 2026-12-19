@@ -195,6 +195,8 @@ async def test_field_stale_slot_is_cleared_released_and_reused(
         checked_out=False,
         missing_count=0,
         fingerprint_history=set(),
+        protected_active=False,
+        buffered_end=datetime.now(UTC) + timedelta(days=2),
     )
     arguments = clear_owner_arguments(coordinator, action, {_FUTURE: future})
     assert arguments == {
