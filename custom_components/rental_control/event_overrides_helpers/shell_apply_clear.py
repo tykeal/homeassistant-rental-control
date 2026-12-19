@@ -7,14 +7,38 @@ from __future__ import annotations
 from typing import Any
 
 from ..keymaster_operations import async_resolve_verified_clear_fence
+from ..keymaster_operations import persisted_owner_identity_for_slot
 from ..keymaster_operations import prepare_verified_intent
 from ..keymaster_operations import protected_registry_active
 from ..keymaster_operations import verified_lifecycle_active
 from ..keymaster_slot_operations import async_slot_operation
+from ..keymaster_stale_clear import current_reservation_keys
+from ..keymaster_stale_clear import stale_clear_carrier
 from .apply_clear import decide_clear_result_mutation
 from .apply_guard import capture_reservation_guard
 from .apply_guard import clear_confirmation_intent
 from .apply_guard import guarded_intent
+from .set_refusals import report_intent_refusal
+from .set_refusals import report_set_refusal
+
+
+def clear_owner_arguments(
+    coordinator: Any, action: Any, res_by_key: dict[str, Any]
+) -> dict[str, Any]:
+    """Name the clear's owner; a clear no reservation is planned for is stale.
+
+    A stale clear may fall back to a carrier chosen from the slot's fresh
+    lock evidence when the persisted mapping names no owner bound there.
+    """
+    desired = action.identity_key or action.desired_id
+    if desired:
+        return {"owner_identity_key": desired}
+    return {
+        "owner_identity_key": persisted_owner_identity_for_slot(
+            coordinator, action.slot
+        ),
+        "current_keys": current_reservation_keys(res_by_key.values()),
+    }
 
 
 async def apply_clear(
@@ -24,6 +48,7 @@ async def apply_clear(
     *,
     preflight_read: bool = False,
     owner_identity_key: str | None = None,
+    current_keys: frozenset[str] | None = None,
 ):
     """Serialize intent, reset dispatch, and local-clear reconciliation."""
     async with async_slot_operation(coordinator, slot):
@@ -33,6 +58,7 @@ async def apply_clear(
             slot,
             preflight_read=preflight_read,
             owner_identity_key=owner_identity_key,
+            current_keys=current_keys,
         )
 
 
@@ -43,6 +69,7 @@ async def _apply_clear_locked(
     *,
     preflight_read: bool = False,
     owner_identity_key: str | None = None,
+    current_keys: frozenset[str] | None = None,
 ):
     """Apply a CLEAR, RETRY_CLEAR, or RESET action for one slot."""
     operation_id = str(self._module.uuid.uuid4())
@@ -60,8 +87,14 @@ async def _apply_clear_locked(
     intent = await _prepare_clear_intent(
         coordinator, slot, owner_identity_key, verified
     )
-    if verified and intent is None:
-        return self._operation_result_type(kind="clear", slot=slot, unconfirmed=True)
+    if verified:
+        intent = await _authorize_clear(
+            self, coordinator, slot, intent, owner_identity_key, current_keys
+        )
+        if intent is None:
+            return self._operation_result_type(
+                kind="clear", slot=slot, unconfirmed=True
+            )
     confirmation_intent = clear_confirmation_intent(intent, guard)
     if preflight_read:
         preflight_result = await _resolve_clear_preflight(
@@ -98,6 +131,72 @@ async def _prepare_clear_intent(
         ),
         "pending_clear",
     )
+
+
+async def _authorize_clear(
+    self: Any,
+    coordinator: Any,
+    slot: int,
+    intent: Any,
+    owner_identity_key: str | None,
+    current_keys: frozenset[str] | None,
+) -> Any:
+    """Fall back to a stale-owner carrier and report any refusal once."""
+    reason = None
+    if intent is None and current_keys is not None:
+        intent, reason = await _prepare_stale_clear_intent(
+            self, coordinator, slot, current_keys
+        )
+    if intent is not None or reason is not None:
+        report_set_refusal(self, coordinator, slot, reason, "clear")
+    elif owner_identity_key is None:
+        report_set_refusal(self, coordinator, slot, "owner_missing", "clear")
+    else:
+        report_intent_refusal(self, coordinator, slot, owner_identity_key, "clear")
+    return intent
+
+
+async def _prepare_stale_clear_intent(
+    self: Any, coordinator: Any, slot: int, current_keys: frozenset[str]
+) -> tuple[Any, str | None]:
+    """Fence the clear under a stale owner the slot's evidence names."""
+    from ..allocator.singleton import get_allocator
+    from ..keymaster_operation_validation import _authorization_inputs
+
+    config_entry = getattr(coordinator, "config_entry", None)
+    rc_entry_id = getattr(config_entry, "entry_id", None) or getattr(
+        coordinator, "_entry_id", None
+    )
+    hass = coordinator.hass
+    inputs = (
+        _authorization_inputs(hass, rc_entry_id)
+        if isinstance(rc_entry_id, str)
+        else None
+    )
+    allocator = get_allocator(hass)
+    if inputs is None or allocator is None or not isinstance(rc_entry_id, str):
+        return None, "intent_unavailable"
+    try:
+        carrier, reason = stale_clear_carrier(
+            coordinator, rc_entry_id, slot, current_keys, inputs, allocator
+        )
+    except Exception:
+        self._logger.debug(
+            "Stale clear evidence failed for slot %d", slot, exc_info=True
+        )
+        return None, "clear_evidence_failed"
+    if carrier is None:
+        return None, reason
+    intent = await _prepare_clear_intent(coordinator, slot, carrier, True)
+    if intent is None:
+        return None, "intent_unavailable"
+    self._logger.info(
+        "Rental Control entry %s is clearing slot %d: fresh lock reads show "
+        "only door code records of ended or removed reservations stand for it",
+        rc_entry_id,
+        slot,
+    )
+    return intent, None
 
 
 async def _resolve_clear_preflight(

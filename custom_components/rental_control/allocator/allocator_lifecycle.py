@@ -25,6 +25,7 @@ from . import protection_gate
 from . import reissue
 from . import release_guard
 from . import services
+from . import sibling_fences
 from . import unverified_lockless
 from .association_references import ledger_allocation_references
 from .barrier_repairs import sync_barrier_repairs
@@ -40,9 +41,6 @@ from .registry_mutation import async_commit_staged_registry
 from .registry_mutation import clone_allocator
 from .registry_mutation import observation_preflight
 from .registry_mutation import owner_transition_authorizer
-from .registry_safety_models import validate_pending_fence
-from .sibling_fences import shadowing_slot_fences
-from .sibling_fences import stored_fence_holders
 from .store import RegistryStore
 
 _LOGGER = logging.getLogger(__name__)
@@ -147,9 +145,14 @@ class AllocatorLifecycleMixin(ABC):
         """Sweep inactive owners while the allocator lock is already held."""
         released, retained, pending, pinned = [], [], [], set()
         observations = [observation]
-        holders = stored_fence_holders(self.hass, observation.entry_id)
+        holders = sibling_fences.stored_fence_holders(self.hass, observation.entry_id)
         deferred = release_guard.shared_slot_deferrals(
-            self._registry, observation.entry_id, observations, active_keys, holders
+            self._registry,
+            observation.entry_id,
+            observations,
+            active_keys,
+            holders,
+            sibling_fences.stored_cleared_owners(self.hass, observation.entry_id),
         )
         for record in list(self._registry.records.values()):
             for owner in list(record.owners):
@@ -370,7 +373,8 @@ class AllocatorLifecycleMixin(ABC):
         use. Once protected state exists, every owner must have one exact
         allocation fence and a live observation from that fence's original
         selected Keymaster lifecycle; an unfenced owner sharing its slot with
-        a fenced one binds to that slot's fence.
+        a fenced one binds to that slot's fence, and one whose slot was
+        cleared for stale owners binds to that confirmed clear.
         """
         domain_data = self.hass.data.get(DOMAIN)
         store = (
@@ -407,17 +411,9 @@ class AllocatorLifecycleMixin(ABC):
                 required[key] = None
                 continue
             owner_reference = references[0]
-            fences = [
-                fence
-                for fence in loaded.data.get("pending_fences", [])
-                if validate_pending_fence(fence)
-                and fence["fence_type"] == "allocation"
-                and fence["rc_entry_id"] == owner.entry_id
-                and fence["owner_ref"] == owner_reference
-                and fence["slot"] == owner.slot
-            ]
-            if not fences:
-                fences = shadowing_slot_fences(loaded.data, owner_reference)
+            fences = sibling_fences.release_evidence(
+                loaded.data, owner.entry_id, owner_reference, owner.slot
+            )
             identity = verified_observation_identity(self.hass, owner.entry_id)
             if (
                 len(fences) != 1

@@ -179,9 +179,18 @@ def _raise(coordinator: Any, slot: int) -> None:
         translation_placeholders={
             "entry_name": entry_name(hass, entry_id),
             "slot": str(slot),
-            "reason": refusals.get((slot, "set"), "not_confirmed"),
+            "reason": _reason(refusals, slot),
         },
     )
+
+
+def _reason(refusals: dict[tuple[int, str], str], slot: int) -> str:
+    """Name the slot's refused write, else its refused clear, if any."""
+    if (slot, "set") in refusals:
+        return refusals[(slot, "set")]
+    if (slot, "clear") in refusals:
+        return f"clear_{refusals[(slot, 'clear')]}"
+    return "not_confirmed"
 
 
 def _clear_entry(hass: Any, entry_id: str) -> None:

@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import Any
 
 from .association_references import ledger_owner_reference
+from .sibling_fences import cleared_slot_tombstones
 from .unfenced_relocation import unfenced_relocation_is_proven
 
 
@@ -38,13 +39,14 @@ def release_is_proven(
     prior: tuple[dict[str, Any], dict[str, Any]],
     target_owners: dict[str, tuple[dict[str, Any], dict[str, Any]]],
 ) -> bool:
-    """Accept a fenced release, a shadowed unfenced one or an unfenced move."""
+    """Accept a fenced, shadowed or cleared release, or an unfenced move."""
     record, owner = prior
     return (
         _owner_release_is_proven(prior_data, target_data, reference, owner)
         or unfenced_shadowed_release_is_proven(
             prior_data, target_data, reference, owner
         )
+        or cleared_slot_release_is_proven(prior_data, target_data, reference)
         or unfenced_relocation_is_proven(
             prior_data, target_data, reference, owner, target_owners, record
         )
@@ -143,3 +145,18 @@ def unfenced_shadowed_release_is_proven(
         ) == (owner["entry_id"], lockname, slot):
             return True
     return False
+
+
+def cleared_slot_release_is_proven(
+    prior_data: dict[str, Any], target_data: dict[str, Any], owner_reference: str
+) -> bool:
+    """Accept dropping an unfenced, unobserved owner from a cleared slot.
+
+    The stored snapshot must already show the owner as no longer seen, with
+    no fence of its own, and retain the confirmed clear of its exact entry,
+    lock and slot taken by an owner stored at that same location; the
+    owner may take no fence in the target either.
+    """
+    return bool(cleared_slot_tombstones(prior_data, owner_reference)) and not any(
+        fence["owner_ref"] == owner_reference for fence in target_data["pending_fences"]
+    )

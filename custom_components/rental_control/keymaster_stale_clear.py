@@ -1,0 +1,171 @@
+# SPDX-FileCopyrightText: 2026 Andrew Grimberg <tykeal@bardicgrove.org>
+# SPDX-License-Identifier: Apache-2.0
+"""Choose who carries the clear of a managed slot only stale owners hold.
+
+Rental Control owns every slot of its managed range. When the plan clears
+a slot no current reservation stands for, the protected path still needs
+a ledger owner bound to that slot to carry the pending-clear fence. The
+slot's persisted mapping may name an unrelated reservation, so the
+carrier is chosen from what a fresh read of the verified lock shows in
+the slot instead: every owner of the code it presents and every owner
+bound to it must belong to this entry and to no current reservation, and
+the carrier is one of those stale owners. Any current owner keeps the
+slot, so an operator's in-stay PIN override is never cleared during the
+stay. Nothing is written here; refusals are returned as reason codes.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from typing import Any
+
+from .allocator.association_references import ledger_allocation_references
+from .allocator.models import AllocationOwner
+from .allocator.registry import is_observed_alias
+from .allocator.registry_safety_models import validate_pending_fence
+from .allocator.reissue_holds import is_forced_release_hold
+from .coordinator_helpers import cycle_requests
+from .coordinator_helpers import slot_exclusions
+from .keymaster_operation_models import _AuthorizationInputs
+from .keymaster_runtime import coordinator_lock_key
+from .reconciliation import SlotStatus
+from .reconciliation.desired import select_eligible_reservations
+
+
+def current_reservation_keys(reservations: Iterable[Any]) -> frozenset[str]:
+    """Return identities, past fingerprints included, of current stays."""
+    return frozenset(
+        key
+        for reservation in select_eligible_reservations(list(reservations))
+        for key in (reservation.identity_key, *reservation.fingerprint_history)
+    )
+
+
+def stale_clear_carrier(
+    coordinator: Any,
+    rc_entry_id: str,
+    slot: int,
+    current_keys: frozenset[str],
+    inputs: _AuthorizationInputs,
+    allocator: Any,
+) -> tuple[str | None, str | None]:
+    """Return ``(carrier identity, None)`` or ``(None, refusal reason)``."""
+    from .keymaster_owner_fallback_evidence import _allocator_refusal
+
+    lockname = coordinator_lock_key(coordinator)
+    if lockname is None or lockname != inputs.keymaster_entry.entry_id:
+        return None, "entry_not_verified"
+    reason = _allocator_refusal(allocator, rc_entry_id)
+    if reason is not None:
+        return None, reason
+    reason, observed = _observe(coordinator, rc_entry_id, slot, inputs)
+    if reason is not None:
+        return None, reason
+    registry = allocator._registry
+    record = registry.records.get(observed) if observed else None
+    for owner in getattr(record, "owners", ()):
+        reason = _code_owner_refusal(owner, rc_entry_id, current_keys)
+        if reason is not None:
+            return None, reason
+    bound = sorted(
+        (
+            (item, owner)
+            for item in registry.records.values()
+            for owner in item.owners
+            if owner.entry_id == rc_entry_id
+            and owner.lockname == lockname
+            and owner.slot == slot
+        ),
+        key=lambda pair: pair[1].identity_key,
+    )
+    for _item, owner in bound:
+        if is_forced_release_hold(owner.identity_key):
+            return None, "owner_held"
+        if _base_identity(owner.identity_key) in current_keys:
+            return None, "slot_owner_current"
+    return _carrier(inputs, rc_entry_id, slot, observed, bound)
+
+
+def _observe(
+    coordinator: Any, rc_entry_id: str, slot: int, inputs: _AuthorizationInputs
+) -> tuple[str | None, str]:
+    """Return a refusal, or the slot's freshly read code (``""`` if none)."""
+    from .allocator.reissue_preview import observe_managed_slots_without_mutation
+
+    identity = cycle_requests.verified_observation_identity(
+        coordinator.hass, rc_entry_id
+    )
+    if identity != (inputs.keymaster_entry.entry_id, inputs.lifecycle.generation):
+        return "observation_not_current", ""
+    managed = observe_managed_slots_without_mutation(coordinator)
+    target = next((item for item in managed if item.slot == slot), None)
+    excluded = slot_exclusions.load(coordinator.hass, rc_entry_id)
+    if target is None or not target.managed or slot in excluded:
+        return "target_unmanaged", ""
+    if target.status is SlotStatus.UNKNOWN:
+        return "slot_unreadable", ""
+    return None, target.actual_code or ""
+
+
+def _code_owner_refusal(
+    owner: AllocationOwner, rc_entry_id: str, current_keys: frozenset[str]
+) -> str | None:
+    """Refuse when the presented code still stands for someone current."""
+    if owner.entry_id != rc_entry_id:
+        return "code_owner_other_entry"
+    if is_forced_release_hold(owner.identity_key):
+        return "owner_held"
+    if _base_identity(owner.identity_key) in current_keys:
+        return "code_owner_current"
+    return None
+
+
+def _carrier(
+    inputs: _AuthorizationInputs,
+    rc_entry_id: str,
+    slot: int,
+    code: str,
+    bound: list[tuple[Any, AllocationOwner]],
+) -> tuple[str | None, str | None]:
+    """Pick the stale slot owner whose fence will carry the clear."""
+    data = inputs.loaded.data
+    references: dict[str, AllocationOwner] = {}
+    for _record, owner in bound:
+        found = ledger_allocation_references(data, rc_entry_id, owner.identity_key)
+        if found is not None and found[2] == slot:
+            references[found[0]] = owner
+    fences = [
+        fence
+        for fence in data.get("pending_fences", [])
+        if validate_pending_fence(fence)
+        and fence["original_km_entry_id"] == inputs.keymaster_entry.entry_id
+        and fence["slot"] == slot
+    ]
+    if any(
+        fence["rc_entry_id"] != rc_entry_id or fence["owner_ref"] not in references
+        for fence in fences
+    ):
+        return None, "target_fenced"
+    clearing = [
+        references[fence["owner_ref"]]
+        for fence in fences
+        if fence["fence_type"] == "pending_clear"
+    ]
+    if clearing:
+        return clearing[0].identity_key, None
+    fenceable = {owner.identity_key for owner in references.values()}
+    ranked = sorted(
+        (is_observed_alias(owner.identity_key), record.code != code, owner.identity_key)
+        for record, owner in bound
+        if owner.identity_key in fenceable
+    )
+    if not ranked:
+        return None, "clear_unowned"
+    return ranked[0][2], None
+
+
+def _base_identity(identity_key: str) -> str:
+    """Return the reservation an observed alias was recorded for."""
+    if is_observed_alias(identity_key):
+        return identity_key.split(":", 1)[0]
+    return identity_key

@@ -1,0 +1,18 @@
+---
+fixes:
+  - |
+    A managed Keymaster slot still holding the code of a reservation that
+    has ended or left the calendar is now cleared again. The clear was
+    refused without a message when the slot's remembered reservation was
+    a different, not yet assigned booking, so the slot stayed occupied and
+    later guests could get no code. Rental Control now clears such a slot
+    when a fresh, verified lock read shows only door code records of
+    ended or removed reservations stand for the code in it, then releases
+    those records so the next guest can be assigned the slot. A code the
+    operator set for the stay that currently occupies the slot is still
+    kept until that stay ends, and codes outside the entry's slot range
+    are never touched.
+  - |
+    Refused slot clears are now logged once per slot and reason, reported
+    as `last_clear_refusal` for each slot in diagnostics, and used as the
+    reason of the missing door code repair.

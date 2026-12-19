@@ -120,6 +120,7 @@ def shared_slot_deferrals(
     observations: list[CycleObservation],
     active_keys: set[str],
     fence_holders: Collection[str] = (),
+    cleared_owners: Collection[str] = (),
 ) -> set[str]:
     """Record vanished owners of a shared slot as unseen and hold the slot.
 
@@ -137,7 +138,9 @@ def shared_slot_deferrals(
     the code reserved. A fenced owner
     is likewise kept while an unfenced sibling is still active, seen or
     shown on the slot again, because that sibling's release depends on
-    its fence.
+    its fence. A lone unfenced owner of a slot cleared for stale owners
+    (``cleared_owners``) is treated as a shared one, since its release
+    depends on that clear in the same way.
     """
     slots: dict[tuple[str, int], list[tuple[AllocationRecord, AllocationOwner]]] = {}
     for record in registry.records.values():
@@ -153,7 +156,7 @@ def shared_slot_deferrals(
                 )
     deferred: set[str] = set()
     for members in slots.values():
-        if len(members) < 2:
+        if len(members) < 2 and members[0][1].identity_key not in cleared_owners:
             continue
         inactive = [
             (record, owner)

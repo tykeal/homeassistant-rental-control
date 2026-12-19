@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Andrew Grimberg <tykeal@bardicgrove.org>
 # SPDX-License-Identifier: Apache-2.0
-"""Find the allocation fence that protects an unfenced owner's slot."""
+"""Find the fence or confirmed clear that protects an unfenced owner's slot."""
 
 from __future__ import annotations
 
@@ -12,6 +12,27 @@ from ..const import DOMAIN
 from ..const import PROTECTED_REGISTRY_STORE
 from .association_references import ledger_owner_reference
 from .registry_safety_models import validate_pending_fence
+from .registry_safety_models import validate_resolution_tombstone
+
+
+def release_evidence(
+    data: dict[str, Any], entry_id: str, owner_reference: str, slot: int | None
+) -> list[dict[str, Any]]:
+    """Return the owner's own allocation fences, else its slot's stand-in."""
+    fences = [
+        fence
+        for fence in data.get("pending_fences", [])
+        if validate_pending_fence(fence)
+        and fence["fence_type"] == "allocation"
+        and fence["rc_entry_id"] == entry_id
+        and fence["owner_ref"] == owner_reference
+        and fence["slot"] == slot
+    ]
+    return (
+        fences
+        or shadowing_slot_fences(data, owner_reference)
+        or cleared_slot_tombstones(data, owner_reference)
+    )
 
 
 def shadowing_slot_fences(
@@ -25,17 +46,7 @@ def shadowing_slot_fences(
     stored as no longer seen on the lock, so nothing is returned otherwise
     or when the owner holds any fence itself.
     """
-    ledger = data.get("ledger")
-    records = ledger.get("records") if isinstance(ledger, dict) else None
-    if not isinstance(records, list):
-        return []
-    owners: dict[str, dict[str, Any]] = {}
-    for record in records:
-        for item in record.get("owners", []) if isinstance(record, dict) else []:
-            if isinstance(item, dict) and (
-                reference := ledger_owner_reference(data, record, item)
-            ):
-                owners[reference] = item
+    owners = _owners_by_reference(data)
     owner = owners.get(owner_reference)
     if owner is None or owner.get("lock_observed") is not False:
         return []
@@ -57,22 +68,71 @@ def shadowing_slot_fences(
     ]
 
 
+def cleared_slot_tombstones(
+    data: dict[str, Any], owner_reference: str, *, require_unseen: bool = True
+) -> list[dict[str, Any]]:
+    """Return the confirmed clear of the slot an unfenced owner stands for.
+
+    A managed slot whose code only stale owners stand for is cleared under
+    one of them as the pending-clear carrier (see
+    ``keymaster_stale_clear``). The confirmed clear's tombstone then binds
+    every unfenced owner still stored at that entry, lock and slot to the
+    clearing Keymaster lifecycle, as a sibling's allocation fence does.
+    Only an owner holding no fence qualifies, and, unless
+    ``require_unseen`` is false, only once it is stored as no longer seen.
+    """
+    owners = _owners_by_reference(data)
+    owner = owners.get(owner_reference)
+    if owner is None or (require_unseen and owner.get("lock_observed") is not False):
+        return []
+    location = (owner.get("entry_id"), owner.get("lockname"), owner.get("slot"))
+    if not isinstance(location[1], str) or not isinstance(location[2], int):
+        return []
+    if any(
+        validate_pending_fence(fence) and fence["owner_ref"] == owner_reference
+        for fence in data.get("pending_fences", [])
+    ):
+        return []
+    return [
+        tombstone
+        for tombstone in data.get("tombstones", [])
+        if validate_resolution_tombstone(tombstone)
+        and tombstone["fence_type"] == "pending_clear"
+        and tombstone["resolution_kind"] == "clear_confirmed"
+        and (
+            tombstone["rc_entry_id"],
+            tombstone["original_km_entry_id"],
+            tombstone["slot"],
+        )
+        == location
+        and (holder := owners.get(tombstone["owner_ref"])) is not None
+        and (holder.get("entry_id"), holder.get("lockname"), holder.get("slot"))
+        == location
+    ][-1:]
+
+
+def stored_cleared_owners(hass: HomeAssistant, entry_id: str) -> frozenset[str]:
+    """Return identities of an entry whose slot a stored clear stands for."""
+    data = _stored_data(hass)
+    if data is None:
+        return frozenset()
+    return frozenset(
+        item["identity_key"]
+        for reference, item in _owners_by_reference(data).items()
+        if item.get("entry_id") == entry_id
+        and cleared_slot_tombstones(data, reference, require_unseen=False)
+    )
+
+
 def stored_fence_holders(hass: HomeAssistant, entry_id: str) -> frozenset[str]:
     """Return identities of an entry that hold an allocation fence on disk.
 
     Without a loaded protected registry no owner is known to hold one.
     """
-    domain_data = hass.data.get(DOMAIN)
-    store = (
-        domain_data.get(PROTECTED_REGISTRY_STORE)
-        if isinstance(domain_data, dict)
-        else None
-    )
-    loaded = getattr(store, "loaded_result", None)
-    data = getattr(loaded, "data", None)
-    ledger = data.get("ledger") if isinstance(data, dict) else None
+    data = _stored_data(hass)
+    ledger = data.get("ledger") if data is not None else None
     records = ledger.get("records") if isinstance(ledger, dict) else None
-    if not isinstance(data, dict) or not isinstance(records, list):
+    if data is None or not isinstance(records, list):
         return frozenset()
     fenced = {
         fence["owner_ref"]
@@ -90,3 +150,29 @@ def stored_fence_holders(hass: HomeAssistant, entry_id: str) -> frozenset[str]:
         and item.get("entry_id") == entry_id
         and ledger_owner_reference(data, record, item) in fenced
     )
+
+
+def _stored_data(hass: HomeAssistant) -> dict[str, Any] | None:
+    """Return the loaded protected registry snapshot, if any."""
+    domain_data = hass.data.get(DOMAIN)
+    store = (
+        domain_data.get(PROTECTED_REGISTRY_STORE)
+        if isinstance(domain_data, dict)
+        else None
+    )
+    data = getattr(getattr(store, "loaded_result", None), "data", None)
+    return data if isinstance(data, dict) else None
+
+
+def _owners_by_reference(data: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Index serialized ledger owners by their opaque location reference."""
+    ledger = data.get("ledger")
+    records = ledger.get("records") if isinstance(ledger, dict) else None
+    owners: dict[str, dict[str, Any]] = {}
+    for record in records if isinstance(records, list) else []:
+        for item in record.get("owners", []) if isinstance(record, dict) else []:
+            if isinstance(item, dict) and (
+                reference := ledger_owner_reference(data, record, item)
+            ):
+                owners[reference] = item
+    return owners
