@@ -61,7 +61,7 @@ def _allocator() -> DoorCodeAllocator:
 
 def _reservation(identity_key: str, name: str, code: str) -> Reservation:
     """Build a reservation whose observed slot name matches ``name``."""
-    start = datetime(2026, 9, 17, 16, tzinfo=dt_util.UTC)
+    start = datetime(2099, 9, 17, 16, tzinfo=dt_util.UTC)
     end = start + timedelta(days=3)
     return Reservation(
         identity_key=identity_key,
@@ -78,7 +78,7 @@ def _reservation(identity_key: str, name: str, code: str) -> Reservation:
 
 def _coded_slot(slot: int, code: str, name: str) -> ManagedSlot:
     """Build a readable occupied managed slot holding ``code``."""
-    start = datetime(2026, 9, 17, 16, tzinfo=dt_util.UTC)
+    start = datetime(2099, 9, 17, 16, tzinfo=dt_util.UTC)
     end = start + timedelta(days=3)
     return ManagedSlot(
         slot=slot,

@@ -66,13 +66,22 @@ async def async_resolve_codes(
     if allocator is None:
         _withhold_without_allocator(request)
         return CodeResolutionResult(observation, (), consumed_target_keys)
+    _annotate_owners(request, allocator)
     request = _guard_and_rotate(request, allocator)
     result = await allocator.async_resolve_cycle(
         _gated_cycle_request(request, observation)
     )
+    _annotate_owners(request, allocator)
     _record_cycle_outcome(request, observation, allocator, result)
     return CodeResolutionResult(
         observation, getattr(result, "reissues", ()), consumed_target_keys
+    )
+
+
+def _annotate_owners(request: CodeResolutionRequest, allocator: Any) -> None:
+    """Expose the registry's slot owners to the slot planners."""
+    cycle_requests.annotate_code_owners(
+        allocator, request.entry_id, request.lockname, request.managed_slots
     )
 
 

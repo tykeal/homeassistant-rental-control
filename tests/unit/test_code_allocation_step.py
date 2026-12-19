@@ -156,7 +156,7 @@ def _unreadable_only(record: Callable[..., object]) -> Callable[..., None]:
 
 def _reservation(identity_key: str, code: str = "9999") -> Reservation:
     """Build a reservation for allocation-step tests."""
-    start = datetime(2026, 9, 17, 16, tzinfo=dt_util.UTC)
+    start = datetime(2099, 9, 17, 16, tzinfo=dt_util.UTC)
     end = start + timedelta(days=3)
     return Reservation(
         identity_key=identity_key,
@@ -173,7 +173,7 @@ def _reservation(identity_key: str, code: str = "9999") -> Reservation:
 
 def _slot(slot: int, code: str, name: str = "RC Test Guest") -> ManagedSlot:
     """Build a readable occupied managed slot."""
-    start = datetime(2026, 9, 17, 16, tzinfo=dt_util.UTC)
+    start = datetime(2099, 9, 17, 16, tzinfo=dt_util.UTC)
     end = start + timedelta(days=3)
     return ManagedSlot(
         slot=slot,
