@@ -176,7 +176,7 @@ def _clear_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
 
 @pytest.mark.usefixtures("enable_custom_integrations")
 async def test_field_stale_slot_is_cleared_released_and_reused(
-    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog
 ) -> None:
     """The field case: a stale code held by an alias and a removed booking.
 
@@ -211,11 +211,13 @@ async def test_field_stale_slot_is_cleared_released_and_reused(
         "current_keys": frozenset({_FUTURE}),
     }
 
+    caplog.set_level(logging.INFO)
     result = await overrides._apply_clear(
         coordinator, _SLOT, preflight_read=True, **arguments
     )
 
     assert result.confirmed
+    assert _clear_warnings(caplog) == []
     assert calls == [_SLOT]
     loaded = store.loaded_result
     assert loaded.data["pending_fences"] == []

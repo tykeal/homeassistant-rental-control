@@ -160,9 +160,10 @@ async def _authorize_clear(
         )
     if reason is not None:
         report_set_refusal(self, coordinator, slot, reason, "clear")
-    elif intent is not None and current_keys is None:
+    elif intent is not None:
         # A stale clear's dispatch guard reports once the reset is decided.
-        report_set_refusal(self, coordinator, slot, None, "clear")
+        if current_keys is None:
+            report_set_refusal(self, coordinator, slot, None, "clear")
     elif owner_identity_key is None:
         report_set_refusal(self, coordinator, slot, "owner_missing", "clear")
     else:
