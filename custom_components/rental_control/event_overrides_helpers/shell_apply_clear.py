@@ -102,6 +102,8 @@ async def _apply_clear_locked(
             self, coordinator, slot, expected_name, operation_id, confirmation_intent
         )
         if preflight_result is not None:
+            if preflight_result.confirmed:
+                report_set_refusal(self, coordinator, slot, None, "clear")
             return preflight_result
     await _set_pending_clear(self, slot, operation_id)
     result = await _dispatch_clear(
@@ -156,8 +158,11 @@ async def _authorize_clear(
         intent = await _prepare_clear_intent(
             coordinator, slot, owner_identity_key, True
         )
-    if intent is not None or reason is not None:
+    if reason is not None:
         report_set_refusal(self, coordinator, slot, reason, "clear")
+    elif intent is not None and current_keys is None:
+        # A stale clear's dispatch guard reports once the reset is decided.
+        report_set_refusal(self, coordinator, slot, None, "clear")
     elif owner_identity_key is None:
         report_set_refusal(self, coordinator, slot, "owner_missing", "clear")
     else:
@@ -206,14 +211,31 @@ async def _prepare_stale_clear_intent(
     intent = await _prepare_clear_intent(coordinator, slot, carrier, True)
 
     def evidence_current() -> bool:
-        """Recheck, right before each reset call, that the slot is stale."""
+        """Recheck, right before each reset call, that the slot is stale.
+
+        The outcome is reported here, where the clear is finally decided.
+        """
         fresh = _authorization_inputs(hass, rc_entry_id)
         try:
-            return fresh is not None and stale_clear_carrier(
-                coordinator, rc_entry_id, slot, current_keys, fresh, allocator, planned
-            ) == (carrier, None)
+            found = (
+                stale_clear_carrier(
+                    coordinator,
+                    rc_entry_id,
+                    slot,
+                    current_keys,
+                    fresh,
+                    allocator,
+                    planned,
+                )
+                if fresh is not None
+                else (None, "intent_unavailable")
+            )
         except Exception:
-            return False
+            found = (None, "clear_evidence_failed")
+        allowed = found == (carrier, None)
+        refusal = None if allowed else found[1] or "clear_evidence_failed"
+        report_set_refusal(self, coordinator, slot, refusal, "clear")
+        return allowed
 
     if intent is not None:
         intent = replace(intent, dispatch_guard=evidence_current)

@@ -162,19 +162,35 @@ async def test_live_code_not_shown_in_own_slot_keeps_duplicate(
 
 @pytest.mark.usefixtures("enable_custom_integrations")
 async def test_duplicate_kept_when_live_copy_vanishes_before_reset(
-    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    hass,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The guest's last copy is never reset once their own slot loses it."""
+    """The guest's last copy is never reset once their own slot loses it.
+
+    The refusal is reported once, also across later attempts.
+    """
 
     def drop_live_copy(lock, ids) -> None:
         """Empty the guest's own slot while the clear's fence commits."""
         del lock.pins[_SLOT]
         hass.states.async_set(ids[f"text.code_slots:{_SLOT}.pin"], "")
 
-    _coordinator, allocator, lock, result, calls = await _duplicate(
+    coordinator, allocator, lock, result, calls = await _duplicate(
         hass, tmp_path, monkeypatch, _STALE_CODE, on_fence=drop_live_copy
     )
 
     assert not result.confirmed and calls == []
     assert lock.pins == {_DUPLICATE: _STALE_CODE}
+    refusals = coordinator.event_overrides._set_refusals
+    assert refusals[(_DUPLICATE, "clear")] == "code_owner_current"
     assert _identities(allocator)[_ENDED] == _STALE_CODE
+    await coordinator.event_overrides._apply_clear(
+        coordinator,
+        _DUPLICATE,
+        preflight_read=True,
+        owner_identity_key=None,
+        current_keys=frozenset({_LIVE}),
+    )
+    assert caplog.text.count("(code_owner_current)") == 1
