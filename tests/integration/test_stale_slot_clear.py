@@ -111,8 +111,15 @@ async def _setup(hass, tmp_path: Path, owners: list[tuple[str, AllocationOwner]]
 def _reset_slot(hass, entity_ids: dict[str, str], lock: _Lock, calls: list[int]):
     """Return a clear dispatcher that empties the slot like Keymaster's reset."""
 
-    async def fire_clear(_coordinator: Any, slot: int, **_kwargs: Any):
-        """Empty the slot's name and PIN and confirm the clear."""
+    async def fire_clear(_coordinator: Any, slot: int, **kwargs: Any):
+        """Empty the slot's name and PIN and confirm the clear.
+
+        Like a verified reset, nothing is sent once the intent's dispatch
+        guard no longer holds.
+        """
+        guard = getattr(kwargs.get("verified_intent"), "dispatch_guard", None)
+        if guard is not None and not guard():
+            return OperationResult(kind="clear", slot=slot, unconfirmed=True)
         calls.append(slot)
         lock.pins.pop(slot, None)
         hass.states.async_set(entity_ids[f"text.code_slots:{slot}.name"], "")

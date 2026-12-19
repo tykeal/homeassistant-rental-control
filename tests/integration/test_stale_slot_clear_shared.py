@@ -11,6 +11,7 @@ import pytest
 from custom_components.rental_control import event_overrides as overrides_module
 from custom_components.rental_control.const import DOMAIN
 from custom_components.rental_control.const import PROTECTED_REGISTRY_STORE
+from custom_components.rental_control.event_overrides_helpers import shell_apply_clear
 from custom_components.rental_control.keymaster_operations import (
     async_prepare_verified_operation_intent,
 )
@@ -63,11 +64,13 @@ async def _duplicate(
     monkeypatch,
     live_slot_code: str | None,
     fenced: bool = False,
+    on_fence=None,
 ):
     """Leave the live guest's code in a second slot bound to an ended booking.
 
     With ``fenced``, the ended booking holds the allocation fence written
-    when that second slot was set for it.
+    when that second slot was set for it. ``on_fence(lock, ids)`` runs
+    once the clear's own fence is committed.
     """
     owners = [
         (_STALE_CODE, _owner(_LIVE, _SLOT)),
@@ -97,6 +100,16 @@ async def _duplicate(
     monkeypatch.setattr(
         overrides_module, "async_fire_clear_code", _reset_slot(hass, ids, lock, calls)
     )
+    if on_fence is not None:
+        prepare = shell_apply_clear._prepare_clear_intent
+
+        async def prepare_then(*args):
+            """Commit the clear's fence, then change the lock."""
+            intent = await prepare(*args)
+            on_fence(lock, ids)
+            return intent
+
+        monkeypatch.setattr(shell_apply_clear, "_prepare_clear_intent", prepare_then)
     result = await coordinator.event_overrides._apply_clear(
         coordinator,
         _DUPLICATE,
@@ -144,4 +157,24 @@ async def test_live_code_not_shown_in_own_slot_keeps_duplicate(
     refusals = coordinator.event_overrides._set_refusals
     assert refusals[(_DUPLICATE, "clear")] == "code_owner_current"
     await _sweep(hass, allocator, lock)
+    assert _identities(allocator)[_ENDED] == _STALE_CODE
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_duplicate_kept_when_live_copy_vanishes_before_reset(
+    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The guest's last copy is never reset once their own slot loses it."""
+
+    def drop_live_copy(lock, ids) -> None:
+        """Empty the guest's own slot while the clear's fence commits."""
+        del lock.pins[_SLOT]
+        hass.states.async_set(ids[f"text.code_slots:{_SLOT}.pin"], "")
+
+    _coordinator, allocator, lock, result, calls = await _duplicate(
+        hass, tmp_path, monkeypatch, _STALE_CODE, on_fence=drop_live_copy
+    )
+
+    assert not result.confirmed and calls == []
+    assert lock.pins == {_DUPLICATE: _STALE_CODE}
     assert _identities(allocator)[_ENDED] == _STALE_CODE

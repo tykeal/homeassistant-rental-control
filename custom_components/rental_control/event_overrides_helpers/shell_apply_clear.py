@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 from homeassistant.util import dt as dt_util
@@ -203,6 +204,19 @@ async def _prepare_stale_clear_intent(
     if carrier is None:
         return None, reason
     intent = await _prepare_clear_intent(coordinator, slot, carrier, True)
+
+    def evidence_current() -> bool:
+        """Recheck, right before each reset call, that the slot is stale."""
+        fresh = _authorization_inputs(hass, rc_entry_id)
+        try:
+            return fresh is not None and stale_clear_carrier(
+                coordinator, rc_entry_id, slot, current_keys, fresh, allocator, planned
+            ) == (carrier, None)
+        except Exception:
+            return False
+
+    if intent is not None:
+        intent = replace(intent, dispatch_guard=evidence_current)
     if carrier == planned:
         return intent, None
     if intent is None:
