@@ -53,9 +53,8 @@ def stale_clear_carrier(
     """Return ``(carrier identity, None)`` or ``(None, refusal reason)``.
 
     ``planned`` is the slot's persisted owner the plan clears. Bound to the
-    slot, it carries the clear as before, and only observed aliases of
-    current stays, other entries' records and holds then refuse it; any
-    other carrier needs every owner of the code and the slot to be stale.
+    slot, it carries the clear as before even while its own stay is
+    current; every other owner of the code and the slot must be stale.
     """
     from .keymaster_owner_fallback_evidence import _allocator_refusal
 
@@ -187,10 +186,11 @@ def _protects_slot(
 ) -> bool:
     """Return whether an owner's current stay keeps the slot's code.
 
-    An observed alias records an operator's code for its stay and always
-    protects it; under a planned owner, the plan decides the other records.
+    Only the planned owner itself is left to the plan; an observed alias
+    records an operator's code for its stay and protects it like any
+    other current reservation's record.
     """
-    if planned is not None and not is_observed_alias(identity_key):
+    if identity_key == planned:
         return False
     return _base_identity(identity_key) in current_keys
 

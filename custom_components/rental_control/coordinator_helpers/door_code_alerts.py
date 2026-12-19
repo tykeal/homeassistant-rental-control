@@ -14,6 +14,10 @@ While the shared allocator's adoption gate withholds codes from the
 entry, no refresh counts and no Repair is kept: the adoption pending
 notification already explains why codes are not written, and the count
 starts afresh once the gate lifts.
+
+A due guest left without a slot while the clear of a managed slot is
+refused is counted against that slot instead, so the refused clear's
+reason reaches the operator even though no slot was planned for them.
 """
 
 from __future__ import annotations
@@ -67,6 +71,7 @@ def update(coordinator: Any, plan: Any, res_by_key: dict[str, Any]) -> None:
             if _is_due(res_by_key.get(identity), now)
             and not _confirmed(coordinator, res_by_key[identity], slot)
         }
+        due.update(_blocked_by_clears(coordinator, plan, res_by_key, now, due))
         streaks = _streaks(hass).setdefault(entry_id, {})
         for slot in set(streaks) - set(due):
             _clear(hass, entry_id, slot)
@@ -138,6 +143,31 @@ def _adoption_gated(hass: Any, entry_id: str) -> bool:
         or entry_id in allocator._readoption_barriers
         or recovery.adoption_blocks(allocator, entry_id)
     )
+
+
+def _blocked_by_clears(
+    coordinator: Any,
+    plan: Any,
+    res_by_key: dict[str, Any],
+    now: datetime,
+    due: dict[int, str],
+) -> dict[int, str]:
+    """Pair due guests left without a slot with slots whose clear is refused."""
+    refusals = getattr(coordinator.event_overrides, "_set_refusals", None) or {}
+    blocked = sorted(
+        slot
+        for slot, kind in refusals
+        if kind == "clear" and slot not in due and slot not in plan.selected.values()
+    )
+    waiting = sorted(
+        (
+            res_by_key[identity]
+            for identity in getattr(plan, "overflow", None) or {}
+            if _is_due(res_by_key.get(identity), now)
+        ),
+        key=lambda res: (res.buffered_start, res.identity_key),
+    )
+    return {slot: res.identity_key for slot, res in zip(blocked, waiting, strict=False)}
 
 
 def _is_due(reservation: Any, now: datetime) -> bool:

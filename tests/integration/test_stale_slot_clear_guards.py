@@ -84,6 +84,24 @@ async def test_planned_owner_clear_still_keeps_in_stay_alias(
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
+async def test_planned_owner_clear_keeps_other_current_owner_code(
+    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the planned owner is left to the plan; other current owners win."""
+    owners = [
+        (_STALE_CODE, _owner(_ENDED, _SLOT)),
+        (_STALE_CODE, _owner("current-guest", None)),
+    ]
+    coordinator, _allocator, lock, result, calls = await _clear(
+        hass, tmp_path, monkeypatch, owners, _ENDED, {"current-guest"}
+    )
+
+    assert result.unconfirmed and calls == [] and lock.pins[_SLOT] == _STALE_CODE
+    refusals = coordinator.event_overrides._set_refusals
+    assert refusals[(_SLOT, "clear")] == "code_owner_current"
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
 @pytest.mark.parametrize("planned", [None, _ENDED])
 async def test_other_entry_bound_to_slot_blocks_clear(
     hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, planned: str | None

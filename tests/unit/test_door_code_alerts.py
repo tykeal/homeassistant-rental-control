@@ -163,3 +163,29 @@ async def test_prune_clears_repair_while_adoption_gate_blocks(
     allocator._pending_adoption = set()
     assert _refresh(coordinator, guest) is None
     assert _refresh(coordinator, guest) is not None
+
+
+async def test_refused_clear_raises_repair_for_overflowed_guest(hass) -> None:
+    """A due guest left without a slot by a refused clear gets a Repair."""
+    coordinator = _coordinator(hass)
+    refusals = coordinator.event_overrides._set_refusals
+    refusals[(_SLOT, "clear")] = "code_owner_current"
+    guests = {
+        "later": _reservation(timedelta(days=3), "later"),
+        "guest": _reservation(timedelta(hours=2)),
+    }
+    plan = SimpleNamespace(selected={}, overflow=dict.fromkeys(guests, "full"))
+    issue_id = door_code_alerts.issue_id(_ENTRY, _SLOT)
+
+    door_code_alerts.update(coordinator, plan, guests)
+    assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is None
+    door_code_alerts.update(coordinator, plan, guests)
+    door_code_alerts.update(coordinator, plan, guests)
+
+    issue = ir.async_get(hass).async_get_issue(DOMAIN, issue_id)
+    assert issue is not None and len(ir.async_get(hass).issues) == 1
+    placeholders = issue.translation_placeholders or {}
+    assert placeholders.get("reason") == "clear_code_owner_current"
+    refusals.clear()
+    door_code_alerts.update(coordinator, plan, guests)
+    assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is None
