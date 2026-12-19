@@ -7,6 +7,8 @@ from __future__ import annotations
 from typing import Any
 
 from .association_references import ledger_owner_reference
+from .registry import _is_physical_only
+from .sibling_fences import cleared_slot_tombstones
 from .unfenced_relocation import unfenced_relocation_is_proven
 
 
@@ -38,12 +40,16 @@ def release_is_proven(
     prior: tuple[dict[str, Any], dict[str, Any]],
     target_owners: dict[str, tuple[dict[str, Any], dict[str, Any]]],
 ) -> bool:
-    """Accept a fenced release, a shadowed unfenced one or an unfenced move."""
+    """Accept a fenced, shadowed or cleared release, or an unfenced move."""
     record, owner = prior
     return (
         _owner_release_is_proven(prior_data, target_data, reference, owner)
         or unfenced_shadowed_release_is_proven(
             prior_data, target_data, reference, owner
+        )
+        or cleared_slot_release_is_proven(prior_data, target_data, reference)
+        or booking_shadowed_release_is_proven(
+            prior_data, target_data, reference, owner, target_owners
         )
         or unfenced_relocation_is_proven(
             prior_data, target_data, reference, owner, target_owners, record
@@ -143,3 +149,67 @@ def unfenced_shadowed_release_is_proven(
         ) == (owner["entry_id"], lockname, slot):
             return True
     return False
+
+
+def cleared_slot_release_is_proven(
+    prior_data: dict[str, Any], target_data: dict[str, Any], owner_reference: str
+) -> bool:
+    """Accept dropping an unfenced, unobserved owner from a cleared slot.
+
+    The stored snapshot must already show the owner as no longer seen, with
+    no fence of its own, and retain the confirmed clear of its exact entry,
+    lock and slot taken by an owner still stored, wherever it has since
+    moved; the owner may take no fence in the target either.
+    """
+    return bool(cleared_slot_tombstones(prior_data, owner_reference)) and not any(
+        fence["owner_ref"] == owner_reference for fence in target_data["pending_fences"]
+    )
+
+
+def booking_shadowed_release_is_proven(
+    prior_data: dict[str, Any],
+    target_data: dict[str, Any],
+    owner_reference: str,
+    owner: dict[str, Any],
+    target_owners: dict[str, tuple[dict[str, Any], dict[str, Any]]],
+) -> bool:
+    """Accept dropping an unfenced booking another booking on its slot keeps.
+
+    When a repeat guest's booking adopted the code an earlier booking
+    left on the same slot, both stand for one physical presence and the
+    allocator releases the stale one as shadowed (#942). Neither may hold
+    a fence when both were adopted unfenced, so the proof is that the
+    target keeps, unchanged from the prior ledger, the very same code
+    issued to another booking of the same entry, lock and slot: the slot
+    stays reserved and nothing on the lock changes. A booking the same
+    transaction introduces, such as a rekey's new identity, never proves
+    its predecessor's release. Observed aliases and forced-release holds
+    never qualify.
+    """
+    identity = owner.get("identity_key")
+    if (
+        not isinstance(identity, str)
+        or _is_physical_only(identity)
+        or not isinstance(owner.get("lockname"), str)
+        or not isinstance(owner.get("slot"), int)
+        or any(
+            fence["owner_ref"] == owner_reference
+            for fence in (*prior_data["pending_fences"], *target_data["pending_fences"])
+        )
+    ):
+        return False
+    location = (owner["entry_id"], owner["lockname"], owner["slot"])
+    prior_owners = serialized_owners(prior_data)
+    return any(
+        isinstance(other.get("identity_key"), str)
+        and other["identity_key"] != identity
+        and not _is_physical_only(other["identity_key"])
+        and (other.get("entry_id"), other.get("lockname"), other.get("slot"))
+        == location
+        and ledger_owner_reference(
+            target_data, record, {**other, "identity_key": identity}
+        )
+        == owner_reference
+        and reference in prior_owners
+        for reference, (record, other) in target_owners.items()
+    )

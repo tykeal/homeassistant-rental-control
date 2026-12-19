@@ -14,6 +14,10 @@ While the shared allocator's adoption gate withholds codes from the
 entry, no refresh counts and no Repair is kept: the adoption pending
 notification already explains why codes are not written, and the count
 starts afresh once the gate lifts.
+
+A due guest left without a slot while the clear of a managed slot is
+refused is counted against that slot instead, so the refused clear's
+reason reaches the operator even though no slot was planned for them.
 """
 
 from __future__ import annotations
@@ -32,6 +36,7 @@ from homeassistant.util import dt
 from ..allocator.entry_info import config_entry
 from ..allocator.entry_info import entry_name
 from ..const import DOMAIN
+from ..reconciliation import ActionKind
 
 DOOR_CODE_MISSING_PREFIX: Final = "door_code_missing_"
 MISSING_REFRESHES: Final = 2
@@ -39,6 +44,7 @@ DUE_WITHIN: Final = timedelta(hours=24)
 _LOGGER = logging.getLogger(__name__)
 
 _STREAKS_KEY: Final = f"{DOMAIN}_door_code_streaks"
+_CLEAR_KINDS: Final = {ActionKind.CLEAR, ActionKind.RETRY_CLEAR, ActionKind.RESET}
 
 
 def _streaks(hass: Any) -> dict[str, dict[int, tuple[str, int]]]:
@@ -67,6 +73,8 @@ def update(coordinator: Any, plan: Any, res_by_key: dict[str, Any]) -> None:
             if _is_due(res_by_key.get(identity), now)
             and not _confirmed(coordinator, res_by_key[identity], slot)
         }
+        blocked = _blocked_by_clears(coordinator, plan, res_by_key, now, due)
+        due.update(blocked)
         streaks = _streaks(hass).setdefault(entry_id, {})
         for slot in set(streaks) - set(due):
             _clear(hass, entry_id, slot)
@@ -78,7 +86,7 @@ def update(coordinator: Any, plan: Any, res_by_key: dict[str, Any]) -> None:
             count = 1 if previous is None else previous[1] + 1
             streaks[slot] = (identity, count)
             if count >= MISSING_REFRESHES:
-                _raise(coordinator, slot)
+                _raise(coordinator, slot, clear_first=slot in blocked)
     except Exception:
         _LOGGER.warning("Failed to update Rental Control door code Repairs")
 
@@ -140,6 +148,43 @@ def _adoption_gated(hass: Any, entry_id: str) -> bool:
     )
 
 
+def _blocked_by_clears(
+    coordinator: Any,
+    plan: Any,
+    res_by_key: dict[str, Any],
+    now: datetime,
+    due: dict[int, str],
+) -> dict[int, str]:
+    """Pair due guests left without a slot with slots whose clear is refused.
+
+    Only slots this plan still clears count; a cached refusal of a slot
+    since emptied or reassigned no longer keeps anyone's code off the lock.
+    """
+    refusals = getattr(coordinator.event_overrides, "_set_refusals", None) or {}
+    clearing = {
+        action.slot
+        for action in getattr(plan, "actions", None) or ()
+        if action.kind in _CLEAR_KINDS
+    }
+    blocked = sorted(
+        slot
+        for slot, kind in refusals
+        if kind == "clear"
+        and slot in clearing
+        and slot not in due
+        and slot not in plan.selected.values()
+    )
+    waiting = sorted(
+        (
+            res_by_key[identity]
+            for identity in getattr(plan, "overflow", None) or {}
+            if _is_due(res_by_key.get(identity), now)
+        ),
+        key=lambda res: (res.buffered_start, res.identity_key),
+    )
+    return {slot: res.identity_key for slot, res in zip(blocked, waiting, strict=False)}
+
+
 def _is_due(reservation: Any, now: datetime) -> bool:
     """Return whether the reservation is under way or starts within a day."""
     if reservation is None:
@@ -159,7 +204,7 @@ def _confirmed(coordinator: Any, reservation: Any, slot: int) -> bool:
     return bool(code) and observed == (slot, code)
 
 
-def _raise(coordinator: Any, slot: int) -> None:
+def _raise(coordinator: Any, slot: int, *, clear_first: bool = False) -> None:
     """Create or refresh the slot's Repair with the last refusal reason."""
     hass, entry_id = coordinator.hass, coordinator._entry_id
     overrides = coordinator.event_overrides
@@ -179,9 +224,27 @@ def _raise(coordinator: Any, slot: int) -> None:
         translation_placeholders={
             "entry_name": entry_name(hass, entry_id),
             "slot": str(slot),
-            "reason": refusals.get((slot, "set"), "not_confirmed"),
+            "reason": _reason(refusals, slot, clear_first=clear_first),
         },
     )
+
+
+def _reason(
+    refusals: dict[tuple[int, str], str], slot: int, *, clear_first: bool = False
+) -> str:
+    """Name the slot's refused write, else its refused clear, if any.
+
+    For a guest counted against a slot whose clear is refused, that clear
+    is what keeps the guest's code off the lock, so it is named first.
+    """
+    clear = refusals.get((slot, "clear"))
+    if clear_first and clear is not None:
+        return f"clear_{clear}"
+    if (slot, "set") in refusals:
+        return refusals[(slot, "set")]
+    if clear is not None:
+        return f"clear_{clear}"
+    return "not_confirmed"
 
 
 def _clear_entry(hass: Any, entry_id: str) -> None:

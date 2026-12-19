@@ -7,7 +7,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 from typing import Any
 
-from ..keymaster_operations import persisted_owner_identity_for_slot
 from ..keymaster_operations import prepare_verified_intent
 from ..keymaster_operations import protected_registry_active
 from ..keymaster_operations import verified_lifecycle_active
@@ -28,6 +27,7 @@ from .apply_update import realign_update_times_override
 from .set_refusals import report_intent_refusal
 from .set_refusals import report_set_refusal
 from .shell_apply_clear import apply_clear
+from .shell_apply_clear import clear_owner_arguments
 
 _apply_clear = apply_clear
 if TYPE_CHECKING:
@@ -125,9 +125,7 @@ async def async_apply_plan(self, coordinator: Any, plan, res_by_key):
                         coordinator,
                         action.slot,
                         preflight_read=action.preflight_read,
-                        owner_identity_key=action.identity_key
-                        or action.desired_id
-                        or persisted_owner_identity_for_slot(coordinator, action.slot),
+                        **clear_owner_arguments(coordinator, action, res_by_key),
                     )
                 )
             elif decision["operation"] == "set":

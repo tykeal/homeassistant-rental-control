@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Explain, per managed slot, why a planned write has not reached the lock.
 
-Each slot row gains the last refusal code of its planned SET and access
-date update, and a summary of the protected operation fences pending on
+Each slot row gains the last refusal code of its planned SET, access
+date update and clear, and a summary of the protected operation fences pending on
 the slot. Only fixed codes, booleans and the owner's identity key are
 exported; the identity key is tokenized by the diagnostics masker like
 every other identity in the download, and is omitted unless it names a
@@ -34,6 +34,7 @@ def annotate(coordinator: Any, allocator: Any | None, rows: list[dict]) -> None:
         slot = row["slot"]
         row["last_set_refusal"] = refusals.get((slot, "set"))
         row["last_update_times_refusal"] = refusals.get((slot, "update_times"))
+        row["last_clear_refusal"] = refusals.get((slot, "clear"))
         row["pending_fences"] = None if fences is None else fences.get(slot, [])
 
 

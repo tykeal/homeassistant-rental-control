@@ -144,10 +144,16 @@ def capture_reservation_guard(
 
 
 def guarded_intent(intent: Any, guard: ReservationGuard | None) -> Any:
-    """Bind the guard to every dispatch made through ``intent``."""
+    """Bind the guard to every dispatch made through ``intent``.
+
+    A check the intent already carries is kept and runs first.
+    """
     if intent is None or guard is None:
         return intent
-    return replace(intent, dispatch_guard=guard.is_current)
+    prior = intent.dispatch_guard
+    if prior is None:
+        return replace(intent, dispatch_guard=guard.is_current)
+    return replace(intent, dispatch_guard=lambda: prior() and guard.is_current())
 
 
 def clear_confirmation_intent(intent: Any, guard: ReservationGuard | None) -> Any:
