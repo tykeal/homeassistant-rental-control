@@ -67,13 +67,16 @@ def cleared_release_reason(
     A slot cleared for stale owners no longer holds their copy of the code,
     though another slot may still present it for a current guest. Such an
     owner forms no conflict any more and, while that guest's owner keeps
-    the code reserved, is judged by its own slot alone.
+    the code reserved, is judged by its own slot alone. One whose slot a
+    remaining booking stands for again is released as in
+    ``release_guard_reason``.
     """
+    gone = {owner.identity_key for owner in owners}
     return _owners_reason(
         record,
-        owners,
+        [owner for owner in owners if not slot_shadowed(record, owner, gone)],
         observations,
-        {owner.identity_key for owner in owners},
+        gone,
         refresh_observed,
         required_keymaster_identities,
     )

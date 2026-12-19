@@ -9,6 +9,11 @@ from pathlib import Path
 import pytest
 
 from custom_components.rental_control import event_overrides as overrides_module
+from custom_components.rental_control.const import DOMAIN
+from custom_components.rental_control.const import PROTECTED_REGISTRY_STORE
+from custom_components.rental_control.keymaster_operations import (
+    async_prepare_verified_operation_intent,
+)
 
 from tests.integration.test_stale_slot_clear import _SLOT
 from tests.integration.test_stale_slot_clear import _STALE_CODE
@@ -16,6 +21,7 @@ from tests.integration.test_stale_slot_clear import _observation
 from tests.integration.test_stale_slot_clear import _owner
 from tests.integration.test_stale_slot_clear import _reset_slot
 from tests.integration.test_stale_slot_clear import _setup
+from tests.integration.test_verified_consumer_dispatch import _RC_ENTRY_ID
 
 _LIVE = "live-booking"
 _ENDED = "ended-booking"
@@ -51,8 +57,18 @@ async def test_ended_booking_sharing_live_slot_is_released(
     assert lock.pins[_SLOT] == _STALE_CODE
 
 
-async def _duplicate(hass, tmp_path: Path, monkeypatch, live_slot_code: str | None):
-    """Leave the live guest's code in a second slot bound to an ended booking."""
+async def _duplicate(
+    hass,
+    tmp_path: Path,
+    monkeypatch,
+    live_slot_code: str | None,
+    fenced: bool = False,
+):
+    """Leave the live guest's code in a second slot bound to an ended booking.
+
+    With ``fenced``, the ended booking holds the allocation fence written
+    when that second slot was set for it.
+    """
     owners = [
         (_STALE_CODE, _owner(_LIVE, _SLOT)),
         (_STALE_CODE, _owner(_ENDED, _DUPLICATE)),
@@ -65,6 +81,18 @@ async def _duplicate(hass, tmp_path: Path, monkeypatch, live_slot_code: str | No
     hass.states.async_set(ids[f"text.code_slots:{_SLOT}.pin"], live_slot_code or "")
     lock.pins[_DUPLICATE] = _STALE_CODE
     hass.states.async_set(ids[f"text.code_slots:{_DUPLICATE}.pin"], _STALE_CODE)
+    if fenced:
+        assert await async_prepare_verified_operation_intent(
+            hass,
+            _RC_ENTRY_ID,
+            slot=_DUPLICATE,
+            owner_identity_key=_ENDED,
+            required_properties=(
+                f"switch.code_slots:{_DUPLICATE}.enabled",
+                f"text.code_slots:{_DUPLICATE}.pin",
+                f"text.code_slots:{_DUPLICATE}.name",
+            ),
+        )
     calls: list[int] = []
     monkeypatch.setattr(
         overrides_module, "async_fire_clear_code", _reset_slot(hass, ids, lock, calls)
@@ -80,12 +108,13 @@ async def _duplicate(hass, tmp_path: Path, monkeypatch, live_slot_code: str | No
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize("fenced", [False, True])
 async def test_duplicate_of_live_code_in_ended_slot_is_cleared(
-    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fenced: bool
 ) -> None:
     """The stale copy is cleared and its owner released; the guest keeps theirs."""
     _coordinator, allocator, lock, result, calls = await _duplicate(
-        hass, tmp_path, monkeypatch, _STALE_CODE
+        hass, tmp_path, monkeypatch, _STALE_CODE, fenced
     )
 
     assert result.confirmed and calls == [_DUPLICATE]
@@ -93,6 +122,8 @@ async def test_duplicate_of_live_code_in_ended_slot_is_cleared(
 
     assert _identities(allocator) == {_LIVE: _STALE_CODE, _ENDED: None}
     assert lock.pins == {_SLOT: _STALE_CODE}
+    data = hass.data[DOMAIN][PROTECTED_REGISTRY_STORE].loaded_result.data
+    assert not [f for f in data["pending_fences"] if f["slot"] == _DUPLICATE]
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")

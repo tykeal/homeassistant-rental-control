@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC
 from datetime import datetime
@@ -14,8 +15,16 @@ from types import SimpleNamespace
 import pytest
 
 from custom_components.rental_control import event_overrides as overrides_module
+from custom_components.rental_control.allocator.models import ProtectionLoadState
+from custom_components.rental_control.allocator.registry_mutation import (
+    async_commit_staged_registry,
+)
+from custom_components.rental_control.allocator.registry_mutation import clone_allocator
 from custom_components.rental_control.event_overrides_helpers.shell_apply_clear import (
     clear_owner_arguments,
+)
+from custom_components.rental_control.keymaster_operations import (
+    async_prepare_verified_operation_intent,
 )
 from custom_components.rental_control.keymaster_owner_relocation import (
     async_relocate_owner_for_planned_set,
@@ -34,7 +43,24 @@ from tests.integration.test_stale_slot_clear import _reset_slot
 from tests.integration.test_stale_slot_clear import _setup
 
 _ENDED = "ended-booking"
+_NEXT = "next-booking"
+_NEXT_CODE = "7395"
 _CURRENT_ALIAS = f"current-booking:observed:{_RC_ENTRY_ID}:{_KM_ENTRY_ID}:{_SLOT}"
+
+
+async def _hand_slot_to_next(allocator, code: str) -> None:
+    """Commit the next booking as an owner of ``code`` at the cleared slot."""
+    baseline = deepcopy(allocator._registry)
+    staged = clone_allocator(allocator)
+    staged._registry.add_owner(
+        code,
+        len(code),
+        _owner(_NEXT, _SLOT),
+        staged.code_ref(code),
+        datetime.now(UTC).isoformat(),
+    )
+    added = await async_commit_staged_registry(allocator, baseline, staged)
+    assert added.state is ProtectionLoadState.VALID_V2
 
 
 async def _clear(hass, tmp_path: Path, monkeypatch, owners, planned, current):
@@ -242,3 +268,65 @@ async def test_listed_ended_stay_does_not_keep_its_operator_code(
     )
 
     assert result.confirmed and calls == [_SLOT]
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_cleared_slot_reused_for_same_code_releases_stale_booking(
+    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A booking handed the cleared slot's old code shadows its stale owner.
+
+    The stale owner already depends on the clear carried by its sibling.
+    """
+    owners = [
+        (_STALE_CODE, _owner(_REMOVED, _SLOT)),
+        (_STALE_CODE, _owner(_ENDED, _SLOT)),
+    ]
+    _coordinator, allocator, lock, result, _calls = await _clear(
+        hass, tmp_path, monkeypatch, owners, None, set()
+    )
+    assert result.confirmed
+    await allocator.async_sweep(_observation(hass, lock), set())
+    assert allocator._registry.code_for_identity(_REMOVED) == _STALE_CODE
+    await _hand_slot_to_next(allocator, _STALE_CODE)
+    lock.pins[_SLOT] = _STALE_CODE
+
+    for _ in range(4):
+        await allocator.async_sweep(_observation(hass, lock), {_NEXT})
+
+    registry = allocator._registry
+    assert registry.code_for_identity(_REMOVED) is None
+    assert registry.code_for_identity(_NEXT) == _STALE_CODE
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_fenced_next_guest_does_not_keep_old_clear_carrier(
+    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A guest set into the cleared slot under its own fence needs no proof."""
+    owners = [
+        (_STALE_CODE, _owner(_REMOVED, _SLOT)),
+        (_STALE_CODE, _owner(_ENDED, _SLOT)),
+    ]
+    _coordinator, allocator, lock, result, _calls = await _clear(
+        hass, tmp_path, monkeypatch, owners, None, set()
+    )
+    assert result.confirmed
+    await allocator.async_sweep(_observation(hass, lock), set())
+    await _hand_slot_to_next(allocator, _NEXT_CODE)
+    assert await async_prepare_verified_operation_intent(
+        hass,
+        _RC_ENTRY_ID,
+        slot=_SLOT,
+        owner_identity_key=_NEXT,
+        required_properties=_set_properties(_SLOT),
+    )
+    lock.pins[_SLOT] = _NEXT_CODE
+
+    for _ in range(4):
+        await allocator.async_sweep(_observation(hass, lock), {_NEXT})
+
+    registry = allocator._registry
+    assert registry.code_for_identity(_ENDED) is None
+    assert registry.code_for_identity(_REMOVED) is None
+    assert registry.code_for_identity(_NEXT) == _NEXT_CODE

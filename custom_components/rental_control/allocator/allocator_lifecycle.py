@@ -148,14 +148,12 @@ class AllocatorLifecycleMixin(ABC):
         entry_id = observation.entry_id
         carried = sibling_fences.stored_clear_carriers(self.hass, entry_id)
         holders = sibling_fences.stored_fence_holders(self.hass, entry_id) | {*carried}
+        cleared = sibling_fences.stored_cleared_owners(self.hass, entry_id)
         deferred = release_guard.shared_slot_deferrals(
-            self._registry,
-            observation.entry_id,
-            observations,
-            active_keys,
-            holders,
-            sibling_fences.stored_cleared_owners(self.hass, observation.entry_id),
+            self._registry, entry_id, observations, active_keys, holders, cleared
         )
+        # Active owners pin a carrier only while they depend on its proof.
+        dependents = (active_keys & cleared) - holders
         for record in list(self._registry.records.values()):
             for owner in list(record.owners):
                 if owner.entry_id != observation.entry_id or (
@@ -164,9 +162,9 @@ class AllocatorLifecycleMixin(ABC):
                     continue
                 if owner.identity_key in active_keys:
                     self._refresh_owner_observed(record, owner, observations)
-                if owner.identity_key in active_keys or owner.identity_key in deferred:
+                if owner.identity_key in dependents or owner.identity_key in deferred:
                     pinned.add((owner.lockname, owner.slot))
-                else:
+                elif owner.identity_key not in active_keys:
                     pending.append((record, owner))
         for record, owner in release_guard.fence_holders_last(pending, holders):
             if release_guard.holder_pinned(owner, holders, carried, pinned):

@@ -80,8 +80,10 @@ def cleared_slot_tombstones(
     every unfenced owner still stored at that entry, lock and slot to the
     clearing Keymaster lifecycle, as a sibling's allocation fence does,
     for as long as the carrier itself is still stored, wherever it has
-    since moved. Only an owner holding no fence qualifies, and, unless
-    ``require_unseen`` is false, only once it is stored as no longer seen.
+    since moved. An owner whose own allocation fence still stands for the
+    slot, such as the carrier set there, qualifies as well, while an owner
+    with any other fence in flight does not. Unless ``require_unseen`` is
+    false, it qualifies only once it is stored as no longer seen.
     """
     owners = _owners_by_reference(data)
     owner = owners.get(owner_reference)
@@ -91,7 +93,9 @@ def cleared_slot_tombstones(
     if not isinstance(location[1], str) or not isinstance(location[2], int):
         return []
     if any(
-        validate_pending_fence(fence) and fence["owner_ref"] == owner_reference
+        validate_pending_fence(fence)
+        and fence["owner_ref"] == owner_reference
+        and fence["fence_type"] != "allocation"
         for fence in data.get("pending_fences", [])
     ):
         return []
