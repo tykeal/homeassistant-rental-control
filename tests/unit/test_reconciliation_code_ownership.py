@@ -219,3 +219,37 @@ def test_foreign_owned_code_collision_still_gets_a_free_slot() -> None:
 
     assert plan.selected == {"a": 1}
     assert "a" not in plan.overflow
+
+
+def test_jointly_owned_slot_is_not_paired_to_a_non_owner() -> None:
+    """A same-name non-owner whose dates match takes a free slot instead."""
+    p = _res("p", "Guest P", _at(11, 16), _at(12, 11), "2222")
+    q = _res("q", "Guest P", _at(12, 16), _at(13, 11), "3333")
+    r = _res("r", "Guest P", _at(13, 16), _at(14, 11), "4444")
+    slots = [
+        _slot(1),
+        _slot(2, p, owners=frozenset({"p", "q"}), window=(r.start, r.end)),
+        _slot(3),
+    ]
+
+    plan = _plan([p, q, r], slots)
+
+    assert plan.selected["r"] != 2
+    assert plan.selected.get("p") == 2 or plan.selected.get("q") == 2
+    assert "r" not in plan.overflow
+
+
+def test_codeless_overflow_cannot_hold_a_jointly_owned_slot() -> None:
+    """A codeless overflow stay's stale row does not keep an owned slot."""
+    p = _res("p", "Guest P", _at(11, 16), _at(12, 11), "2222")
+    q = _res("q", "Guest P", _at(12, 16), _at(13, 11), "3333")
+    r = _res("r", "Guest R", _at(13, 16), _at(14, 11), None)
+    slots = [
+        _slot(1),
+        _slot(2, p, owners=frozenset({"p", "q"}), name="Guest R", persisted="r"),
+    ]
+
+    plan = _plan([p, q, r], slots)
+
+    assert set(plan.selected) == {"p", "q"}
+    assert plan.selected["p"] == 2 or plan.selected["q"] == 2

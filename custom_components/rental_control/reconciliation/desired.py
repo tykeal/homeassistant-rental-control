@@ -12,6 +12,9 @@ from .action_models import SlotAction
 from .actions import classify_matched_desired_slot
 from .desired_capacity import record_capacity_overflow
 from .desired_capacity import retain_codeless_occupied_holds
+from .desired_ownership import match_code_owned_slots
+from .desired_ownership import match_jointly_owned_slots
+from .desired_ownership import owner_safe_pairs
 from .desired_request import DesiredPlanRequest as DesiredPlanRequest
 from .desired_request import build_desired_plan_request as build_desired_plan_request
 from .diagnostics import _build_plan_diagnostics_snapshot
@@ -21,7 +24,6 @@ from .identity import _datetime_as_utc
 from .identity import _reservation_name_key
 from .ownership import code_in_other_slot
 from .ownership import owned_by_other_live
-from .ownership import owned_slot_claims
 from .ownership import stay_ended
 from .pairing import _select_managed_subset
 from .pairing import managed_physical_group
@@ -143,33 +145,6 @@ def _record_matched_group(
         )
 
 
-def match_code_owned_slots(state: DesiredPlanState) -> None:
-    """Match occupied slots to the selected reservation owning their code.
-
-    Registry ownership outranks every name, persisted-identity and date
-    heuristic, so a slot programmed with one live guest's code is never
-    handed to another guest that merely shares the slot name.
-    """
-    claims = owned_slot_claims(
-        (
-            ms
-            for ms in state.managed_by_slot.values()
-            if ms.slot not in state.matched_slots
-        ),
-        {
-            res.identity_key
-            for res in state.selected
-            if res.identity_key not in state.matched_reservations
-        },
-    )
-    for slot, identity_key in claims.items():
-        state.matched_slots[slot] = identity_key
-        state.matched_reservations.add(identity_key)
-        state.plan.diagnostics.setdefault("code_owner_matches", {})[slot] = {
-            "identity_key": identity_key
-        }
-
-
 def match_existing_managed_slots(state: DesiredPlanState) -> None:
     """Preserve stable-name and persisted-identity matches for occupied slots."""
     match_code_owned_slots(state)
@@ -207,7 +182,9 @@ def match_existing_managed_slots(state: DesiredPlanState) -> None:
             physical, desired_group
         )
         duplicates = [*remaining_physical[len(remaining_desired) :], *extras]
+        pairs = owner_safe_pairs(state, pairs, remaining_desired)
         _record_matched_group(state, desired_group, pairs, duplicates)
+    match_jointly_owned_slots(state)
     state.occupied_matched_slots = set(state.matched_slots)
 
 

@@ -9,7 +9,6 @@ from .identity import _datetime_as_utc
 from .identity import _datetime_windows_match
 from .identity import _names_match
 from .identity import _reservation_name_key
-from .ownership import owned_slot_claims
 from .pairing import managed_physical_group
 from .pairing import pair_managed_group
 from .plan_models import DesiredPlan
@@ -69,13 +68,12 @@ def _codeless_occupied_holds(
     """Return codeless overflow reservations already represented by slots."""
     codeless = [res for res in candidates if res.slot_code is None]
     by_key = {res.identity_key: res for res in selected}
-    owned = owned_slot_claims(managed_slots, by_key)
     occupied = [
         ms
         for ms in managed_slots
         if ms.managed
         and ms.status in {SlotStatus.OCCUPIED, SlotStatus.PHANTOM}
-        and ms.slot not in owned
+        and not ms.code_owner_keys & by_key.keys()
     ]
     claims = _selected_occupied_slots(selected, occupied)
     holds = _codeless_identity_or_date_holds(codeless, occupied, claims, by_key)
