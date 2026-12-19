@@ -16,6 +16,7 @@ from custom_components.rental_control.allocator import recovery
 from custom_components.rental_control.allocator import singleton
 from custom_components.rental_control.const import DOMAIN
 from custom_components.rental_control.coordinator_helpers import door_code_alerts
+from custom_components.rental_control.reconciliation import ActionKind
 
 _ENTRY = "door-code-entry"
 _SLOT = 12
@@ -176,8 +177,15 @@ async def test_refused_clear_raises_repair_for_overflowed_guest(hass) -> None:
         "later": _reservation(timedelta(days=3), "later"),
         "guest": _reservation(timedelta(hours=2)),
     }
-    plan = SimpleNamespace(selected={}, overflow=dict.fromkeys(guests, "full"))
+    overflow = dict.fromkeys(guests, "full")
     issue_id = door_code_alerts.issue_id(_ENTRY, _SLOT)
+    # A cached refusal of a slot the plan no longer clears blames nothing.
+    idle = SimpleNamespace(selected={}, overflow=overflow, actions=[])
+    for _ in range(3):
+        door_code_alerts.update(coordinator, idle, guests)
+    assert not ir.async_get(hass).issues
+    clear = SimpleNamespace(slot=_SLOT, kind=ActionKind.CLEAR)
+    plan = SimpleNamespace(selected={}, overflow=overflow, actions=[clear])
 
     door_code_alerts.update(coordinator, plan, guests)
     assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is None

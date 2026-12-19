@@ -36,6 +36,7 @@ from homeassistant.util import dt
 from ..allocator.entry_info import config_entry
 from ..allocator.entry_info import entry_name
 from ..const import DOMAIN
+from ..reconciliation import ActionKind
 
 DOOR_CODE_MISSING_PREFIX: Final = "door_code_missing_"
 MISSING_REFRESHES: Final = 2
@@ -43,6 +44,7 @@ DUE_WITHIN: Final = timedelta(hours=24)
 _LOGGER = logging.getLogger(__name__)
 
 _STREAKS_KEY: Final = f"{DOMAIN}_door_code_streaks"
+_CLEAR_KINDS: Final = {ActionKind.CLEAR, ActionKind.RETRY_CLEAR, ActionKind.RESET}
 
 
 def _streaks(hass: Any) -> dict[str, dict[int, tuple[str, int]]]:
@@ -153,12 +155,24 @@ def _blocked_by_clears(
     now: datetime,
     due: dict[int, str],
 ) -> dict[int, str]:
-    """Pair due guests left without a slot with slots whose clear is refused."""
+    """Pair due guests left without a slot with slots whose clear is refused.
+
+    Only slots this plan still clears count; a cached refusal of a slot
+    since emptied or reassigned no longer keeps anyone's code off the lock.
+    """
     refusals = getattr(coordinator.event_overrides, "_set_refusals", None) or {}
+    clearing = {
+        action.slot
+        for action in getattr(plan, "actions", None) or ()
+        if action.kind in _CLEAR_KINDS
+    }
     blocked = sorted(
         slot
         for slot, kind in refusals
-        if kind == "clear" and slot not in due and slot not in plan.selected.values()
+        if kind == "clear"
+        and slot in clearing
+        and slot not in due
+        and slot not in plan.selected.values()
     )
     waiting = sorted(
         (
