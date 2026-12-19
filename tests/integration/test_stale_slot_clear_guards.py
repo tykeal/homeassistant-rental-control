@@ -160,13 +160,15 @@ async def test_clear_carrier_outlasts_sibling_still_shown_elsewhere(
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize("sibling_active", [False, True])
 async def test_relocated_carrier_still_proves_sibling_release(
-    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sibling_active: bool
 ) -> None:
     """A carrier moved since its clear still proves its old slot's release.
 
-    The sibling's code is shown elsewhere while the carrier moves, so the
-    carrier is held until the sibling is released from the cleared slot.
+    The sibling's code is shown elsewhere, or its stay is current again,
+    while the carrier moves, so the carrier is held until the sibling is
+    released from the cleared slot.
     """
     owners = [
         (_STALE_CODE, _owner(_REMOVED, _SLOT)),
@@ -187,8 +189,9 @@ async def test_relocated_carrier_still_proves_sibling_release(
     )
     assert allocator._registry.record_for_identity(_REMOVED).owners[0].slot == moved
 
+    active = {"moved-booking"} if sibling_active else set()
     for _ in range(3):
-        await allocator.async_sweep(_observation(hass, lock), set())
+        await allocator.async_sweep(_observation(hass, lock), active)
         assert allocator._registry.code_for_identity(_REMOVED) == _STALE_CODE
     assert allocator._registry.code_for_identity("moved-booking") == "6043"
 

@@ -164,10 +164,10 @@ class AllocatorLifecycleMixin(ABC):
                     continue
                 if owner.identity_key in active_keys:
                     self._refresh_owner_observed(record, owner, observations)
-                elif owner.identity_key not in deferred:
-                    pending.append((record, owner))
-                else:
+                if owner.identity_key in active_keys or owner.identity_key in deferred:
                     pinned.add((owner.lockname, owner.slot))
+                else:
+                    pending.append((record, owner))
         for record, owner in release_guard.fence_holders_last(pending, holders):
             if release_guard.holder_pinned(owner, holders, carried, pinned):
                 continue
