@@ -5,12 +5,10 @@
 The owner relocation refuses a planned SET when the ledger says the
 reservation's owner, or another owner of the planned slot, was seen on
 the lock, or when the owner holds an allocation fence at a slot other
-than its own. Those are bookkeeping facts. When a fresh read of every
-managed slot proves the planned slot empty, the booking's code absent
-from the lock and no protected operation pending for the slot, the
-facts are stale: the flags are refreshed and the stale fences resolved
-in one protected snapshot, after which the normal relocation decides
-again. Every fact about the lock itself still refuses.
+than its own. Those are bookkeeping facts. A target allocation fence
+can be retired only when its same-entry owner and allocation are
+identified and that code is absent from the complete fresh read. Pending
+clears and fences from other entries or operations still refuse.
 """
 
 from __future__ import annotations
@@ -20,12 +18,15 @@ from typing import Any
 
 from .allocator import recovery
 from .allocator.association_references import ledger_allocation_references
+from .allocator.association_references import ledger_owner_reference
 from .allocator.models import AllocationOwner
 from .allocator.models import AllocationRecord
 from .allocator.models import CycleObservation
 from .allocator.registry import is_observed_alias
 from .allocator.registry_safety_models import validate_pending_fence
 from .allocator.reissue_holds import is_forced_release_hold
+from .allocator.store import code_ref_for
+from .allocator.store import decode_code
 from .coordinator_helpers import slot_exclusions
 from .keymaster_operation_models import _AuthorizationInputs
 from .keymaster_owner_relocation_evidence import RelocationRequest
@@ -42,6 +43,7 @@ FALLBACK_REASONS = frozenset(
         "owner_unfenced",
         "relocation_commit_refused",
         "target_claimed",
+        "target_fenced",
     }
 )
 
@@ -89,7 +91,7 @@ def evaluate_stale_bookkeeping(
     reason = _slot_refusal(request, record, owner, observation)
     if reason is not None:
         return reason
-    fences = _stale_fences(request, inputs, owner, observation)
+    fences = _stale_fences(request, inputs, allocator, owner, observation)
     if isinstance(fences, str):
         return fences
     unseen = _stale_sightings(
@@ -129,14 +131,16 @@ def _allocator_refusal(allocator: Any, rc_entry_id: str) -> str | None:
 def _stale_fences(
     request: RelocationRequest,
     inputs: _AuthorizationInputs,
+    allocator: Any,
     owner: AllocationOwner,
     observation: CycleObservation,
 ) -> tuple[str, ...] | str:
     """Return the owner's allocation fences at freshly read slots it left.
 
-    Any fence of the planned slot, any pending clear of the owner's slot
-    or of the owner itself, and any fence of the owner on another lock or
-    at a slot that could not be read still refuses.
+    An allocation fence for this exact owner and allocation may also be
+    stale at the planned slot, but only after the caller has freshly proved
+    that slot empty and the owner's code absent from every readable managed
+    slot. Pending clears and every other target fence still refuse.
     """
     data = inputs.loaded.data
     fences, holds = data.get("pending_fences"), data.get("holds")
@@ -154,7 +158,14 @@ def _stale_fences(
     )
     if references is None and owner.slot is not None:
         return "owner_invalid"
-    owner_ref = references[0] if references is not None else None
+    owner_ref, allocation_ref = (
+        references[:2]
+        if references is not None
+        else (
+            None,
+            None,
+        )
+    )
     keymaster_entry_id = inputs.keymaster_entry.entry_id
     readable = observation.managed_slots - observation.unreadable_slots
     readable -= set(slot_exclusions.load(request.coordinator.hass, request.rc_entry_id))
@@ -164,14 +175,32 @@ def _stale_fences(
             return "safety_history_invalid"
         same_lock = fence["original_km_entry_id"] == keymaster_entry_id
         if same_lock and fence["slot"] == request.slot:
-            return "target_fenced"
-        own = owner_ref is not None and fence["owner_ref"] == owner_ref
-        if (own and fence["fence_type"] != "allocation") or (
+            if fence["fence_type"] != "allocation":
+                return "target_fenced"
+            if fence["rc_entry_id"] != request.rc_entry_id:
+                return "target_fenced"
+            if fence["slot"] not in readable:
+                return "target_fenced"
+            if not _allocation_fence_owner_code_absent(
+                fence, data, allocator, observation
+            ):
+                return "target_fenced"
+            stale.append(fence["fence_id"])
+            continue
+        owner_fence = (
+            owner_ref is not None
+            and fence["rc_entry_id"] == request.rc_entry_id
+            and fence["owner_ref"] == owner_ref
+        )
+        own = owner_fence and fence["allocation_ref"] == allocation_ref
+        if (owner_fence and fence["fence_type"] != "allocation") or (
             same_lock
             and fence["slot"] == owner.slot
             and fence["fence_type"] == "pending_clear"
         ):
             return "source_pending_clear"
+        if owner_fence and not own:
+            return "owner_unfenced"
         if not own or (same_lock and fence["slot"] == owner.slot):
             continue
         if not same_lock:
@@ -180,6 +209,69 @@ def _stale_fences(
             return "source_unreadable"
         stale.append(fence["fence_id"])
     return tuple(stale)
+
+
+def _allocation_fence_owner_code_absent(
+    fence: dict[str, Any],
+    data: dict[str, Any],
+    allocator: Any,
+    observation: CycleObservation,
+) -> bool:
+    """Prove a same-entry allocation fence's exact code absent on this lock."""
+    ledger = data.get("ledger")
+    records = ledger.get("records") if isinstance(ledger, dict) else None
+    if not isinstance(records, list):
+        return False
+    matching = [
+        (record, owner)
+        for record in records
+        if isinstance(record, dict) and isinstance(record.get("owners"), list)
+        for owner in record["owners"]
+        if isinstance(owner, dict)
+        and owner.get("entry_id") == fence["rc_entry_id"]
+        and ledger_owner_reference(data, record, owner) == fence["owner_ref"]
+    ]
+    if len(matching) != 1:
+        return False
+    ledger_record, owner = matching[0]
+    identity_key = owner.get("identity_key")
+    if (
+        not isinstance(identity_key, str)
+        or is_observed_alias(identity_key)
+        or is_forced_release_hold(identity_key)
+    ):
+        return False
+    references = ledger_allocation_references(data, fence["rc_entry_id"], identity_key)
+    if references != (
+        fence["owner_ref"],
+        fence["allocation_ref"],
+        fence["slot"],
+    ):
+        return False
+    record = allocator._registry.record_for_identity(identity_key)
+    encoded_code = ledger_record.get("encoded_code")
+    encoding_salt = ledger_record.get("encoding_salt_value")
+    code_ref_salt = data["ledger"].get("code_ref_salt")
+    if (
+        not isinstance(encoded_code, str)
+        or not encoded_code
+        or not isinstance(encoding_salt, str)
+        or not encoding_salt
+        or not isinstance(code_ref_salt, str)
+        or not code_ref_salt
+    ):
+        return False
+    try:
+        expected_code_ref = code_ref_for(
+            decode_code(encoded_code, encoding_salt), code_ref_salt
+        )
+    except Exception:
+        return False
+    return bool(
+        record is not None
+        and record.code_ref == expected_code_ref
+        and record.code not in observation.observed_codes
+    )
 
 
 def _stale_sightings(

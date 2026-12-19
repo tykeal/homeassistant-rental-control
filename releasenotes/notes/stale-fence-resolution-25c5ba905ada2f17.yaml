@@ -1,0 +1,7 @@
+---
+fixes:
+  - |
+    A fresh, complete read of the verified lock can retire a stale
+    same-entry allocation fence only when its owning code is absent and
+    the planned slot is empty. Pending clears and fences owned by other
+    entries remain protected, allowing blocked door-code writes to retry.
