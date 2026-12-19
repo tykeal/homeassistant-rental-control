@@ -170,6 +170,8 @@ async def test_refused_clear_raises_repair_for_overflowed_guest(hass) -> None:
     coordinator = _coordinator(hass)
     refusals = coordinator.event_overrides._set_refusals
     refusals[(_SLOT, "clear")] = "code_owner_current"
+    # An earlier refused write to the slot does not mask the refused clear.
+    refusals[(_SLOT, "set")] = "target_not_free"
     guests = {
         "later": _reservation(timedelta(days=3), "later"),
         "guest": _reservation(timedelta(hours=2)),

@@ -71,7 +71,8 @@ def update(coordinator: Any, plan: Any, res_by_key: dict[str, Any]) -> None:
             if _is_due(res_by_key.get(identity), now)
             and not _confirmed(coordinator, res_by_key[identity], slot)
         }
-        due.update(_blocked_by_clears(coordinator, plan, res_by_key, now, due))
+        blocked = _blocked_by_clears(coordinator, plan, res_by_key, now, due)
+        due.update(blocked)
         streaks = _streaks(hass).setdefault(entry_id, {})
         for slot in set(streaks) - set(due):
             _clear(hass, entry_id, slot)
@@ -83,7 +84,7 @@ def update(coordinator: Any, plan: Any, res_by_key: dict[str, Any]) -> None:
             count = 1 if previous is None else previous[1] + 1
             streaks[slot] = (identity, count)
             if count >= MISSING_REFRESHES:
-                _raise(coordinator, slot)
+                _raise(coordinator, slot, clear_first=slot in blocked)
     except Exception:
         _LOGGER.warning("Failed to update Rental Control door code Repairs")
 
@@ -189,7 +190,7 @@ def _confirmed(coordinator: Any, reservation: Any, slot: int) -> bool:
     return bool(code) and observed == (slot, code)
 
 
-def _raise(coordinator: Any, slot: int) -> None:
+def _raise(coordinator: Any, slot: int, *, clear_first: bool = False) -> None:
     """Create or refresh the slot's Repair with the last refusal reason."""
     hass, entry_id = coordinator.hass, coordinator._entry_id
     overrides = coordinator.event_overrides
@@ -209,17 +210,26 @@ def _raise(coordinator: Any, slot: int) -> None:
         translation_placeholders={
             "entry_name": entry_name(hass, entry_id),
             "slot": str(slot),
-            "reason": _reason(refusals, slot),
+            "reason": _reason(refusals, slot, clear_first=clear_first),
         },
     )
 
 
-def _reason(refusals: dict[tuple[int, str], str], slot: int) -> str:
-    """Name the slot's refused write, else its refused clear, if any."""
+def _reason(
+    refusals: dict[tuple[int, str], str], slot: int, *, clear_first: bool = False
+) -> str:
+    """Name the slot's refused write, else its refused clear, if any.
+
+    For a guest counted against a slot whose clear is refused, that clear
+    is what keeps the guest's code off the lock, so it is named first.
+    """
+    clear = refusals.get((slot, "clear"))
+    if clear_first and clear is not None:
+        return f"clear_{clear}"
     if (slot, "set") in refusals:
         return refusals[(slot, "set")]
-    if (slot, "clear") in refusals:
-        return f"clear_{refusals[(slot, 'clear')]}"
+    if clear is not None:
+        return f"clear_{clear}"
     return "not_confirmed"
 
 
