@@ -145,7 +145,10 @@ class AllocatorLifecycleMixin(ABC):
         """Sweep inactive owners while the allocator lock is already held."""
         released, retained, pending, pinned = [], [], [], set()
         observations = [observation]
-        holders = sibling_fences.stored_fence_holders(self.hass, observation.entry_id)
+        entry_id = observation.entry_id
+        holders = sibling_fences.stored_fence_holders(
+            self.hass, entry_id
+        ) | sibling_fences.stored_clear_carriers(self.hass, entry_id)
         deferred = release_guard.shared_slot_deferrals(
             self._registry,
             observation.entry_id,

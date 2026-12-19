@@ -84,12 +84,10 @@ async def _apply_clear_locked(
         if verified
         else None
     )
-    intent = await _prepare_clear_intent(
-        coordinator, slot, owner_identity_key, verified
-    )
+    intent = None
     if verified:
         intent = await _authorize_clear(
-            self, coordinator, slot, intent, owner_identity_key, current_keys
+            self, coordinator, slot, owner_identity_key, current_keys
         )
         if intent is None:
             return self._operation_result_type(
@@ -137,15 +135,23 @@ async def _authorize_clear(
     self: Any,
     coordinator: Any,
     slot: int,
-    intent: Any,
     owner_identity_key: str | None,
     current_keys: frozenset[str] | None,
 ) -> Any:
-    """Fall back to a stale-owner carrier and report any refusal once."""
+    """Prepare the clear's verified intent and report any refusal once.
+
+    A clear no reservation is planned for (``current_keys`` given) is
+    authorized by the slot's fresh evidence, under its persisted owner
+    when that owner is bound there, else under a stale owner of the slot.
+    """
     reason = None
-    if intent is None and current_keys is not None:
+    if current_keys is not None:
         intent, reason = await _prepare_stale_clear_intent(
-            self, coordinator, slot, current_keys
+            self, coordinator, slot, current_keys, owner_identity_key
+        )
+    else:
+        intent = await _prepare_clear_intent(
+            coordinator, slot, owner_identity_key, True
         )
     if intent is not None or reason is not None:
         report_set_refusal(self, coordinator, slot, reason, "clear")
@@ -157,9 +163,16 @@ async def _authorize_clear(
 
 
 async def _prepare_stale_clear_intent(
-    self: Any, coordinator: Any, slot: int, current_keys: frozenset[str]
+    self: Any,
+    coordinator: Any,
+    slot: int,
+    current_keys: frozenset[str],
+    planned: str | None,
 ) -> tuple[Any, str | None]:
-    """Fence the clear under a stale owner the slot's evidence names."""
+    """Fence the clear under the owner the slot's evidence names.
+
+    ``(None, None)`` means the planned owner's own intent was refused.
+    """
     from ..allocator.singleton import get_allocator
     from ..keymaster_operation_validation import _authorization_inputs
 
@@ -178,7 +191,7 @@ async def _prepare_stale_clear_intent(
         return None, "intent_unavailable"
     try:
         carrier, reason = stale_clear_carrier(
-            coordinator, rc_entry_id, slot, current_keys, inputs, allocator
+            coordinator, rc_entry_id, slot, current_keys, inputs, allocator, planned
         )
     except Exception:
         self._logger.debug(
@@ -188,6 +201,8 @@ async def _prepare_stale_clear_intent(
     if carrier is None:
         return None, reason
     intent = await _prepare_clear_intent(coordinator, slot, carrier, True)
+    if carrier == planned:
+        return intent, None
     if intent is None:
         return None, "intent_unavailable"
     self._logger.info(

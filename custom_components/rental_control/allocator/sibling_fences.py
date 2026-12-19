@@ -124,6 +124,29 @@ def stored_cleared_owners(hass: HomeAssistant, entry_id: str) -> frozenset[str]:
     )
 
 
+def stored_clear_carriers(hass: HomeAssistant, entry_id: str) -> frozenset[str]:
+    """Return identities of an entry that carried a stored slot clear.
+
+    A carrier's clear proves the release of every unfenced owner still at
+    its slot, so the sweep holds it back like a fence holder until they go.
+    """
+    data = _stored_data(hass)
+    if data is None:
+        return frozenset()
+    owners = _owners_by_reference(data)
+    return frozenset(
+        owner["identity_key"]
+        for tombstone in data.get("tombstones", [])
+        if validate_resolution_tombstone(tombstone)
+        and tombstone["fence_type"] == "pending_clear"
+        and tombstone["resolution_kind"] == "clear_confirmed"
+        and tombstone["rc_entry_id"] == entry_id
+        and (owner := owners.get(tombstone["owner_ref"])) is not None
+        and (owner.get("entry_id"), owner.get("lockname"), owner.get("slot"))
+        == (entry_id, tombstone["original_km_entry_id"], tombstone["slot"])
+    )
+
+
 def stored_fence_holders(hass: HomeAssistant, entry_id: str) -> frozenset[str]:
     """Return identities of an entry that hold an allocation fence on disk.
 

@@ -21,6 +21,7 @@ _REASONS = {
     "code_owner_current": "the slot's code belongs to a current reservation "
     "(an operator override is kept for its stay)",
     "code_owner_other_entry": "the slot's code is recorded for another entry",
+    "slot_owner_other_entry": "another entry's door code record stands for the slot",
     "code_observed": "the reservation's code is already present on the lock",
     "entry_not_verified": "the entry is not linked to a verified lock",
     "intent_unavailable": "the protected write authorization is unavailable",

@@ -48,8 +48,15 @@ def stale_clear_carrier(
     current_keys: frozenset[str],
     inputs: _AuthorizationInputs,
     allocator: Any,
+    planned: str | None = None,
 ) -> tuple[str | None, str | None]:
-    """Return ``(carrier identity, None)`` or ``(None, refusal reason)``."""
+    """Return ``(carrier identity, None)`` or ``(None, refusal reason)``.
+
+    ``planned`` is the slot's persisted owner the plan clears. Bound to the
+    slot, it carries the clear as before, and only observed aliases of
+    current stays, other entries' records and holds then refuse it; any
+    other carrier needs every owner of the code and the slot to be stale.
+    """
     from .keymaster_owner_fallback_evidence import _allocator_refusal
 
     lockname = coordinator_lock_key(coordinator)
@@ -63,27 +70,29 @@ def stale_clear_carrier(
         return None, reason
     registry = allocator._registry
     record = registry.records.get(observed) if observed else None
-    for owner in getattr(record, "owners", ()):
-        reason = _code_owner_refusal(owner, rc_entry_id, current_keys)
-        if reason is not None:
-            return None, reason
     bound = sorted(
         (
             (item, owner)
             for item in registry.records.values()
             for owner in item.owners
-            if owner.entry_id == rc_entry_id
-            and owner.lockname == lockname
-            and owner.slot == slot
+            if owner.lockname == lockname and owner.slot == slot
         ),
         key=lambda pair: pair[1].identity_key,
     )
+    if not any(owner.identity_key == planned for _item, owner in bound):
+        planned = None
+    for owner in getattr(record, "owners", ()):
+        reason = _code_owner_refusal(owner, rc_entry_id, current_keys, planned)
+        if reason is not None:
+            return None, reason
     for _item, owner in bound:
+        if owner.entry_id != rc_entry_id:
+            return None, "slot_owner_other_entry"
         if is_forced_release_hold(owner.identity_key):
             return None, "owner_held"
-        if _base_identity(owner.identity_key) in current_keys:
+        if _protects_slot(owner.identity_key, current_keys, planned):
             return None, "slot_owner_current"
-    return _carrier(inputs, rc_entry_id, slot, observed, bound)
+    return _carrier(inputs, rc_entry_id, slot, observed, bound, planned)
 
 
 def _observe(
@@ -108,14 +117,17 @@ def _observe(
 
 
 def _code_owner_refusal(
-    owner: AllocationOwner, rc_entry_id: str, current_keys: frozenset[str]
+    owner: AllocationOwner,
+    rc_entry_id: str,
+    current_keys: frozenset[str],
+    planned: str | None,
 ) -> str | None:
     """Refuse when the presented code still stands for someone current."""
     if owner.entry_id != rc_entry_id:
         return "code_owner_other_entry"
     if is_forced_release_hold(owner.identity_key):
         return "owner_held"
-    if _base_identity(owner.identity_key) in current_keys:
+    if _protects_slot(owner.identity_key, current_keys, planned):
         return "code_owner_current"
     return None
 
@@ -126,6 +138,7 @@ def _carrier(
     slot: int,
     code: str,
     bound: list[tuple[Any, AllocationOwner]],
+    planned: str | None,
 ) -> tuple[str | None, str | None]:
     """Pick the stale slot owner whose fence will carry the clear."""
     data = inputs.loaded.data
@@ -155,13 +168,31 @@ def _carrier(
         return clearing[0].identity_key, None
     fenceable = {owner.identity_key for owner in references.values()}
     ranked = sorted(
-        (is_observed_alias(owner.identity_key), record.code != code, owner.identity_key)
+        (
+            owner.identity_key != planned,
+            is_observed_alias(owner.identity_key),
+            record.code != code,
+            owner.identity_key,
+        )
         for record, owner in bound
         if owner.identity_key in fenceable
     )
     if not ranked:
         return None, "clear_unowned"
-    return ranked[0][2], None
+    return ranked[0][3], None
+
+
+def _protects_slot(
+    identity_key: str, current_keys: frozenset[str], planned: str | None
+) -> bool:
+    """Return whether an owner's current stay keeps the slot's code.
+
+    An observed alias records an operator's code for its stay and always
+    protects it; under a planned owner, the plan decides the other records.
+    """
+    if planned is not None and not is_observed_alias(identity_key):
+        return False
+    return _base_identity(identity_key) in current_keys
 
 
 def _base_identity(identity_key: str) -> str:
