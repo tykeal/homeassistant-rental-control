@@ -284,11 +284,11 @@ def _stale_sightings(
 ) -> tuple[str, ...] | str:
     """Return owners recorded as seen on the lock whose codes are now gone.
 
-    Only the reservation's own owner and this entry's ordinary owners of
-    the planned slot qualify. A hold or observed alias of the planned
-    slot or of the reservation, one reserving the moving code at its old
-    slot or another entry's observed owner of the planned slot refuses, as
-    in the relocation's own claim check.
+    Only the reservation's own owner and this entry's owners and observed
+    aliases of the planned slot qualify. A hold of the planned slot, a
+    hold or alias of the reservation, one reserving the moving code at its
+    old slot or another entry's claim to the planned slot refuses, as in
+    the relocation's own claim check.
     """
     moving_record, owner = moving
     unseen = [owner.identity_key] if owner.lock_observed else []
@@ -307,9 +307,9 @@ def _stale_sightings(
                 return "source_held"
             if other.slot != request.slot:
                 continue
-            if physical or (
-                other.lock_observed
-                and not _stale_claim(record, other, request, observation)
+            stale = _stale_claim(record, other, request, observation)
+            if is_forced_release_hold(other.identity_key) or (
+                (physical or other.lock_observed) and not stale
             ):
                 return "target_claimed"
             if other.lock_observed:

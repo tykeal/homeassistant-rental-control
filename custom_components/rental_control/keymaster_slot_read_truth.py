@@ -34,12 +34,14 @@ from .allocator.models import ProtectionLoadState
 from .allocator.registry_safety_models import validate_pending_fence
 from .allocator.reissue_holds import is_forced_release_hold
 from .allocator.sibling_fences import _carriers_at
+from .const import DOMAIN
 from .coordinator_helpers import cycle_requests
 from .coordinator_helpers import slot_exclusions
 from .keymaster_operation_models import _AuthorizationInputs
 from .keymaster_owner_fallback_evidence import StaleBookkeeping
 from .keymaster_owner_fallback_evidence import _allocator_refusal
 from .keymaster_runtime import coordinator_lock_key
+from .keymaster_slot_operations import _LOCKS_KEY
 from .reconciliation import SlotStatus
 
 _LOGGER = logging.getLogger(__name__)
@@ -78,6 +80,9 @@ async def async_reconcile_slot_reads(coordinator: Any, rc_entry_id: str) -> str 
     if result.state is not ProtectionLoadState.VALID_V2:
         _LOGGER.debug("Slot read reconciliation refused: %s", result.failure_code)
         return "relocation_commit_refused"
+    await _release_confirmed_clears(
+        coordinator, inputs.loaded.data["pending_fences"], plan.stale_fences
+    )
     _LOGGER.info(
         "Rental Control entry %s corrected door code records that fresh lock "
         "reads disproved (%d fences, %d sightings)",
@@ -122,7 +127,7 @@ def evaluate_slot_reads(
         keymaster_generation=identity[1],
     )
     skipped = set(slot_exclusions.load(coordinator.hass, rc_entry_id))
-    skipped |= _slots_in_flight(coordinator)
+    skipped |= _slots_in_flight(coordinator, keymaster_entry_id)
     reads = {
         item.slot: item.actual_code or ""
         for item in managed
@@ -152,15 +157,45 @@ def evaluate_slot_reads(
     )
 
 
-def _slots_in_flight(coordinator: Any) -> set[int]:
-    """Return slots this entry has an operation in flight for."""
+def _slots_in_flight(coordinator: Any, keymaster_entry_id: str) -> set[int]:
+    """Return slots an operation of any entry is running for on this lock.
+
+    A clear left unconfirmed keeps only a local token, not a running
+    operation, so its slot is still reconciled from the fresh read.
+    """
     overrides = getattr(coordinator, "event_overrides", None)
+    pending = getattr(overrides, "_slot_operations_pending", None)
     slots: set[int] = set()
-    for name in ("_slot_operations_pending", "_pending_fences"):
-        pending = getattr(overrides, name, None)
-        if isinstance(pending, dict):
-            slots.update(slot for slot, value in pending.items() if value)
+    if isinstance(pending, dict):
+        slots.update(slot for slot, count in pending.items() if count)
+    domain_data = getattr(coordinator.hass, "data", {}).get(DOMAIN)
+    locks = domain_data.get(_LOCKS_KEY) if isinstance(domain_data, dict) else None
+    for (lock_entry_id, slot), state in (locks or {}).items():
+        if lock_entry_id == keymaster_entry_id and (
+            state.claims or state.lock.locked()
+        ):
+            slots.add(slot)
     return slots
+
+
+async def _release_confirmed_clears(
+    coordinator: Any, fences: list[dict[str, Any]], resolved: tuple[str, ...]
+) -> None:
+    """Drop the local pending-clear token of each slot whose clear was confirmed."""
+    overrides = getattr(coordinator, "event_overrides", None)
+    if overrides is None:
+        return
+    slots = {
+        fence["slot"]
+        for fence in fences
+        if fence["fence_id"] in resolved and fence["fence_type"] == "pending_clear"
+    }
+    async with overrides._lock:
+        for slot in slots:
+            if slot in overrides._pending_clear_slots and not (
+                overrides._slot_operations_pending.get(slot)
+            ):
+                overrides.release_pending_clear_slot(slot)
 
 
 def _stale_fences(

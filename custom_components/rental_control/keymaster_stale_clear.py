@@ -7,15 +7,15 @@ a slot no current reservation stands for, the protected path still needs
 a ledger owner bound to that slot to carry the pending-clear fence. The
 slot's persisted mapping may name an unrelated reservation, so the
 carrier is chosen from what a fresh read of the verified lock shows in
-the slot instead. The read is the truth for that slot: only the code it
-presents can be protected there, so an owner bound to the slot for any
-other code is stale bookkeeping and never keeps the slot. Every owner of
-the presented code must belong to this entry, and none may be a stay in
-progress (an operator may override only the occupying stay's PIN), unless
-that stay is bound elsewhere and the same fresh read shows its code in
-another managed slot: removing this slot's duplicate leaves the guest's
-own copy in place. Future and ended stays never keep a slot the plan
-clears. Nothing is written here; refusals are returned as reason codes.
+the slot instead. Every owner of the presented code and every owner
+bound to the slot must belong to this entry, and none may be a stay in
+progress: an operator may override the occupying stay's PIN, and that
+override may not be recorded yet. A stay in progress that owns the code
+but is bound to another slot only allows the clear when the same fresh
+read shows the code in its own slot too: removing this slot's duplicate
+leaves the guest's own copy in place. Future and ended stays never keep
+a slot the plan clears. Nothing is written here; refusals are returned
+as reason codes.
 """
 
 from __future__ import annotations
@@ -124,6 +124,8 @@ def stale_clear_carrier(
             return None, "slot_owner_other_entry"
         if is_forced_release_hold(owner.identity_key):
             return None, "owner_held"
+        if _protects_slot(owner.identity_key, current_keys, planned):
+            return None, "slot_owner_current"
     return _carrier(inputs, rc_entry_id, slot, observed, bound, planned)
 
 

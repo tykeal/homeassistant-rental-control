@@ -145,14 +145,14 @@ async def test_field_a_stale_copy_is_cleared_beside_a_current_one(
     assert store.loaded_result.state is ProtectionLoadState.VALID_V2
 
 
-async def _field_b(hass, tmp_path: Path):
+async def _field_b(hass, tmp_path: Path, claimant: str = "ended-stay"):
     """Entry B: slot 16 read empty is still claimed by a stale sighting.
 
     The same PIN is shown in slot 19 for the current stay, so the claim
     to slot 16 is disproved by that slot's read.
     """
     owners = [
-        ("5284", _owner("ended-stay", 16, observed=True)),
+        ("5284", _owner(claimant, 16, observed=True)),
         ("5284", _owner(_CURRENT, 19, observed=True)),
         ("6396", _lockless(_NEW, None, None)),
     ]
@@ -162,16 +162,20 @@ async def _field_b(hass, tmp_path: Path):
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize("claimant", ["ended-stay", f"{_ALIAS}16"])
 async def test_field_b_disproved_claim_frees_the_planned_slot(
-    hass, tmp_path: Path
+    hass, tmp_path: Path, claimant: str
 ) -> None:
-    """The stale sighting is dropped, slot 16 is written, the conflict ends."""
-    coordinator, store, allocator, lock = await _field_b(hass, tmp_path)
+    """The stale sighting is dropped, slot 16 is written, the conflict ends.
+
+    The stale claim may be an ended stay's or an observed alias's.
+    """
+    coordinator, store, allocator, lock = await _field_b(hass, tmp_path, claimant)
     assert await _relocate(coordinator, _NEW, 16) == "target_claimed"
 
     assert await async_reconcile_slot_reads(coordinator, _RC_ENTRY_ID) is None
 
-    assert _owners(store)["ended-stay"] == (16, False)
+    assert _owners(store)[claimant] == (16, False)
     assert _owners(store)[_CURRENT] == (19, True)
     await _settled(coordinator, store)
     assert await _relocate(coordinator, _NEW, 16) is None
@@ -182,7 +186,7 @@ async def test_field_b_disproved_claim_frees_the_planned_slot(
     for _ in range(3):
         report = await allocator.async_sweep(_observation(hass, lock), {_CURRENT, _NEW})
         released |= {item.identity_key for item in report.released}
-    assert released == {"ended-stay"}
+    assert released == {claimant}
     record = allocator._registry.record_for_identity(_CURRENT)
     assert [owner.identity_key for owner in record.owners] == [_CURRENT]
     assert lock.pins == {16: "6396", 19: "5284"}
@@ -261,11 +265,20 @@ def _fence_types(store: Any) -> list[tuple[str, int]]:
 async def test_field_c_empty_slot_releases_its_waiting_stays(
     hass, tmp_path: Path
 ) -> None:
-    """Slot 19 read empty confirms its clear; all three stays are written."""
+    """Slot 19 read empty confirms its clear; all three stays are written.
+
+    A clear left unconfirmed keeps only a local token, which the confirmed
+    clear releases too.
+    """
     coordinator, store, allocator, _lock = await _field_c(hass, tmp_path)
+    overrides = coordinator.event_overrides
+    overrides._pending_fences[19] = overrides._pending_clear_slots[19] = "unconfirmed"
     assert await _relocate(coordinator, "stay-b", 18) == "source_pending_clear"
 
     assert await async_reconcile_slot_reads(coordinator, _RC_ENTRY_ID) is None
+
+    assert 19 not in overrides._pending_fences
+    assert 19 not in overrides._pending_clear_slots
 
     assert _fence_types(store) == [("allocation", 19)]
     assert [
@@ -311,7 +324,7 @@ async def test_unproven_slot_keeps_its_bookkeeping(
             data={**entry.data, CONF_EXCLUDED_SLOTS: [{"slot": 19, "reason": "x"}]},
         )
     elif condition == "in_flight":
-        coordinator.event_overrides._pending_fences[19] = "operation-in-flight"
+        coordinator.event_overrides._slot_operations_pending[19] = 1
     else:
         monkeypatch.setattr(
             cycle_requests, "verified_observation_identity", lambda *_args: None
