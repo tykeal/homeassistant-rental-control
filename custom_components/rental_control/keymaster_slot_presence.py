@@ -8,28 +8,37 @@ holds that code, and its ``active`` sensor whether the slot opens the lock
 now, use limits and access windows included. ``Synced`` may be set before
 the lock confirms a write, and a masked lock read falls back to the
 configured PIN, so the PIN text must also report the lock's last read
-showing the slot in use with a readable code. Only all of these together
-show that a guest can use the slot's PIN; anything unresolved counts as
-unconfirmed.
+showing the slot in use with a readable code, and Keymaster must not flag
+the slot masked. For a while after a write Keymaster keeps the configured
+PIN and ``Synced`` even when the lock returns another code, so the PIN
+text and sync state must also have settled well past that grace period.
+Only all of these together show that a guest can use the slot's PIN;
+anything unresolved counts as unconfirmed.
 """
 
 from __future__ import annotations
 
+from datetime import datetime
+from datetime import timedelta
 from typing import Any
 from typing import Final
 
 from homeassistant.core import HomeAssistant
+from homeassistant.util import dt as dt_util
 from homeassistant.util import slugify
 
 from .keymaster_identity import CapabilityIdentity
 from .keymaster_identity import CapabilityRegistryIndex
 from .keymaster_identity import resolve_capability_identity
+from .keymaster_masked_slots import slot_is_masked
 
 _LIVE_STATES: Final = (
     ("binary_sensor", "active", "on"),
     ("sensor", "synced", "Synced"),
     ("text", "pin", None),
 )
+# Keymaster's post-write grace is 60 seconds; wait well past it.
+_SETTLED: Final = timedelta(minutes=5)
 
 
 def lock_confirms_slot(
@@ -40,7 +49,10 @@ def lock_confirms_slot(
     registry_index: CapabilityRegistryIndex | None = None,
 ) -> bool:
     """Return whether Keymaster reports the slot's PIN read live on the lock."""
+    if slot_is_masked(hass, keymaster_entry_id, slot):
+        return False
     index = registry_index or CapabilityRegistryIndex.build(hass)
+    settled_before = dt_util.utcnow() - _SETTLED
     for domain, name, expected in _LIVE_STATES:
         key = f"{domain}.code_slots:{slot}.{name}"
         identity = CapabilityIdentity(
@@ -60,7 +72,15 @@ def lock_confirms_slot(
         )
         if state is None or not _confirms(state, expected):
             return False
+        if domain != "binary_sensor" and not _settled(state, settled_before):
+            return False
     return True
+
+
+def _settled(state: Any, settled_before: datetime) -> bool:
+    """Return whether a state and its attributes last changed long enough ago."""
+    updated = getattr(state, "last_updated", None)
+    return isinstance(updated, datetime) and updated <= settled_before
 
 
 def _confirms(state: Any, expected: str | None) -> bool:

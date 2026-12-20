@@ -23,6 +23,7 @@ from homeassistant.util import slugify
 import pytest
 
 from custom_components.rental_control import event_overrides as overrides_module
+from custom_components.rental_control import keymaster_slot_presence
 from custom_components.rental_control.allocator.models import ProtectionLoadState
 from custom_components.rental_control.allocator.registry_mutation import (
     async_commit_staged_registry,
@@ -54,6 +55,7 @@ _PLANNED = _SLOT + 2
 _ALIAS = f"{_PAST}:observed:{_RC_ENTRY_ID}:{_KM_ENTRY_ID}:{_PLANNED}"
 _OWN_CODE = "6043"
 _DAY = timedelta(days=1)
+_HOUR = timedelta(hours=1)
 _LIVE = {"active": "on", "synced": "Synced", "in_use": True, "unreadable": False}
 _BOTH = {_STAY: _PLANNED, _PAST: _PLANNED}
 _OPEN = {"enabled_state": "on", "use_date_range_state": "off"}
@@ -128,6 +130,13 @@ async def _layout(
             "in_use": read_live.get("in_use"),
             "pin_unreadable": read_live.get("unreadable"),
         },
+        timestamp=_since(read_live),
+    )
+    masked = frozenset({_PLANNED} if read_live.get("masked") else ())
+    monkeypatch.setattr(
+        keymaster_slot_presence,
+        "slot_is_masked",
+        lambda _hass, _entry, slot: slot in masked,
     )
     calls: list[int] = []
     monkeypatch.setattr(
@@ -147,7 +156,13 @@ def _report_live(hass, live: dict[str, Any]) -> None:
             f"{_KM_ENTRY_ID}_{slugify(key)}",
             config_entry=km_entry,
         )
-        hass.states.async_set(entry.entity_id, live[name])
+        hass.states.async_set(entry.entity_id, live[name], timestamp=_since(live))
+
+
+def _since(live: dict[str, Any]) -> float:
+    """Return when the slot's Keymaster states last changed."""
+    age: timedelta = live.get("age", 2 * _HOUR)
+    return (datetime.now(UTC) - age).timestamp()
 
 
 async def _clear(coordinator, slots: dict[str, int]):
@@ -306,6 +321,8 @@ async def test_applied_plan_clears_the_duplicate_once(
         (_STALE_CODE, False, _BOTH, _OPEN, None),
         (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "unreadable": True}),
         (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "in_use": None}),
+        (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "masked": True}),
+        (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "age": timedelta(seconds=30)}),
     ],
     ids=[
         "absent",
@@ -321,6 +338,8 @@ async def test_applied_plan_clears_the_duplicate_once(
         "no_live_sensors",
         "masked",
         "occupancy_unconfirmed",
+        "flagged_masked",
+        "just_written",
     ],
 )
 async def test_unproven_duplicate_is_kept(
