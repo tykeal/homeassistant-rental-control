@@ -28,6 +28,8 @@ from .allocator.associations import AssociationTuple
 from .allocator.registry import is_observed_alias
 from .allocator.registry_safety_models import validate_pending_fence
 from .allocator.reissue_holds import is_forced_release_hold
+from .const import CONF_MAX_EVENTS
+from .const import CONF_START_SLOT
 from .coordinator_helpers import slot_exclusions
 from .helpers import is_cleared_keymaster_text_state
 from .keymaster_identity import CapabilityIdentity
@@ -68,14 +70,28 @@ def rc_entry_id_of(coordinator: Any) -> str | None:
     return entry_id if isinstance(entry_id, str) and entry_id else None
 
 
-def in_managed_range(coordinator: Any, slot: int) -> bool:
-    """Return whether the slot is one the entry manages and may reset."""
-    start = getattr(coordinator, "start_slot", None)
-    count = getattr(coordinator, "max_events", None)
-    rc_entry_id = rc_entry_id_of(coordinator)
-    if not isinstance(start, int) or not isinstance(count, int) or not rc_entry_id:
+def _within(start: Any, count: Any, slot: int) -> bool:
+    """Return whether ``slot`` lies in the range ``start`` spans ``count``."""
+    try:
+        first, size = int(str(start)), int(str(count))
+    except ValueError:
         return False
-    if not start <= slot < start + count:
+    return first <= slot < first + size
+
+
+def in_managed_range(coordinator: Any, slot: int) -> bool:
+    """Return whether the slot is one the entry manages and may reset.
+
+    The slot must lie in both the coordinator's range and the one the
+    live config entry holds, which an options change publishes first.
+    """
+    rc_entry_id = rc_entry_id_of(coordinator)
+    config_entry = getattr(coordinator, "config_entry", None)
+    data = getattr(config_entry, "data", None) or {}
+    if not rc_entry_id or not (
+        _within(coordinator.start_slot, coordinator.max_events, slot)
+        and _within(data.get(CONF_START_SLOT), data.get(CONF_MAX_EVENTS), slot)
+    ):
         return False
     return slot not in slot_exclusions.load(coordinator.hass, rc_entry_id)
 

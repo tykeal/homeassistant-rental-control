@@ -22,6 +22,7 @@ from custom_components.rental_control.allocator.registry_mutation import (
 )
 from custom_components.rental_control.allocator.registry_mutation import clone_allocator
 from custom_components.rental_control.const import CONF_EXCLUDED_SLOTS
+from custom_components.rental_control.const import CONF_START_SLOT
 from custom_components.rental_control.event_overrides_helpers import shell_apply_clear
 from custom_components.rental_control.event_overrides_helpers.shell_apply_clear import (
     clear_owner_arguments,
@@ -276,21 +277,26 @@ async def _expired(hass, tmp_path: Path, monkeypatch):
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize(
+    "change",
+    [
+        {CONF_EXCLUDED_SLOTS: [{"slot": _SLOT, "reason": "x"}]},
+        # The options flow saves a new range before the coordinator loads it.
+        {CONF_START_SLOT: _SLOT + 1},
+    ],
+)
 async def test_slot_excluded_while_the_clear_is_fenced_is_not_reset(
-    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: dict
 ) -> None:
     """The managed range is rechecked right before the reset is sent."""
     coordinator, lock, _ids, calls = await _expired(hass, tmp_path, monkeypatch)
     prepare = shell_apply_clear._expired_clear_intent
 
     async def exclude_then(*args):
-        """Exclude the slot while the clear's fence is prepared."""
+        """Take the slot out of the range while the clear's fence is prepared."""
         intent = await prepare(*args)
         entry = coordinator.config_entry
-        hass.config_entries.async_update_entry(
-            entry,
-            data={**entry.data, CONF_EXCLUDED_SLOTS: [{"slot": _SLOT, "reason": "x"}]},
-        )
+        hass.config_entries.async_update_entry(entry, data={**entry.data, **change})
         return intent
 
     monkeypatch.setattr(shell_apply_clear, "_expired_clear_intent", exclude_then)
@@ -380,3 +386,34 @@ async def test_reset_is_not_sent_once_another_lock_is_selected(
     assert not reset.is_current()
     assert expired_slot_reset(coordinator, _SLOT) is None
     assert calls == [] and lock.pins[_SLOT] == _STALE_CODE
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_unfenced_reset_left_pending_once_slot_leaves_range(
+    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without a fence, the slot is freed only while the reset still stands."""
+    neighbor = replace(_owner("neighbor-booking", _SLOT), entry_id="neighbor-rc")
+    coordinator, _store, _allocator, lock, ids = await _setup(
+        hass, tmp_path, [(_STALE_CODE, neighbor)]
+    )
+    calls: list[int] = []
+    reset = _reset_slot(hass, ids, lock, calls)
+
+    async def reset_then_exclude(*args, **kwargs):
+        """Reset the slot, then exclude it before the result is applied."""
+        result = await reset(*args, **kwargs)
+        entry = coordinator.config_entry
+        excluded = [{"slot": _SLOT, "reason": "x"}]
+        hass.config_entries.async_update_entry(
+            entry, data={**entry.data, CONF_EXCLUDED_SLOTS: excluded}
+        )
+        return result
+
+    monkeypatch.setattr(overrides_module, "async_fire_clear_code", reset_then_exclude)
+    result = await coordinator.event_overrides._apply_clear(
+        coordinator, _SLOT, preflight_read=True, expired=True
+    )
+
+    assert calls == [_SLOT] and result.unconfirmed
+    assert _SLOT in coordinator.event_overrides._pending_clear_slots

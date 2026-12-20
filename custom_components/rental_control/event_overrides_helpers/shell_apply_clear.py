@@ -154,10 +154,11 @@ async def _apply_expired_clear(
     await _set_pending_clear(self, slot, operation_id)
     # The fence only records the clear for release bookkeeping; the reset
     # itself is sent through the lifecycle so no store check can refuse it.
-    result = await _dispatch_clear(
-        self, coordinator, slot, None, _in_range_only(coordinator, reset)
+    guarded = _in_range_only(coordinator, reset)
+    result = await _dispatch_clear(self, coordinator, slot, None, guarded)
+    return await _apply_clear_result(
+        self, slot, operation_id, fenced, result, current=guarded
     )
-    return await _apply_clear_result(self, slot, operation_id, fenced, result)
 
 
 def _in_range_only(coordinator: Any, intent: Any) -> Any:
@@ -295,16 +296,23 @@ async def _apply_clear_result(
     operation_id: str,
     intent: Any,
     result: Any,
+    *,
+    current: Any = None,
 ) -> Any:
-    """Apply clear evidence while retaining the pending fence on uncertainty."""
+    """Apply clear evidence while retaining the pending fence on uncertainty.
+
+    ``current`` is a further dispatch target that must still stand, as
+    the intent must, whenever the slot's local state is changed.
+    """
+    checks = [item for item in (intent, current) if item is not None]
     async with self._lock:
-        if intent is not None and (
-            not await intent.async_is_current(allow_native_empty_text=True)
-            or not _reservation_allows_clear(intent)
-        ):
-            return self._operation_result_type(
-                kind="clear", slot=slot, unconfirmed=True
-            )
+        for check in checks:
+            if not await check.async_is_current(
+                allow_native_empty_text=True
+            ) or not _reservation_allows_clear(check):
+                return self._operation_result_type(
+                    kind="clear", slot=slot, unconfirmed=True
+                )
         if self._pending_fences.get(slot) != operation_id:
             self._logger.warning(
                 "Stale clear token for slot %d (expected %s, got %s)",
@@ -328,8 +336,8 @@ async def _apply_clear_result(
     if intent is not None and not await async_resolve_verified_clear_fence(intent):
         return self._operation_result_type(kind="clear", slot=slot, unconfirmed=True)
     async with self._lock:
-        if self._pending_fences.get(slot) != operation_id or not (
-            _reservation_allows_clear(intent)
+        if self._pending_fences.get(slot) != operation_id or not all(
+            map(_reservation_allows_clear, [intent, *checks])
         ):
             return self._operation_result_type(
                 kind="clear", slot=slot, unconfirmed=True
