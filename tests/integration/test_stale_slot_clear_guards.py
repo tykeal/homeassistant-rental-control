@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Andrew Grimberg <tykeal@bardicgrove.org>
 # SPDX-License-Identifier: Apache-2.0
-"""Guards on clearing a slot planned for no reservation."""
+"""Owner release after clearing a slot planned for no reservation."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
+from homeassistant.helpers import entity_registry as er
 import pytest
 
 from custom_components.rental_control import event_overrides as overrides_module
@@ -20,6 +21,9 @@ from custom_components.rental_control.allocator.registry_mutation import (
     async_commit_staged_registry,
 )
 from custom_components.rental_control.allocator.registry_mutation import clone_allocator
+from custom_components.rental_control.const import CONF_EXCLUDED_SLOTS
+from custom_components.rental_control.const import CONF_START_SLOT
+from custom_components.rental_control.event_overrides_helpers import shell_apply_clear
 from custom_components.rental_control.event_overrides_helpers.shell_apply_clear import (
     clear_owner_arguments,
 )
@@ -29,6 +33,7 @@ from custom_components.rental_control.keymaster_operations import (
 from custom_components.rental_control.keymaster_owner_relocation import (
     async_relocate_owner_for_planned_set,
 )
+from custom_components.rental_control.keymaster_stale_clear import expired_slot_reset
 
 from tests.integration.test_owner_slot_relocation import _set_properties
 from tests.integration.test_stale_slot_clear import _KM_ENTRY_ID
@@ -45,7 +50,6 @@ from tests.integration.test_stale_slot_clear import _setup
 _ENDED = "ended-booking"
 _NEXT = "next-booking"
 _NEXT_CODE = "7395"
-_CURRENT_ALIAS = f"current-booking:observed:{_RC_ENTRY_ID}:{_KM_ENTRY_ID}:{_SLOT}"
 
 
 async def _hand_slot_to_next(allocator, code: str) -> None:
@@ -63,8 +67,8 @@ async def _hand_slot_to_next(allocator, code: str) -> None:
     assert added.state is ProtectionLoadState.VALID_V2
 
 
-async def _clear(hass, tmp_path: Path, monkeypatch, owners, planned, current):
-    """Clear slot 16 as planned for no reservation; return result and resets."""
+async def _clear(hass, tmp_path: Path, monkeypatch, owners):
+    """Clear expired slot 16; return result and resets."""
     coordinator, store, allocator, lock, entity_ids = await _setup(
         hass, tmp_path, owners
     )
@@ -78,83 +82,9 @@ async def _clear(hass, tmp_path: Path, monkeypatch, owners, planned, current):
         coordinator,
         _SLOT,
         preflight_read=True,
-        owner_identity_key=planned,
-        current_keys=frozenset(current),
+        expired=True,
     )
     return coordinator, allocator, lock, result, calls
-
-
-@pytest.mark.usefixtures("enable_custom_integrations")
-@pytest.mark.parametrize(
-    ("alias_current", "planned_current"),
-    [(True, False), (False, True), (False, False)],
-)
-async def test_planned_owner_clear_still_keeps_in_stay_alias(
-    hass,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    alias_current: bool,
-    planned_current: bool,
-) -> None:
-    """A slot's own planned owner clears it unless a current alias holds it.
-
-    The plan decides for the planned owner itself, as before, but an
-    operator's code recorded for a current stay is never cleared.
-    """
-    owners = [
-        (_STALE_CODE, _owner(_ENDED, _SLOT)),
-        (_STALE_CODE, _owner(_CURRENT_ALIAS, _SLOT)),
-    ]
-    current = {"current-booking"} if alias_current else set()
-    current |= {_ENDED} if planned_current else set()
-    coordinator, _allocator, lock, result, calls = await _clear(
-        hass, tmp_path, monkeypatch, owners, _ENDED, current
-    )
-
-    refusals = coordinator.event_overrides._set_refusals
-    if alias_current:
-        assert result.unconfirmed and calls == [] and lock.pins[_SLOT]
-        assert refusals[(_SLOT, "clear")] == "code_owner_current"
-    else:
-        assert result.confirmed and calls == [_SLOT]
-        assert (_SLOT, "clear") not in refusals
-
-
-@pytest.mark.usefixtures("enable_custom_integrations")
-async def test_planned_owner_clear_keeps_other_current_owner_code(
-    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Only the planned owner is left to the plan; other current owners win."""
-    owners = [
-        (_STALE_CODE, _owner(_ENDED, _SLOT)),
-        (_STALE_CODE, _owner("current-guest", None)),
-    ]
-    coordinator, _allocator, lock, result, calls = await _clear(
-        hass, tmp_path, monkeypatch, owners, _ENDED, {"current-guest"}
-    )
-
-    assert result.unconfirmed and calls == [] and lock.pins[_SLOT] == _STALE_CODE
-    refusals = coordinator.event_overrides._set_refusals
-    assert refusals[(_SLOT, "clear")] == "code_owner_current"
-
-
-@pytest.mark.usefixtures("enable_custom_integrations")
-@pytest.mark.parametrize("planned", [None, _ENDED])
-async def test_other_entry_bound_to_slot_blocks_clear(
-    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, planned: str | None
-) -> None:
-    """Another entry's record bound to the slot, even for another code, wins."""
-    neighbor = replace(_owner("neighbor-booking", _SLOT), entry_id="neighbor-rc")
-    owners = [*_field_owners(), ("2604", neighbor)]
-    if planned:
-        owners.append(("3388", _owner(planned, _SLOT)))
-    coordinator, _allocator, lock, result, calls = await _clear(
-        hass, tmp_path, monkeypatch, owners, planned, set()
-    )
-
-    assert result.unconfirmed and calls == [] and lock.pins[_SLOT] == _STALE_CODE
-    refusals = coordinator.event_overrides._set_refusals
-    assert refusals[(_SLOT, "clear")] == "slot_owner_other_entry"
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
@@ -166,9 +96,9 @@ async def test_clear_carrier_outlasts_sibling_still_shown_elsewhere(
     Its confirmed clear is that sibling's release proof, so releasing the
     carrier first would strand the sibling once its code disappears.
     """
-    owners = [*_field_owners(), ("6043", _owner("moved-booking", _SLOT))]
+    owners = [*_field_owners(), ("6043", _owner("shifted-booking", _SLOT))]
     _coordinator, allocator, lock, result, calls = await _clear(
-        hass, tmp_path, monkeypatch, owners, None, set()
+        hass, tmp_path, monkeypatch, owners
     )
     assert result.confirmed and calls == [_SLOT]
     lock.pins[_SLOT + 1] = "6043"
@@ -176,12 +106,12 @@ async def test_clear_carrier_outlasts_sibling_still_shown_elsewhere(
     for _ in range(3):
         await allocator.async_sweep(_observation(hass, lock), set())
         assert allocator._registry.code_for_identity(_REMOVED) == _STALE_CODE
-    assert allocator._registry.code_for_identity("moved-booking") == "6043"
+    assert allocator._registry.code_for_identity("shifted-booking") == "6043"
 
     del lock.pins[_SLOT + 1]
     for _ in range(3):
         await allocator.async_sweep(_observation(hass, lock), set())
-    for identity in (_REMOVED, "moved-booking"):
+    for identity in (_REMOVED, "shifted-booking"):
         assert allocator._registry.code_for_identity(identity) is None
 
 
@@ -198,10 +128,10 @@ async def test_relocated_carrier_still_proves_sibling_release(
     """
     owners = [
         (_STALE_CODE, _owner(_REMOVED, _SLOT)),
-        ("6043", _owner("moved-booking", _SLOT)),
+        ("6043", _owner("shifted-booking", _SLOT)),
     ]
     coordinator, allocator, lock, result, calls = await _clear(
-        hass, tmp_path, monkeypatch, owners, None, set()
+        hass, tmp_path, monkeypatch, owners
     )
     assert result.confirmed and calls == [_SLOT]
     lock.pins[_SLOT + 1] = "6043"
@@ -215,16 +145,16 @@ async def test_relocated_carrier_still_proves_sibling_release(
     )
     assert allocator._registry.record_for_identity(_REMOVED).owners[0].slot == moved
 
-    active = {"moved-booking"} if sibling_active else set()
+    active = {"shifted-booking"} if sibling_active else set()
     for _ in range(3):
         await allocator.async_sweep(_observation(hass, lock), active)
         assert allocator._registry.code_for_identity(_REMOVED) == _STALE_CODE
-    assert allocator._registry.code_for_identity("moved-booking") == "6043"
+    assert allocator._registry.code_for_identity("shifted-booking") == "6043"
 
     del lock.pins[_SLOT + 1]
     for _ in range(4):
         await allocator.async_sweep(_observation(hass, lock), set())
-    for identity in (_REMOVED, "moved-booking"):
+    for identity in (_REMOVED, "shifted-booking"):
         assert allocator._registry.code_for_identity(identity) is None
 
 
@@ -255,7 +185,7 @@ async def test_listed_ended_stay_does_not_keep_its_operator_code(
         hass, tmp_path, owners
     )
     arguments = clear_owner_arguments(coordinator, action, {"listed-ended": listed})
-    assert arguments["current_keys"] == frozenset()
+    assert arguments["expired"] is True
     calls: list[int] = []
     monkeypatch.setattr(
         overrides_module,
@@ -283,7 +213,7 @@ async def test_cleared_slot_reused_for_same_code_releases_stale_booking(
         (_STALE_CODE, _owner(_ENDED, _SLOT)),
     ]
     _coordinator, allocator, lock, result, _calls = await _clear(
-        hass, tmp_path, monkeypatch, owners, None, set()
+        hass, tmp_path, monkeypatch, owners
     )
     assert result.confirmed
     await allocator.async_sweep(_observation(hass, lock), set())
@@ -309,7 +239,7 @@ async def test_fenced_next_guest_does_not_keep_old_clear_carrier(
         (_STALE_CODE, _owner(_ENDED, _SLOT)),
     ]
     _coordinator, allocator, lock, result, _calls = await _clear(
-        hass, tmp_path, monkeypatch, owners, None, set()
+        hass, tmp_path, monkeypatch, owners
     )
     assert result.confirmed
     await allocator.async_sweep(_observation(hass, lock), set())
@@ -330,3 +260,129 @@ async def test_fenced_next_guest_does_not_keep_old_clear_carrier(
     assert registry.code_for_identity(_ENDED) is None
     assert registry.code_for_identity(_REMOVED) is None
     assert registry.code_for_identity(_NEXT) == _NEXT_CODE
+
+
+async def _expired(hass, tmp_path: Path, monkeypatch):
+    """Set up expired slot 16 with a recording reset; return its parts."""
+    coordinator, _store, _allocator, lock, entity_ids = await _setup(
+        hass, tmp_path, _field_owners()
+    )
+    calls: list[int] = []
+    monkeypatch.setattr(
+        overrides_module,
+        "async_fire_clear_code",
+        _reset_slot(hass, entity_ids, lock, calls),
+    )
+    return coordinator, lock, entity_ids, calls
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize(
+    "change",
+    [
+        {CONF_EXCLUDED_SLOTS: [{"slot": _SLOT, "reason": "x"}]},
+        # The options flow saves a new range before the coordinator loads it.
+        {CONF_START_SLOT: _SLOT + 1},
+    ],
+)
+async def test_slot_excluded_while_the_clear_is_fenced_is_not_reset(
+    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: dict
+) -> None:
+    """The managed range is rechecked right before the reset is sent."""
+    coordinator, lock, _ids, calls = await _expired(hass, tmp_path, monkeypatch)
+    prepare = shell_apply_clear._expired_clear_intent
+
+    async def exclude_then(*args):
+        """Take the slot out of the range while the clear's fence is prepared."""
+        intent = await prepare(*args)
+        entry = coordinator.config_entry
+        hass.config_entries.async_update_entry(entry, data={**entry.data, **change})
+        return intent
+
+    monkeypatch.setattr(shell_apply_clear, "_expired_clear_intent", exclude_then)
+    result = await coordinator.event_overrides._apply_clear(
+        coordinator, _SLOT, preflight_read=True, expired=True
+    )
+
+    assert result.unconfirmed and calls == [] and lock.pins[_SLOT] == _STALE_CODE
+    refusals = coordinator.event_overrides._set_refusals
+    assert refusals[(_SLOT, "clear")] == "target_unmanaged"
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_misaddressed_reset_entity_is_never_pressed(
+    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reset entity no longer this slot's own is not addressed."""
+    coordinator, lock, ids, calls = await _expired(hass, tmp_path, monkeypatch)
+    er.async_get(hass).async_update_entity(
+        ids[f"button.code_slots:{_SLOT}.reset"],
+        disabled_by=er.RegistryEntryDisabler.USER,
+    )
+
+    assert expired_slot_reset(coordinator, _SLOT) is None
+    result = await coordinator.event_overrides._apply_clear(
+        coordinator, _SLOT, preflight_read=True, expired=True
+    )
+
+    assert result.unconfirmed and calls == [] and lock.pins[_SLOT] == _STALE_CODE
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize(
+    ("observable", "lingering"), [(True, False), (False, False), (False, True)]
+)
+async def test_expired_reset_through_the_real_dispatcher(
+    hass, tmp_path: Path, observable: bool, lingering: bool
+) -> None:
+    """The reset is confirmed only from an observable empty name and PIN.
+
+    No owner of this entry is bound to the slot, so no fence carries it.
+    """
+    neighbor = replace(_owner("neighbor-booking", _SLOT), entry_id="neighbor-rc")
+    coordinator, _store, _allocator, _lock, ids = await _setup(
+        hass, tmp_path, [(_STALE_CODE, neighbor)]
+    )
+    pressed: list[str] = []
+
+    async def press(call) -> None:
+        """Empty the slot like Keymaster's reset, maybe leaving it unread."""
+        pressed.append(call.data["entity_id"])
+        if not lingering:
+            hass.states.async_set(ids[f"text.code_slots:{_SLOT}.name"], "")
+        attributes = {} if observable or lingering else {"restored": True}
+        hass.states.async_set(ids[f"text.code_slots:{_SLOT}.pin"], "", attributes)
+
+    async def set_value(call) -> None:
+        """Clear the lingering name; the PIN turns unreadable meanwhile."""
+        hass.states.async_set(call.data["entity_id"], call.data["value"])
+        pin = ids[f"text.code_slots:{_SLOT}.pin"]
+        hass.states.async_set(pin, "", {"restored": True})
+
+    hass.services.async_register("button", "press", press)
+    hass.services.async_register("text", "set_value", set_value)
+
+    result = await coordinator.event_overrides._apply_clear(
+        coordinator, _SLOT, preflight_read=True, expired=True
+    )
+
+    assert pressed == [ids[f"button.code_slots:{_SLOT}.reset"]]
+    assert result.confirmed is observable
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_reset_is_not_sent_once_another_lock_is_selected(
+    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Selecting another lock mid-clear stops the reset on the old one."""
+    coordinator, lock, _ids, calls = await _expired(hass, tmp_path, monkeypatch)
+    reset = expired_slot_reset(coordinator, _SLOT)
+    assert reset is not None and reset.is_current()
+    entry = coordinator.config_entry
+    data = dict(entry.data)
+    key = next(k for k, v in data.items() if v == _KM_ENTRY_ID)
+    hass.config_entries.async_update_entry(entry, data={**data, key: "other-km"})
+
+    assert not reset.is_current()
+    assert expired_slot_reset(coordinator, _SLOT) is None
+    assert calls == [] and lock.pins[_SLOT] == _STALE_CODE

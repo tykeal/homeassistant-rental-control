@@ -170,7 +170,7 @@ async def test_refused_clear_raises_repair_for_overflowed_guest(hass) -> None:
     """A due guest left without a slot by a refused clear gets a Repair."""
     coordinator = _coordinator(hass)
     refusals = coordinator.event_overrides._set_refusals
-    refusals[(_SLOT, "clear")] = "code_owner_current"
+    refusals[(_SLOT, "clear")] = "capability_unavailable"
     # An earlier refused write to the slot does not mask the refused clear.
     refusals[(_SLOT, "set")] = "target_not_free"
     guests = {
@@ -195,7 +195,7 @@ async def test_refused_clear_raises_repair_for_overflowed_guest(hass) -> None:
     issue = ir.async_get(hass).async_get_issue(DOMAIN, issue_id)
     assert issue is not None and len(ir.async_get(hass).issues) == 1
     placeholders = issue.translation_placeholders or {}
-    assert placeholders.get("reason") == "clear_code_owner_current"
+    assert placeholders.get("reason") == "clear_capability_unavailable"
     refusals.clear()
     door_code_alerts.update(coordinator, plan, guests)
     assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is None

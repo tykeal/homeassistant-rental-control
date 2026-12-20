@@ -1,244 +1,301 @@
 # SPDX-FileCopyrightText: 2026 Andrew Grimberg <tykeal@bardicgrove.org>
 # SPDX-License-Identifier: Apache-2.0
-"""Choose who carries the clear of a managed slot only stale owners hold.
+"""Clear an expired managed slot unconditionally.
 
-Rental Control owns every slot of its managed range. When the plan clears
-a slot no current reservation stands for, the protected path still needs
-a ledger owner bound to that slot to carry the pending-clear fence. The
-slot's persisted mapping may name an unrelated reservation, so the
-carrier is chosen from what a fresh read of the verified lock shows in
-the slot instead. Every owner of the presented code and every owner
-bound to the slot must belong to this entry, and none may be a stay in
-progress: an operator may override the occupying stay's PIN, and that
-override may not be recorded yet. A stay in progress that owns the code
-but is bound to another slot only allows the clear when the same fresh
-read shows the code in its own slot too: removing this slot's duplicate
-leaves the guest's own copy in place. Future and ended stays never keep
-a slot the plan clears. Nothing is written here; refusals are returned
-as reason codes.
+Rental Control owns every slot of its managed range; permanent manual
+codes always live outside it. A slot the plan clears is planned for no
+current or upcoming reservation of the entry, so it is expired: its code
+is reset no matter which door code records, fences, holds or adoption
+state still stand for it. The only boundary is the managed range itself,
+minus slots the operator excluded.
+
+The reset is addressed through the entry's verified Keymaster lifecycle.
+When this entry's ledger has an owner bound to the slot, that owner's
+pending-clear fence records the clear too, and its confirmed tombstone
+lets the allocator release the slot's owners afterwards. Nothing here
+refuses because of what the slot's records say.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
-from datetime import datetime
+from dataclasses import dataclass
+from dataclasses import field
 from typing import Any
 
-from homeassistant.util import dt as dt_util
-
 from .allocator.association_references import ledger_allocation_references
-from .allocator.models import AllocationOwner
+from .allocator.associations import AssociationMode
+from .allocator.associations import AssociationTuple
 from .allocator.registry import is_observed_alias
 from .allocator.registry_safety_models import validate_pending_fence
 from .allocator.reissue_holds import is_forced_release_hold
-from .coordinator_helpers import cycle_requests
+from .const import CONF_MAX_EVENTS
+from .const import CONF_START_SLOT
 from .coordinator_helpers import slot_exclusions
-from .keymaster_operation_models import _AuthorizationInputs
-from .keymaster_runtime import coordinator_lock_key
-from .reconciliation import SlotStatus
-from .reconciliation.desired import select_eligible_reservations
+from .helpers import is_cleared_keymaster_text_state
+from .keymaster_identity import CapabilityIdentity
+from .keymaster_identity import CapabilityStatus
+from .keymaster_identity import resolve_capability_identity
+from .keymaster_identity import slot_value_observable
+from .keymaster_lifecycle_registry import get_keymaster_lifecycle
+from .keymaster_operation_models import _SERVICE_ALLOWLIST
+from .keymaster_operation_models import VerifiedOperationRejected
+
+RESET_PROPERTIES = (
+    "button.code_slots:{slot}.reset",
+    "text.code_slots:{slot}.name",
+    "text.code_slots:{slot}.pin",
+)
+# Statuses meaning the resolved entity is no longer this slot's own.
+_MISADDRESSED = frozenset(
+    (
+        CapabilityStatus.INVALID_IDENTITY,
+        CapabilityStatus.KEYMASTER_NOT_FOUND,
+        CapabilityStatus.KEYMASTER_NOT_LOADED,
+        CapabilityStatus.MISSING,
+        CapabilityStatus.AMBIGUOUS,
+        CapabilityStatus.WRONG_DOMAIN,
+        CapabilityStatus.WRONG_PLATFORM,
+        CapabilityStatus.WRONG_CONFIG_ENTRY,
+        CapabilityStatus.DISABLED,
+    )
+)
 
 
-def current_reservation_keys(
-    reservations: Iterable[Any], now: datetime
-) -> frozenset[str]:
-    """Return identities, past fingerprints included, of stays in progress.
+def rc_entry_id_of(coordinator: Any) -> str | None:
+    """Return the coordinator's Rental Control entry ID."""
+    config_entry = getattr(coordinator, "config_entry", None)
+    entry_id = getattr(config_entry, "entry_id", None) or getattr(
+        coordinator, "_entry_id", None
+    )
+    return entry_id if isinstance(entry_id, str) and entry_id else None
 
-    A listed stay whose buffered end has passed is not current, as the
-    planner drops it too, unless check-in tracking still protects it. A
-    stay whose buffered start is still ahead occupies no slot yet, so an
-    operator's PIN in a slot the plan clears is never its override.
+
+def _within(start: Any, count: Any, slot: int) -> bool:
+    """Return whether ``slot`` lies in the range ``start`` spans ``count``."""
+    try:
+        first, size = int(str(start)), int(str(count))
+    except ValueError:
+        return False
+    return first <= slot < first + size
+
+
+def in_managed_range(coordinator: Any, slot: int) -> bool:
+    """Return whether the slot is one the entry manages and may reset.
+
+    The slot must lie in both the coordinator's range and the one the
+    live config entry holds, which an options change publishes first.
     """
-    return frozenset(
-        key
-        for reservation in select_eligible_reservations(list(reservations), now=now)
-        if _in_progress(reservation, now)
-        for key in (reservation.identity_key, *reservation.fingerprint_history)
-    )
+    rc_entry_id = rc_entry_id_of(coordinator)
+    config_entry = getattr(coordinator, "config_entry", None)
+    data = getattr(config_entry, "data", None) or {}
+    if not rc_entry_id or not (
+        _within(coordinator.start_slot, coordinator.max_events, slot)
+        and _within(data.get(CONF_START_SLOT), data.get(CONF_MAX_EVENTS), slot)
+    ):
+        return False
+    return slot not in slot_exclusions.load(coordinator.hass, rc_entry_id)
 
 
-def _in_progress(reservation: Any, now: datetime) -> bool:
-    """Return whether a stay is checked in or its lock access has begun."""
-    start = getattr(reservation, "buffered_start", None) or getattr(
-        reservation, "start", None
-    )
-    return (
-        bool(getattr(reservation, "protected_active", False))
-        or not isinstance(start, datetime)
-        or dt_util.as_utc(start) <= dt_util.as_utc(now)
-    )
-
-
-def stale_clear_carrier(
-    coordinator: Any,
+def expired_clear_carrier(
+    data: dict[str, Any],
+    registry: Any,
     rc_entry_id: str,
+    keymaster_entry_id: str,
     slot: int,
-    current_keys: frozenset[str],
-    inputs: _AuthorizationInputs,
-    allocator: Any,
-    planned: str | None = None,
-) -> tuple[str | None, str | None]:
-    """Return ``(carrier identity, None)`` or ``(None, refusal reason)``.
-
-    ``planned`` is the slot's persisted owner the plan clears. Bound to the
-    slot, it carries the clear as before even while its own stay is
-    current; every other owner of the code and the slot must be stale.
-    """
-    from .keymaster_owner_fallback_evidence import _allocator_refusal
-
-    lockname = coordinator_lock_key(coordinator)
-    if lockname is None or lockname != inputs.keymaster_entry.entry_id:
-        return None, "entry_not_verified"
-    reason = _allocator_refusal(allocator, rc_entry_id)
-    if reason is not None:
-        return None, reason
-    reason, codes = _observe(coordinator, rc_entry_id, slot, inputs)
-    if reason is not None:
-        return None, reason
-    observed = codes.get(slot, "")
-    registry = allocator._registry
-    record = registry.records.get(observed) if observed else None
-    bound = sorted(
-        (
-            (item, owner)
-            for item in registry.records.values()
-            for owner in item.owners
-            if owner.lockname == lockname and owner.slot == slot
-        ),
-        key=lambda pair: pair[1].identity_key,
-    )
-    if not any(owner.identity_key == planned for _item, owner in bound):
-        planned = None
-    for owner in getattr(record, "owners", ()):
-        reason = _code_owner_refusal(owner, rc_entry_id, current_keys, planned)
-        if reason == "code_owner_current" and (
-            owner.lockname == lockname
-            and owner.slot not in (None, slot)
-            and codes.get(owner.slot) == observed
-        ):
-            continue
-        if reason is not None:
-            return None, reason
-    for _item, owner in bound:
-        if owner.entry_id != rc_entry_id:
-            return None, "slot_owner_other_entry"
-        if is_forced_release_hold(owner.identity_key):
-            return None, "owner_held"
-        if _protects_slot(owner.identity_key, current_keys, planned):
-            return None, "slot_owner_current"
-    return _carrier(inputs, rc_entry_id, slot, observed, bound, planned)
-
-
-def _observe(
-    coordinator: Any, rc_entry_id: str, slot: int, inputs: _AuthorizationInputs
-) -> tuple[str | None, dict[int, str]]:
-    """Return a refusal, or the code each readable managed slot presents."""
-    from .allocator.reissue_preview import observe_managed_slots_without_mutation
-
-    identity = cycle_requests.verified_observation_identity(
-        coordinator.hass, rc_entry_id
-    )
-    if identity != (inputs.keymaster_entry.entry_id, inputs.lifecycle.generation):
-        return "observation_not_current", {}
-    managed = observe_managed_slots_without_mutation(coordinator)
-    target = next((item for item in managed if item.slot == slot), None)
-    excluded = slot_exclusions.load(coordinator.hass, rc_entry_id)
-    if target is None or not target.managed or slot in excluded:
-        return "target_unmanaged", {}
-    if target.status is SlotStatus.UNKNOWN:
-        return "slot_unreadable", {}
-    return None, {
-        item.slot: item.actual_code
-        for item in managed
-        if item.managed
-        and item.slot not in excluded
-        and item.status is not SlotStatus.UNKNOWN
-        and item.actual_code
-    }
-
-
-def _code_owner_refusal(
-    owner: AllocationOwner,
-    rc_entry_id: str,
-    current_keys: frozenset[str],
     planned: str | None,
 ) -> str | None:
-    """Refuse when the presented code still stands for someone current."""
-    if owner.entry_id != rc_entry_id:
-        return "code_owner_other_entry"
-    if is_forced_release_hold(owner.identity_key):
-        return "owner_held"
-    if _protects_slot(owner.identity_key, current_keys, planned):
-        return "code_owner_current"
-    return None
+    """Return this entry's owner bound to the slot to carry the clear.
 
-
-def _carrier(
-    inputs: _AuthorizationInputs,
-    rc_entry_id: str,
-    slot: int,
-    code: str,
-    bound: list[tuple[Any, AllocationOwner]],
-    planned: str | None,
-) -> tuple[str | None, str | None]:
-    """Pick the stale slot owner whose fence will carry the clear."""
-    data = inputs.loaded.data
-    references: dict[str, AllocationOwner] = {}
-    for _record, owner in bound:
-        found = ledger_allocation_references(data, rc_entry_id, owner.identity_key)
-        if found is not None and found[2] == slot:
-            references[found[0]] = owner
-    fences = [
-        fence
-        for fence in data.get("pending_fences", [])
-        if validate_pending_fence(fence)
-        and fence["original_km_entry_id"] == inputs.keymaster_entry.entry_id
-        and fence["slot"] == slot
-    ]
-    if any(
-        fence["rc_entry_id"] != rc_entry_id or fence["owner_ref"] not in references
-        for fence in fences
-    ):
-        return None, "target_fenced"
-    clearing = [
-        references[fence["owner_ref"]]
-        for fence in fences
-        if fence["fence_type"] == "pending_clear"
-    ]
-    if clearing:
-        return clearing[0].identity_key, None
-    fenceable = {owner.identity_key for owner in references.values()}
+    An owner already carrying a pending clear of the slot is reused;
+    otherwise the slot's persisted owner, then an ordinary owner, is
+    preferred. None means no owner of this entry can carry it.
+    """
+    references: dict[str, str] = {}
+    for record in registry.records.values():
+        for owner in record.owners:
+            if (
+                owner.entry_id != rc_entry_id
+                or owner.lockname != keymaster_entry_id
+                or owner.slot != slot
+            ):
+                continue
+            found = ledger_allocation_references(data, rc_entry_id, owner.identity_key)
+            if found is not None and found[2] == slot:
+                references[found[0]] = owner.identity_key
+    for fence in data.get("pending_fences", []):
+        if (
+            validate_pending_fence(fence)
+            and fence["fence_type"] == "pending_clear"
+            and fence["rc_entry_id"] == rc_entry_id
+            and fence["original_km_entry_id"] == keymaster_entry_id
+            and fence["slot"] == slot
+            and fence["owner_ref"] in references
+        ):
+            return references[fence["owner_ref"]]
     ranked = sorted(
         (
-            owner.identity_key != planned,
-            is_observed_alias(owner.identity_key),
-            record.code != code,
-            owner.identity_key,
+            identity != planned,
+            is_observed_alias(identity) or is_forced_release_hold(identity),
+            identity,
         )
-        for record, owner in bound
-        if owner.identity_key in fenceable
+        for identity in references.values()
     )
-    if not ranked:
-        return None, "clear_unowned"
-    return ranked[0][3], None
+    return ranked[0][2] if ranked else None
 
 
-def _protects_slot(
-    identity_key: str, current_keys: frozenset[str], planned: str | None
-) -> bool:
-    """Return whether an owner's current stay keeps the slot's code.
+@dataclass(frozen=True, slots=True)
+class ExpiredSlotReset:
+    """Address one managed slot's reset through the verified lifecycle.
 
-    Only the planned owner itself is left to the plan; an observed alias
-    records an operator's code for its stay and protects it like any
-    other current reservation's record.
+    It quacks like a verified intent for the reset path, but carries no
+    fence: it only stays current while the entry's Keymaster lifecycle
+    generation that resolved its entities does and each entity still
+    resolves, in the live registry, to this slot's own property.
     """
-    if identity_key == planned:
-        return False
-    return _base_identity(identity_key) in current_keys
+
+    hass: Any = field(repr=False, compare=False)
+    rc_entry_id: str
+    keymaster_entry_id: str
+    generation: int
+    slot: int
+    entities: dict[str, str] = field(repr=False)
+    identities: dict[str, CapabilityIdentity] = field(repr=False)
+    dispatch_guard: Any = None
+
+    def entity_id(self, property_key: str) -> str:
+        """Return the resolved entity of one reset property."""
+        entity_id = self.entities.get(property_key)
+        if entity_id is None:
+            raise VerifiedOperationRejected("capability_not_authorized")
+        return entity_id
+
+    def _resolve(self, property_key: str) -> Any:
+        """Resolve one property's entity in the live registry."""
+        return resolve_capability_identity(self.hass, self.identities[property_key])
+
+    def _lock_still_selected(self) -> bool:
+        """Return whether the entry still selects the resolving lock."""
+        config_entry = self.hass.config_entries.async_get_entry(self.rc_entry_id)
+        data = getattr(config_entry, "data", None)
+        association = AssociationTuple.from_config(data) if data is not None else None
+        return (
+            association is not None
+            and association.mode is AssociationMode.VERIFIED
+            and association.verified_keymaster_entry_id == self.keymaster_entry_id
+        )
+
+    def is_current(self, *, allow_native_empty_text: bool = False) -> bool:
+        """Return whether the lifecycle and every entity address still stand."""
+        lifecycle = get_keymaster_lifecycle(self.hass, self.rc_entry_id)
+        if (
+            lifecycle is None
+            or lifecycle.keymaster_entry_id != self.keymaster_entry_id
+            or lifecycle.generation != self.generation
+            or not self._lock_still_selected()
+        ):
+            return False
+        for property_key, entity_id in self.entities.items():
+            resolution = self._resolve(property_key)
+            if resolution.status in _MISADDRESSED or resolution.entity_id != entity_id:
+                return False
+        return True
+
+    def _observed_values(self) -> list[str] | None:
+        """Return the slot's name and PIN states when freshly observable.
+
+        Masked, restored or otherwise unobservable values give None.
+        """
+        values: list[str] = []
+        for property_key, entity_id in self.entities.items():
+            if property_key.startswith("button."):
+                continue
+            resolution = self._resolve(property_key)
+            state = self.hass.states.get(entity_id)
+            if (
+                resolution.entity_id != entity_id
+                or not slot_value_observable(resolution)
+                or state is None
+            ):
+                return None
+            values.append(state.state)
+        return values if self.is_current() else None
+
+    def observed_empty(self) -> bool:
+        """Return whether the slot's name and PIN are freshly read as empty."""
+        values = self._observed_values()
+        return values is not None and all(map(is_cleared_keymaster_text_state, values))
+
+    async def async_is_current(self, *, allow_native_empty_text: bool = False) -> bool:
+        """Return whether the reset still addresses this slot.
+
+        Reads taken to confirm the reset must also be observable.
+        """
+        if allow_native_empty_text:
+            return self._observed_values() is not None
+        return self.is_current()
+
+    async def async_call(
+        self,
+        property_key: str,
+        service: str,
+        service_data: dict[str, Any] | None = None,
+        *,
+        pre_dispatch_guard: Any = None,
+    ) -> None:
+        """Dispatch one reset-path call to the slot's resolved entity."""
+        entity_id = self.entity_id(property_key)
+        domain = property_key.split(".", maxsplit=1)[0]
+        if service not in _SERVICE_ALLOWLIST.get(domain, frozenset()):
+            raise VerifiedOperationRejected("service_not_authorized")
+        if not self.is_current():
+            raise VerifiedOperationRejected("operation_not_current")
+        for guard in (self.dispatch_guard, pre_dispatch_guard):
+            if guard is not None and not guard():
+                raise VerifiedOperationRejected("operation_not_current")
+        await self.hass.services.async_call(
+            domain=domain,
+            service=service,
+            target={"entity_id": entity_id},
+            service_data=service_data or {},
+            blocking=True,
+        )
+        if not await self.async_is_current(allow_native_empty_text=True):
+            # The reset may have happened; report it unconfirmed for retry.
+            raise VerifiedOperationRejected("operation_invalidated_after_dispatch")
 
 
-def _base_identity(identity_key: str) -> str:
-    """Return the reservation an observed alias was recorded for."""
-    if is_observed_alias(identity_key):
-        return identity_key.split(":", 1)[0]
-    return identity_key
+def expired_slot_reset(coordinator: Any, slot: int) -> ExpiredSlotReset | None:
+    """Resolve the slot's reset entities from the verified lifecycle."""
+    rc_entry_id = rc_entry_id_of(coordinator)
+    lifecycle = (
+        get_keymaster_lifecycle(coordinator.hass, rc_entry_id) if rc_entry_id else None
+    )
+    if rc_entry_id is None or lifecycle is None:
+        return None
+    entities: dict[str, str] = {}
+    identities: dict[str, CapabilityIdentity] = {}
+    for template in RESET_PROPERTIES:
+        property_key = template.format(slot=slot)
+        resolution = lifecycle.current.get(property_key)
+        identity = getattr(resolution, "identity", None)
+        if (
+            resolution is None
+            or resolution.entity_id is None
+            or identity is None
+            or identity.slot != slot
+            or identity.keymaster_entry_id != lifecycle.keymaster_entry_id
+            or identity.generation != lifecycle.generation
+        ):
+            return None
+        entities[property_key] = resolution.entity_id
+        identities[property_key] = identity
+    reset = ExpiredSlotReset(
+        hass=coordinator.hass,
+        rc_entry_id=rc_entry_id,
+        keymaster_entry_id=lifecycle.keymaster_entry_id,
+        generation=lifecycle.generation,
+        slot=slot,
+        entities=entities,
+        identities=identities,
+    )
+    return reset if reset.is_current() else None

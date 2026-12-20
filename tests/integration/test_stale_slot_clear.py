@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Andrew Grimberg <tykeal@bardicgrove.org>
 # SPDX-License-Identifier: Apache-2.0
-"""Clear a managed slot only stale door code records stand for."""
+"""Clear an expired managed slot whatever its door code records say."""
 
 from __future__ import annotations
 
@@ -28,12 +28,14 @@ from custom_components.rental_control.allocator.registry_mutation import clone_a
 from custom_components.rental_control.allocator.singleton import get_allocator
 from custom_components.rental_control.const import CONF_EXCLUDED_SLOTS
 from custom_components.rental_control.coordinator_helpers import cycle_requests
-from custom_components.rental_control.coordinator_helpers import door_code_alerts
-from custom_components.rental_control.coordinator_helpers import slot_write_diagnostics
 from custom_components.rental_control.event_overrides_helpers.shell_apply_clear import (
     clear_owner_arguments,
 )
 from custom_components.rental_control.keymaster_lifecycle import get_keymaster_lifecycle
+from custom_components.rental_control.keymaster_operations import (
+    prepare_verified_intent,
+)
+from custom_components.rental_control.keymaster_stale_clear import RESET_PROPERTIES
 from custom_components.rental_control.util import OperationResult
 
 from tests.integration.test_owner_slot_relocation import _Lock
@@ -50,6 +52,11 @@ _FUTURE_CODE = "7395"
 _REMOVED = "removed-booking"
 _PAST_ALIAS = f"past-booking:observed:{_RC_ENTRY_ID}:{_KM_ENTRY_ID}:{_SLOT}"
 _FUTURE = "future-booking"
+_SET_PROPERTIES = (
+    "switch.code_slots:{slot}.enabled",
+    "text.code_slots:{slot}.pin",
+    "text.code_slots:{slot}.name",
+)
 
 
 def _owner(
@@ -206,10 +213,7 @@ async def test_field_stale_slot_is_cleared_released_and_reused(
         buffered_end=datetime.now(UTC) + timedelta(days=2),
     )
     arguments = clear_owner_arguments(coordinator, action, {_FUTURE: future})
-    assert arguments == {
-        "owner_identity_key": _FUTURE,
-        "current_keys": frozenset({_FUTURE}),
-    }
+    assert arguments == {"owner_identity_key": _FUTURE, "expired": True}
 
     caplog.set_level(logging.INFO)
     result = await overrides._apply_clear(
@@ -267,11 +271,11 @@ async def test_lone_stale_owner_is_released_after_its_slot_is_cleared(
     )
 
     result = await coordinator.event_overrides._apply_clear(
-        coordinator, _SLOT, preflight_read=True, current_keys=frozenset()
+        coordinator, _SLOT, preflight_read=True, expired=True
     )
     # A repeated refresh finds the slot empty and does not reset it again.
     again = await coordinator.event_overrides._apply_clear(
-        coordinator, _SLOT, preflight_read=True, current_keys=frozenset()
+        coordinator, _SLOT, preflight_read=True, expired=True
     )
     assert again.confirmed and calls == [_SLOT]
     unseen = await allocator.async_sweep(_observation(hass, lock), set())
@@ -284,88 +288,72 @@ async def test_lone_stale_owner_is_released_after_its_slot_is_cleared(
     assert store.loaded_result.state is ProtectionLoadState.VALID_V2
 
 
-@pytest.mark.usefixtures("enable_custom_integrations")
-async def test_in_stay_override_is_kept_until_the_stay_ends(
-    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog
-) -> None:
-    """An operator's PIN for the current stay is kept, then cleared after it.
+def test_slot_planned_for_a_stay_keeps_the_owner_path() -> None:
+    """A clear the plan assigns to a reservation is not an expired clear."""
+    action = SimpleNamespace(slot=_SLOT, identity_key=_FUTURE, desired_id=None)
 
-    Refusals are warned once per slot and reason and exported to
-    diagnostics and the missing-code Repair reason.
-    """
-    alias = f"current-booking:observed:{_RC_ENTRY_ID}:{_KM_ENTRY_ID}:{_SLOT}"
-    coordinator, store, _allocator, lock, entity_ids = await _setup(
-        hass, tmp_path, [("9150", _owner(alias, _SLOT))]
-    )
-    calls: list[int] = []
-    monkeypatch.setattr(
-        overrides_module,
-        "async_fire_clear_code",
-        _reset_slot(hass, entity_ids, lock, calls),
-    )
-    overrides = coordinator.event_overrides
-    caplog.set_level(logging.INFO)
+    assert clear_owner_arguments(None, action, {}) == {"owner_identity_key": _FUTURE}
 
-    for _ in range(3):
-        refused = await overrides._apply_clear(
-            coordinator,
-            _SLOT,
-            preflight_read=True,
-            owner_identity_key=_FUTURE,
-            current_keys=frozenset({"current-booking"}),
+
+async def _former_guard(hass, coordinator, lock, condition: str) -> None:
+    """Stand up a condition that used to refuse clearing the slot."""
+    if condition == "unreadable":
+        lock.unreadable.add(_SLOT)
+    elif condition == "adoption_pending":
+        allocator = get_allocator(hass)
+        assert allocator is not None
+        allocator._pending_adoption.add(_RC_ENTRY_ID)
+    elif condition in ("pending_clear", "target_fenced"):
+        owner, fence, properties = (
+            (_REMOVED, "pending_clear", RESET_PROPERTIES)
+            if condition == "pending_clear"
+            else ("next-booking", "allocation", _SET_PROPERTIES)
         )
-        assert refused.unconfirmed
-
-    assert calls == [] and lock.pins == {_SLOT: "9150"}
-    assert store.loaded_result.data["pending_fences"] == []
-    warnings = _clear_warnings(caplog)
-    assert len(warnings) == 1 and "code_owner_current" in warnings[0]
-    assert "9150" not in warnings[0]
-    rows: list[dict[str, Any]] = [{"slot": _SLOT}, {"slot": _SLOT + 1}]
-    slot_write_diagnostics.annotate(coordinator, None, rows)
-    assert [row["last_clear_refusal"] for row in rows] == ["code_owner_current", None]
-    assert door_code_alerts._reason(overrides._set_refusals, _SLOT) == (
-        "clear_code_owner_current"
-    )
-
-    cleared = await overrides._apply_clear(
-        coordinator, _SLOT, preflight_read=True, current_keys=frozenset()
-    )
-
-    assert cleared.confirmed and calls == [_SLOT]
-    assert (_SLOT, "clear") not in overrides._set_refusals
-    assert "authorized to write slot 16 (clear) again" in caplog.text
+        assert await prepare_verified_intent(
+            coordinator, _SLOT, owner, properties, fence
+        )
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
 @pytest.mark.parametrize(
-    ("condition", "reason"),
+    "condition",
     [
-        ("unreadable", "slot_unreadable"),
-        ("excluded", "target_unmanaged"),
-        ("unverified", "observation_not_current"),
-        ("current_owner", "code_owner_current"),
-        ("current_bound_owner", "slot_owner_current"),
-        ("other_entry", "code_owner_other_entry"),
+        "unreadable",
+        "adoption_pending",
+        "observation_not_current",
+        "pending_clear",
+        "target_fenced",
+        "code_owner_current",
+        "slot_owner_current",
+        "code_owner_other_entry",
+        "slot_owner_other_entry",
+        "current_alias",
     ],
 )
-async def test_unproven_stale_slot_is_never_cleared(
-    hass,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    condition: str,
-    reason: str,
+async def test_expired_slot_is_cleared_despite_former_guards(
+    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, condition: str
 ) -> None:
-    """Without fresh verified proof the slot keeps its code and its owners."""
+    """No record, fence, hold or adoption state keeps an expired slot's code."""
     owners = _field_owners()
-    if condition == "current_owner":
-        owners.append((_STALE_CODE, _owner(_FUTURE + "-now", _SLOT, observed=False)))
-    if condition == "current_bound_owner":
-        owners.append(("6043", _owner(_FUTURE + "-now", _SLOT, observed=False)))
-    if condition == "other_entry":
-        neighbor = replace(_owner("neighbor-booking", None), entry_id="neighbor-rc")
-        owners.append((_STALE_CODE, neighbor))
-    coordinator, store, allocator, lock, entity_ids = await _setup(
+    current = _owner(_FUTURE + "-now", _SLOT, observed=False)
+    alias = f"current-booking:observed:{_RC_ENTRY_ID}:{_KM_ENTRY_ID}:{_SLOT}"
+    extra = {
+        "code_owner_current": (_STALE_CODE, _owner(_FUTURE + "-now", None)),
+        "slot_owner_current": ("6043", current),
+        "code_owner_other_entry": (
+            _STALE_CODE,
+            replace(_owner("neighbor-booking", None), entry_id="neighbor-rc"),
+        ),
+        "slot_owner_other_entry": (
+            "2604",
+            replace(_owner("neighbor-booking", _SLOT), entry_id="neighbor-rc"),
+        ),
+        "current_alias": (_STALE_CODE, _owner(alias, _SLOT)),
+        "target_fenced": ("6043", _owner("next-booking", _SLOT)),
+    }.get(condition)
+    if extra is not None:
+        owners.append(extra)
+    coordinator, _store, _allocator, lock, entity_ids = await _setup(
         hass, tmp_path, owners
     )
     calls: list[int] = []
@@ -374,43 +362,41 @@ async def test_unproven_stale_slot_is_never_cleared(
         "async_fire_clear_code",
         _reset_slot(hass, entity_ids, lock, calls),
     )
-    if condition == "unreadable":
-        lock.unreadable.add(_SLOT)
-    elif condition == "excluded":
-        entry = coordinator.config_entry
-        hass.config_entries.async_update_entry(
-            entry,
-            data={**entry.data, CONF_EXCLUDED_SLOTS: [{"slot": _SLOT, "reason": "x"}]},
-        )
-    elif condition == "unverified":
+    await _former_guard(hass, coordinator, lock, condition)
+    if condition == "observation_not_current":
         monkeypatch.setattr(
             cycle_requests, "verified_observation_identity", lambda *_args: None
         )
-    before = deepcopy(store.loaded_result.data["pending_fences"])
 
     result = await coordinator.event_overrides._apply_clear(
         coordinator,
         _SLOT,
         preflight_read=True,
         owner_identity_key=_FUTURE,
-        current_keys=frozenset({_FUTURE, _FUTURE + "-now"}),
+        expired=True,
     )
 
-    assert result.unconfirmed and calls == []
-    assert coordinator.event_overrides._set_refusals[(_SLOT, "clear")] == reason
-    assert store.loaded_result.data["pending_fences"] == before
-    assert allocator._registry.code_for_identity(_REMOVED) == _STALE_CODE
+    assert result.confirmed and calls == [_SLOT]
+    assert _SLOT not in lock.pins
+    assert (_SLOT, "clear") not in coordinator.event_overrides._set_refusals
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
-async def test_codes_outside_the_managed_range_are_never_cleared(
-    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("slot", [_SLOT, 20])
+async def test_slots_outside_the_managed_range_are_never_cleared(
+    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, slot: int
 ) -> None:
-    """A stale owner bound outside the entry's range never carries a clear."""
+    """An excluded slot, or one outside the entry's range, keeps its code."""
     coordinator, store, allocator, lock, entity_ids = await _setup(
         hass, tmp_path, [*_field_owners(), ("2604", _owner("kept-code", 20))]
     )
     lock.pins[20] = "2604"
+    if slot == _SLOT:
+        entry = coordinator.config_entry
+        hass.config_entries.async_update_entry(
+            entry,
+            data={**entry.data, CONF_EXCLUDED_SLOTS: [{"slot": _SLOT, "reason": "x"}]},
+        )
     calls: list[int] = []
     monkeypatch.setattr(
         overrides_module,
@@ -419,13 +405,14 @@ async def test_codes_outside_the_managed_range_are_never_cleared(
     )
 
     result = await coordinator.event_overrides._apply_clear(
-        coordinator, 20, preflight_read=True, current_keys=frozenset()
+        coordinator, slot, preflight_read=True, expired=True
     )
 
     assert result.unconfirmed and calls == []
-    assert coordinator.event_overrides._set_refusals[(20, "clear")] == (
+    assert coordinator.event_overrides._set_refusals[(slot, "clear")] == (
         "target_unmanaged"
     )
-    assert lock.pins[20] == "2604"
+    assert lock.pins[slot] in (_STALE_CODE, "2604")
     assert allocator._registry.code_for_identity("kept-code") == "2604"
+    assert allocator._registry.code_for_identity(_REMOVED) == _STALE_CODE
     assert store.loaded_result.data["pending_fences"] == []

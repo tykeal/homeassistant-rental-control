@@ -57,6 +57,8 @@ from custom_components.rental_control.allocator.registry_commit import (
 from custom_components.rental_control.allocator.store import code_ref_for
 from custom_components.rental_control.allocator.store import serialize_registry_ledger
 from custom_components.rental_control.const import ALLOCATOR
+from custom_components.rental_control.const import CONF_MAX_EVENTS
+from custom_components.rental_control.const import CONF_START_SLOT
 from custom_components.rental_control.const import DOMAIN
 from custom_components.rental_control.const import PROTECTED_REGISTRY_STORE
 from custom_components.rental_control.coordinator import RentalControlCoordinator
@@ -814,7 +816,9 @@ async def _setup_verified_consumer(
         domain=DOMAIN,
         title="Consumer test",
         entry_id=_RC_ENTRY_ID,
-        data=association.merge_into_config({}),
+        data=association.merge_into_config(
+            {CONF_START_SLOT: start_slot, CONF_MAX_EVENTS: slot_count}
+        ),
     )
     second_rc_entry = None
     second_association = None

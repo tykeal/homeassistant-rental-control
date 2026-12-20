@@ -16,12 +16,6 @@ from typing import Any
 _REASONS = {
     "adoption_pending": "the lock has not been fully adopted yet",
     "capability_unavailable": "the slot's Keymaster entities are not ready",
-    "clear_evidence_failed": "the slot's lock evidence could not be evaluated",
-    "clear_unowned": "no door code record of an ended reservation is bound to the slot",
-    "code_owner_current": "the slot's code belongs to a current reservation "
-    "(an operator override is kept for its stay)",
-    "code_owner_other_entry": "the slot's code is recorded for another entry",
-    "slot_owner_other_entry": "another entry's door code record stands for the slot",
     "code_observed": "the reservation's code is already present on the lock",
     "entry_not_verified": "the entry is not linked to a verified lock",
     "intent_unavailable": "the protected write authorization is unavailable",
@@ -44,8 +38,6 @@ _REASONS = {
     "source_pending_clear": "the record's previous slot still awaits a clear",
     "source_held": "a hold still depends on the record's previous slot",
     "source_unreadable": "the record's previous slot could not be read",
-    "slot_owner_current": "a current reservation's door code record is bound "
-    "to the slot",
     "slot_unreadable": "the slot could not be read",
     "slots_unreadable": "a managed slot could not be read to rule out the code",
     "target_claimed": "another code record already claims the slot",
