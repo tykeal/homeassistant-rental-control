@@ -74,8 +74,8 @@ def cleared_slot_tombstones(
 ) -> list[dict[str, Any]]:
     """Return the confirmed clear of the slot an unfenced owner stands for.
 
-    A managed slot whose code only stale owners stand for is cleared under
-    one of them as the pending-clear carrier (see
+    An expired managed slot is cleared under one of the owners bound to
+    it as the pending-clear carrier (see
     ``keymaster_stale_clear``). The confirmed clear's tombstone then binds
     every unfenced owner still stored at that entry, lock and slot to the
     clearing Keymaster lifecycle, as a sibling's allocation fence does,

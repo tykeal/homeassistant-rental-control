@@ -4,19 +4,20 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 from typing import Any
 
-from homeassistant.util import dt as dt_util
-
+from ..helpers import is_cleared_keymaster_text_state
 from ..keymaster_operations import async_resolve_verified_clear_fence
 from ..keymaster_operations import persisted_owner_identity_for_slot
 from ..keymaster_operations import prepare_verified_intent
 from ..keymaster_operations import protected_registry_active
 from ..keymaster_operations import verified_lifecycle_active
 from ..keymaster_slot_operations import async_slot_operation
-from ..keymaster_stale_clear import current_reservation_keys
-from ..keymaster_stale_clear import stale_clear_carrier
+from ..keymaster_stale_clear import RESET_PROPERTIES
+from ..keymaster_stale_clear import expired_clear_carrier
+from ..keymaster_stale_clear import expired_slot_reset
+from ..keymaster_stale_clear import in_managed_range
+from ..keymaster_stale_clear import rc_entry_id_of
 from .apply_clear import decide_clear_result_mutation
 from .apply_guard import capture_reservation_guard
 from .apply_guard import clear_confirmation_intent
@@ -28,10 +29,11 @@ from .set_refusals import report_set_refusal
 def clear_owner_arguments(
     coordinator: Any, action: Any, res_by_key: dict[str, Any]
 ) -> dict[str, Any]:
-    """Name the clear's owner; a clear no reservation is planned for is stale.
+    """Name the clear's owner; a clear no reservation is planned for expired.
 
-    A stale clear may fall back to a carrier chosen from the slot's fresh
-    lock evidence when the persisted mapping names no owner bound there.
+    The plan clears such a slot because no current or upcoming
+    reservation of the entry stands for it, so it is reset
+    unconditionally (see ``keymaster_stale_clear``).
     """
     desired = action.identity_key or action.desired_id
     if desired:
@@ -40,7 +42,7 @@ def clear_owner_arguments(
         "owner_identity_key": persisted_owner_identity_for_slot(
             coordinator, action.slot
         ),
-        "current_keys": current_reservation_keys(res_by_key.values(), dt_util.now()),
+        "expired": True,
     }
 
 
@@ -51,17 +53,20 @@ async def apply_clear(
     *,
     preflight_read: bool = False,
     owner_identity_key: str | None = None,
-    current_keys: frozenset[str] | None = None,
+    expired: bool = False,
 ):
     """Serialize intent, reset dispatch, and local-clear reconciliation."""
     async with async_slot_operation(coordinator, slot):
+        if expired and verified_lifecycle_active(coordinator):
+            return await _apply_expired_clear(
+                self, coordinator, slot, owner_identity_key
+            )
         return await _apply_clear_locked(
             self,
             coordinator,
             slot,
             preflight_read=preflight_read,
             owner_identity_key=owner_identity_key,
-            current_keys=current_keys,
         )
 
 
@@ -72,7 +77,6 @@ async def _apply_clear_locked(
     *,
     preflight_read: bool = False,
     owner_identity_key: str | None = None,
-    current_keys: frozenset[str] | None = None,
 ):
     """Apply a CLEAR, RETRY_CLEAR, or RESET action for one slot."""
     operation_id = str(self._module.uuid.uuid4())
@@ -89,9 +93,7 @@ async def _apply_clear_locked(
     )
     intent = None
     if verified:
-        intent = await _authorize_clear(
-            self, coordinator, slot, owner_identity_key, current_keys
-        )
+        intent = await _authorize_clear(self, coordinator, slot, owner_identity_key)
         if intent is None:
             return self._operation_result_type(
                 kind="clear", slot=slot, unconfirmed=True
@@ -114,25 +116,74 @@ async def _apply_clear_locked(
     )
 
 
-async def _prepare_clear_intent(
-    coordinator: Any,
-    slot: int,
-    owner_identity_key: str | None,
-    verified: bool,
+async def _apply_expired_clear(
+    self: Any, coordinator: Any, slot: int, planned: str | None
 ) -> Any:
-    """Prepare a pending-clear fence only for an acknowledged owner."""
-    if not verified or owner_identity_key is None:
+    """Reset an expired managed slot whatever its records still say.
+
+    Only a slot outside the managed range, or one the operator excluded,
+    is refused. The reset is carried by this entry's owner bound to the
+    slot when one can be fenced, else addressed through the verified
+    lifecycle directly. Unverified (legacy) lifecycles keep the plain
+    clear path.
+    """
+    unconfirmed = self._operation_result_type(kind="clear", slot=slot, unconfirmed=True)
+    if not in_managed_range(coordinator, slot):
+        report_set_refusal(self, coordinator, slot, "target_unmanaged", "clear")
+        return unconfirmed
+    reset = expired_slot_reset(coordinator, slot)
+    if reset is None:
+        report_set_refusal(self, coordinator, slot, "capability_unavailable", "clear")
+        return unconfirmed
+    fresh = await self._fresh_slot_text_states(coordinator, slot, intent=reset)
+    if fresh is not None and all(map(is_cleared_keymaster_text_state, fresh)):
+        async with self._lock:
+            self.release_pending_clear_slot(slot)
+        report_set_refusal(self, coordinator, slot, None, "clear")
+        return self._operation_result_type(kind="clear", slot=slot, confirmed=True)
+    fenced = await _expired_clear_intent(coordinator, slot, planned)
+    report_set_refusal(self, coordinator, slot, None, "clear")
+    self._logger.info(
+        "Rental Control entry %s is clearing expired slot %d",
+        rc_entry_id_of(coordinator),
+        slot,
+    )
+    operation_id = str(self._module.uuid.uuid4())
+    await _set_pending_clear(self, slot, operation_id)
+    result = await _dispatch_clear(self, coordinator, slot, None, fenced or reset)
+    return await _apply_clear_result(self, slot, operation_id, fenced, result)
+
+
+async def _expired_clear_intent(
+    coordinator: Any, slot: int, planned: str | None
+) -> Any:
+    """Fence the expired clear under this entry's owner bound to the slot.
+
+    The fence's confirmed tombstone proves the release of the slot's
+    owners. None means no owner could carry it; the reset still happens.
+    """
+    from ..allocator.singleton import get_allocator
+    from ..keymaster_operation_validation import _authorization_inputs
+
+    rc_entry_id = rc_entry_id_of(coordinator)
+    inputs = (
+        _authorization_inputs(coordinator.hass, rc_entry_id) if rc_entry_id else None
+    )
+    allocator = get_allocator(coordinator.hass)
+    if rc_entry_id is None or inputs is None or allocator is None:
+        return None
+    carrier = expired_clear_carrier(
+        inputs.loaded.data,
+        allocator._registry,
+        rc_entry_id,
+        inputs.keymaster_entry.entry_id,
+        slot,
+        planned,
+    )
+    if carrier is None:
         return None
     return await prepare_verified_intent(
-        coordinator,
-        slot,
-        owner_identity_key,
-        (
-            f"button.code_slots:{slot}.reset",
-            f"text.code_slots:{slot}.name",
-            f"text.code_slots:{slot}.pin",
-        ),
-        "pending_clear",
+        coordinator, slot, carrier, RESET_PROPERTIES, "pending_clear"
     )
 
 
@@ -141,116 +192,20 @@ async def _authorize_clear(
     coordinator: Any,
     slot: int,
     owner_identity_key: str | None,
-    current_keys: frozenset[str] | None,
 ) -> Any:
-    """Prepare the clear's verified intent and report any refusal once.
-
-    A clear no reservation is planned for (``current_keys`` given) is
-    authorized by the slot's fresh evidence, under its persisted owner
-    when that owner is bound there, else under a stale owner of the slot.
-    """
-    reason = None
-    if current_keys is not None:
-        intent, reason = await _prepare_stale_clear_intent(
-            self, coordinator, slot, current_keys, owner_identity_key
+    """Prepare the clear's verified intent and report any refusal once."""
+    intent = None
+    if owner_identity_key is not None:
+        intent = await prepare_verified_intent(
+            coordinator, slot, owner_identity_key, RESET_PROPERTIES, "pending_clear"
         )
-    else:
-        intent = await _prepare_clear_intent(
-            coordinator, slot, owner_identity_key, True
-        )
-    if reason is not None:
-        report_set_refusal(self, coordinator, slot, reason, "clear")
-    elif intent is not None:
-        # A stale clear's dispatch guard reports once the reset is decided.
-        if current_keys is None:
-            report_set_refusal(self, coordinator, slot, None, "clear")
+    if intent is not None:
+        report_set_refusal(self, coordinator, slot, None, "clear")
     elif owner_identity_key is None:
         report_set_refusal(self, coordinator, slot, "owner_missing", "clear")
     else:
         report_intent_refusal(self, coordinator, slot, owner_identity_key, "clear")
     return intent
-
-
-async def _prepare_stale_clear_intent(
-    self: Any,
-    coordinator: Any,
-    slot: int,
-    current_keys: frozenset[str],
-    planned: str | None,
-) -> tuple[Any, str | None]:
-    """Fence the clear under the owner the slot's evidence names.
-
-    ``(None, None)`` means the planned owner's own intent was refused.
-    """
-    from ..allocator.singleton import get_allocator
-    from ..keymaster_operation_validation import _authorization_inputs
-
-    config_entry = getattr(coordinator, "config_entry", None)
-    rc_entry_id = getattr(config_entry, "entry_id", None) or getattr(
-        coordinator, "_entry_id", None
-    )
-    hass = coordinator.hass
-    inputs = (
-        _authorization_inputs(hass, rc_entry_id)
-        if isinstance(rc_entry_id, str)
-        else None
-    )
-    allocator = get_allocator(hass)
-    if inputs is None or allocator is None or not isinstance(rc_entry_id, str):
-        return None, "intent_unavailable"
-    try:
-        carrier, reason = stale_clear_carrier(
-            coordinator, rc_entry_id, slot, current_keys, inputs, allocator, planned
-        )
-    except Exception:
-        self._logger.debug(
-            "Stale clear evidence failed for slot %d", slot, exc_info=True
-        )
-        return None, "clear_evidence_failed"
-    if carrier is None:
-        return None, reason
-    intent = await _prepare_clear_intent(coordinator, slot, carrier, True)
-
-    def evidence_current() -> bool:
-        """Recheck, right before each reset call, that the slot is stale.
-
-        The outcome is reported here, where the clear is finally decided.
-        """
-        fresh = _authorization_inputs(hass, rc_entry_id)
-        try:
-            found = (
-                stale_clear_carrier(
-                    coordinator,
-                    rc_entry_id,
-                    slot,
-                    current_keys,
-                    fresh,
-                    allocator,
-                    planned,
-                )
-                if fresh is not None
-                else (None, "intent_unavailable")
-            )
-        except Exception:
-            found = (None, "clear_evidence_failed")
-        allowed = found == (carrier, None)
-        refusal = None if allowed else found[1] or "clear_evidence_failed"
-        report_set_refusal(self, coordinator, slot, refusal, "clear")
-        return allowed
-
-    if intent is not None:
-        intent = replace(intent, dispatch_guard=evidence_current)
-    if carrier == planned:
-        return intent, None
-    if intent is None:
-        return None, "intent_unavailable"
-    self._logger.info(
-        "Rental Control entry %s is clearing slot %d: fresh lock reads show "
-        "only door code records of ended or removed reservations stand for it",
-        rc_entry_id,
-        slot,
-    )
-    return intent, None
 
 
 async def _resolve_clear_preflight(

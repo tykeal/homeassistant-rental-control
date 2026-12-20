@@ -1,0 +1,11 @@
+---
+fixes:
+  - |
+    A Keymaster slot in Rental Control's managed range that no current or
+    upcoming reservation is planned for is now cleared unconditionally.
+    Previously such an expired slot could stay set forever, logging
+    "Stale correction" on every refresh, because the clear was refused
+    when its PIN still matched a current guest's code in another slot or
+    when door code records, pending fences, holds or adoption state still
+    stood for it. Only slots outside the managed range, or excluded by the
+    operator, are left alone.

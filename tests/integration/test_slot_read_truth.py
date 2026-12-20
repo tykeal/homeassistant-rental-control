@@ -91,9 +91,9 @@ async def test_field_a_stale_copy_is_cleared_beside_a_current_one(
 
     A future overflow stay and a removed booking were adopted at slot 16;
     the current stay's own copy of the same PIN sits in slot 18. Only slot
-    16 is cleared. Without the copy in slot 18 the PIN in slot 16 is the
-    current stay's in-stay override and is kept, and so it is when the
-    only other copy sits in a slot the current stay is not bound to.
+    16 is cleared. Slot 16 is expired, so it is cleared even when no other
+    copy, or only one in a slot the current stay is not bound to, remains;
+    the plan writes the current stay's PIN to its own slot.
     """
     alias_slot = 16 if copy_slot is None else 18
     owners = [
@@ -120,19 +120,16 @@ async def test_field_a_stale_copy_is_cleared_beside_a_current_one(
     }
     action = SimpleNamespace(slot=16, identity_key=None, desired_id=None)
     arguments = clear_owner_arguments(coordinator, action, stays)
-    assert arguments["current_keys"] == frozenset({_CURRENT})
+    assert arguments["expired"] is True
 
     result = await coordinator.event_overrides._apply_clear(
         coordinator, 16, preflight_read=True, **arguments
     )
 
-    if copy_slot != 18:
-        assert result.unconfirmed and calls == []
-        refusals = coordinator.event_overrides._set_refusals
-        assert refusals[(16, "clear")] == "code_owner_current"
-        assert lock.pins[16] == _STALE
-        return
     assert result.confirmed and calls == [16]
+    assert 16 not in lock.pins
+    if copy_slot != 18:
+        return
     assert lock.pins == {18: _STALE}
     released: set[str] = set()
     for _ in range(3):
