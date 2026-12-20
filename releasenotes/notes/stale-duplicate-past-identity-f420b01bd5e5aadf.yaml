@@ -6,8 +6,10 @@ fixes:
     under an earlier identity of the stay in progress, while that stay is
     planned to another managed slot that presents the same PIN. A fresh
     verified read of the planned slot must show the PIN, enabled and
-    inside its access window, and the same refresh must not rewrite that
+    inside its access window, Keymaster must report that slot synced to
+    and active on the lock, and the same refresh must not rewrite that
     slot, so the guest keeps access there; the stale copy is cleared and
     its record is released once the planned slot's record covers the
     code. Without that proof, such as when the planned slot is
-    unreadable, disabled, or shows another PIN, the slot is still kept.
+    unreadable, disabled, not yet synced, or shows another PIN, the slot
+    is still kept.

@@ -17,6 +17,8 @@ from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
+from homeassistant.helpers import entity_registry as er
+from homeassistant.util import slugify
 import pytest
 
 from custom_components.rental_control import event_overrides as overrides_module
@@ -32,6 +34,8 @@ from custom_components.rental_control.keymaster_operations import (
     async_prepare_verified_operation_intent,
 )
 from custom_components.rental_control.reconciliation import ActionKind
+from custom_components.rental_control.reconciliation import DesiredPlan
+from custom_components.rental_control.reconciliation import SlotAction
 
 from tests.integration.test_stale_slot_clear import _FUTURE
 from tests.integration.test_stale_slot_clear import _KM_ENTRY_ID
@@ -49,6 +53,8 @@ _PLANNED = _SLOT + 2
 _ALIAS = f"{_PAST}:observed:{_RC_ENTRY_ID}:{_KM_ENTRY_ID}:{_PLANNED}"
 _OWN_CODE = "6043"
 _DAY = timedelta(days=1)
+_LIVE = {"active": "on", "synced": "Synced"}
+_BOTH = {_STAY: _PLANNED, _PAST: _PLANNED}
 _OPEN = {"enabled_state": "on", "use_date_range_state": "off"}
 
 
@@ -71,11 +77,13 @@ async def _layout(
     *,
     lone=False,
     access: dict[str, str] = _OPEN,
+    live: dict[str, str] | None = _LIVE,
 ):
     """Build the field layout; ``planned_code`` is what the stay's slot shows.
 
     With ``lone``, the past identity is the code's only owner. ``access``
-    is the enabled switch and access window the stay's slot reads with.
+    is the enabled switch and access window the stay's slot reads with;
+    ``live`` the Keymaster sensor states it reports, if it has them.
     """
     owners = [
         (_STALE_CODE, _owner(_PAST, _SLOT)),
@@ -109,12 +117,28 @@ async def _layout(
         return replace(snapshot, **access)
 
     coordinator._read_slot_snapshot = read
+    if live is not None:
+        _report_live(hass, live)
     hass.states.async_set(ids[f"text.code_slots:{_PLANNED}.pin"], planned_code or "")
     calls: list[int] = []
     monkeypatch.setattr(
         overrides_module, "async_fire_clear_code", _reset_slot(hass, ids, lock, calls)
     )
     return coordinator, store, allocator, lock, calls
+
+
+def _report_live(hass, live: dict[str, str]) -> None:
+    """Register the stay's slot's Keymaster active and sync sensors."""
+    km_entry = hass.config_entries.async_get_entry(_KM_ENTRY_ID)
+    for domain, name in (("binary_sensor", "active"), ("sensor", "synced")):
+        key = f"{domain}.code_slots:{_PLANNED}.{name}"
+        entry = er.async_get(hass).async_get_or_create(
+            domain,
+            "keymaster",
+            f"{_KM_ENTRY_ID}_{slugify(key)}",
+            config_entry=km_entry,
+        )
+        hass.states.async_set(entry.entity_id, live[name])
 
 
 async def _clear(coordinator, slots: dict[str, int]):
@@ -163,7 +187,7 @@ def test_clear_arguments_trace_past_identities_to_the_planned_slot() -> None:
 
     arguments = clear_owner_arguments(coordinator, action, stays, _plan(selected))
 
-    assert arguments["current_slots"] == {_STAY: _PLANNED, _PAST: _PLANNED}
+    assert arguments["current_slots"] == _BOTH
     assert clear_owner_arguments(coordinator, action, stays)["current_slots"] == {}
     rewritten = _plan(selected, _PLANNED)
     assert not clear_owner_arguments(coordinator, action, stays, rewritten)[
@@ -197,8 +221,8 @@ async def test_past_identity_duplicate_is_cleared_once(
         hass, tmp_path, monkeypatch, _STALE_CODE, access=_window(-_DAY, _DAY)
     )
 
-    result = await _clear(coordinator, {_STAY: _PLANNED, _PAST: _PLANNED})
-    again = await _clear(coordinator, {_STAY: _PLANNED, _PAST: _PLANNED})
+    result = await _clear(coordinator, _BOTH)
+    again = await _clear(coordinator, _BOTH)
 
     assert result.confirmed and again.confirmed and calls == [_SLOT]
     assert lock.pins == {_PLANNED: _STALE_CODE}
@@ -213,32 +237,64 @@ async def test_past_identity_duplicate_is_cleared_once(
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
+async def test_applied_plan_clears_the_duplicate_once(
+    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two refreshes apply the plan: one reset, the stay's slot untouched."""
+    coordinator, _store, _allocator, lock, calls = await _layout(
+        hass, tmp_path, monkeypatch, _STALE_CODE
+    )
+    stays = {_STAY: _stay(_STAY, datetime.now(UTC) - _DAY, {_PAST})}
+    for cycle in range(2):
+        plan = DesiredPlan(
+            plan_id=f"cycle-{cycle}",
+            generated_at=datetime.now(UTC),
+            selected={_STAY: _PLANNED},
+            actions=[
+                SlotAction(kind=ActionKind.CLEAR, slot=_SLOT, preflight_read=True),
+                SlotAction(kind=ActionKind.NOOP, slot=_PLANNED, identity_key=_STAY),
+            ],
+        )
+        await coordinator.event_overrides.async_apply_plan(coordinator, plan, stays)
+
+    assert calls == [_SLOT]
+    assert lock.pins == {_PLANNED: _STALE_CODE}
+    assert (_SLOT, "clear") not in coordinator.event_overrides._set_refusals
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
 @pytest.mark.parametrize(
-    ("planned_code", "unreadable", "slots", "access"),
+    ("planned_code", "unreadable", "slots", "access", "live"),
     [
-        (None, False, {_STAY: _PLANNED, _PAST: _PLANNED}, _OPEN),
-        ("2604", False, {_STAY: _PLANNED, _PAST: _PLANNED}, _OPEN),
-        (_STALE_CODE, True, {_STAY: _PLANNED, _PAST: _PLANNED}, _OPEN),
-        (_STALE_CODE, False, {_STAY: _SLOT, _PAST: _SLOT}, _OPEN),
-        (_STALE_CODE, False, {}, _OPEN),
+        (None, False, _BOTH, _OPEN, _LIVE),
+        ("2604", False, _BOTH, _OPEN, _LIVE),
+        (_STALE_CODE, True, _BOTH, _OPEN, _LIVE),
+        (_STALE_CODE, False, {_STAY: _SLOT, _PAST: _SLOT}, _OPEN, _LIVE),
+        (_STALE_CODE, False, {}, _OPEN, _LIVE),
         (
             _STALE_CODE,
             False,
-            {_STAY: _PLANNED, _PAST: _PLANNED},
+            _BOTH,
             {**_OPEN, "enabled_state": "off"},
+            _LIVE,
         ),
         (
             _STALE_CODE,
             False,
-            {_STAY: _PLANNED, _PAST: _PLANNED},
+            _BOTH,
             _window(timedelta(days=-3), timedelta(hours=-1)),
+            _LIVE,
         ),
         (
             _STALE_CODE,
             False,
-            {_STAY: _PLANNED, _PAST: _PLANNED},
+            _BOTH,
             {"enabled_state": "on"},
+            _LIVE,
         ),
+        (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "active": "off"}),
+        (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "synced": "Adding"}),
+        (_STALE_CODE, False, _BOTH, _OPEN, None),
     ],
     ids=[
         "absent",
@@ -249,6 +305,9 @@ async def test_past_identity_duplicate_is_cleared_once(
         "disabled",
         "expired",
         "window_unknown",
+        "inactive",
+        "unsynced",
+        "no_live_sensors",
     ],
 )
 async def test_unproven_duplicate_is_kept(
@@ -259,10 +318,11 @@ async def test_unproven_duplicate_is_kept(
     unreadable: bool,
     slots: dict[str, int],
     access: dict[str, str],
+    live: dict[str, str] | None,
 ) -> None:
-    """Without the PIN open in the stay's other planned slot, nothing moves."""
+    """Without the PIN live in the stay's other planned slot, nothing moves."""
     coordinator, store, allocator, lock, calls = await _layout(
-        hass, tmp_path, monkeypatch, planned_code, access=access
+        hass, tmp_path, monkeypatch, planned_code, access=access, live=live
     )
     if unreadable:
         lock.unreadable.add(_PLANNED)
@@ -290,7 +350,7 @@ async def test_lone_past_owner_keeps_code_reserved_until_covered(
         hass, tmp_path, monkeypatch, _STALE_CODE, lone=True
     )
 
-    result = await _clear(coordinator, {_STAY: _PLANNED, _PAST: _PLANNED})
+    result = await _clear(coordinator, _BOTH)
     for _ in range(3):
         await allocator.async_sweep(_observation(hass, lock), {_STAY})
 

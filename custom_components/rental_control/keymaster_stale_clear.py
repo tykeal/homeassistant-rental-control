@@ -16,8 +16,9 @@ read shows the code in its own slot too: removing this slot's duplicate
 leaves the guest's own copy in place. Likewise, an owner bound to this
 slot under a stay in progress, a past fingerprint of it or an alias of
 either, no longer keeps the slot once the plan gives that stay another
-slot and the same fresh read shows the owner's code there: the guest's
-copy stays in their planned slot. Future and ended stays never keep a
+slot, the same fresh read shows the owner's code there, and Keymaster
+reports that slot synced to and active on the lock: the guest's copy
+stays in their planned slot. Future and ended stays never keep a
 slot the plan clears. Nothing is written here; refusals are returned
 as reason codes.
 """
@@ -40,8 +41,10 @@ from .allocator.registry_safety_models import validate_pending_fence
 from .allocator.reissue_holds import is_forced_release_hold
 from .coordinator_helpers import cycle_requests
 from .coordinator_helpers import slot_exclusions
+from .keymaster_identity import CapabilityRegistryIndex
 from .keymaster_operation_models import _AuthorizationInputs
 from .keymaster_runtime import coordinator_lock_key
+from .keymaster_slot_presence import lock_confirms_slot
 from .reconciliation import SlotStatus
 from .reconciliation.desired import select_eligible_reservations
 
@@ -181,7 +184,7 @@ def _observe(
     coordinator: Any, rc_entry_id: str, slot: int, inputs: _AuthorizationInputs
 ) -> tuple[str | None, dict[int, str], frozenset[int]]:
     """Return a refusal, the code each readable managed slot presents, and
-    the slots whose read also shows the code opening the lock now."""
+    the slots Keymaster also reports synced to and active on the lock."""
     from .allocator.reissue_preview import observe_managed_slots_without_mutation
 
     identity = cycle_requests.verified_observation_identity(
@@ -205,11 +208,22 @@ def _observe(
         and item.actual_code
     }
     now = dt_util.as_utc(dt_util.now())
+    index = CapabilityRegistryIndex.build(coordinator.hass)
     return (
         None,
         codes,
         frozenset(
-            item.slot for item in managed if item.slot in codes and _opens(item, now)
+            item.slot
+            for item in managed
+            if item.slot in codes
+            and _opens(item, now)
+            and lock_confirms_slot(
+                coordinator.hass,
+                inputs.keymaster_entry.entry_id,
+                inputs.lifecycle.generation,
+                item.slot,
+                index,
+            )
         ),
     )
 
@@ -242,7 +256,8 @@ def _duplicate_owners(
     fingerprint of it, or an alias recorded for either, while the plan
     gives that stay another managed slot. Only when the same fresh read
     shows the owner's code there, enabled and inside its access window,
-    and this slot shows that code or none,
+    Keymaster reports that slot synced to and active on the lock, and this
+    slot shows that code or none,
     is this slot's claim a stale duplicate: the guest keeps the copy in
     the slot planned for them.
     """
