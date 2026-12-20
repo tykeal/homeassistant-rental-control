@@ -186,7 +186,10 @@ class _IdentityMasker:
     def collect(self, coordinator: Any | None, allocator: Any | None) -> None:
         """Record every identity key reachable from this download."""
         if coordinator is not None:
-            self._add_all(getattr(coordinator, "_latest_res_by_key", None))
+            reservations = getattr(coordinator, "_latest_res_by_key", None)
+            self._add_all(reservations)
+            for res in reservations.values() if isinstance(reservations, dict) else ():
+                self._add_all(getattr(res, "fingerprint_history", None))
             plan = getattr(coordinator, "latest_plan", None)
             self._add_all(getattr(plan, "selected", None))
             overrides = getattr(coordinator, "event_overrides", None)
@@ -375,6 +378,7 @@ def _reservation_diagnostics(coordinator: Any | None) -> list[dict[str, Any]] | 
         rows.append(
             {
                 "identity_key": identity_key,
+                "fingerprint_history": sorted(res.fingerprint_history),
                 "slot_name_length": len(res.slot_name or ""),
                 "display_slot_name_length": len(res.display_slot_name or ""),
                 "window_set": isinstance(res.start, datetime)

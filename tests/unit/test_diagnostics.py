@@ -470,6 +470,40 @@ async def test_identity_keys_become_opaque_tokens(hass: HomeAssistant) -> None:
     assert list(result["reconciliation"]["selected"]) == [token]
 
 
+async def test_past_fingerprints_join_their_owners_as_tokens(
+    hass: HomeAssistant,
+) -> None:
+    """A stay's past identities are listed as the tokens their owners carry."""
+    entry = _entry(hass)
+    coordinator = _install_coordinator(hass, entry)
+    reservation = coordinator._latest_res_by_key["identity-a"]
+    reservation.fingerprint_history = {"past-key", "older-key"}
+    allocator = await _allocator(hass)
+    await allocator.async_allocate(
+        AllocationRequest(
+            entry_id="entry-diag",
+            identity_key="past-key",
+            preferred_code="246810",
+            code_length=6,
+            lockname="front_door",
+            slot=11,
+        )
+    )
+
+    result = await async_get_config_entry_diagnostics(hass, entry)
+
+    owners = {
+        owner["slot"]: owner["identity_key"]
+        for record in result["allocator"]["records"]
+        for owner in record["owners"]
+    }
+    history = result["reservations"][0]["fingerprint_history"]
+    assert owners[11] in history and len(set(history)) == 2
+    assert all(token.startswith("identity-") for token in history)
+    serialized = json.dumps(result, cls=ExtendedJSONEncoder)
+    assert "past-key" not in serialized and "older-key" not in serialized
+
+
 async def test_date_based_code_cannot_be_reconstructed(hass: HomeAssistant) -> None:
     """A genuinely date-generated code is not recoverable from the payload."""
     entry = _entry(hass)

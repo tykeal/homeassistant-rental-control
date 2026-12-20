@@ -1,0 +1,7 @@
+---
+features:
+  - |
+    Diagnostics now list each reservation's earlier identities
+    (``fingerprint_history``), masked like every other identity, so a
+    door code record adopted under an earlier identity can be traced
+    to its reservation.
