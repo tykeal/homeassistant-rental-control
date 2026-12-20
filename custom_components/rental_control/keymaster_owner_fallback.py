@@ -15,6 +15,7 @@ to the lock here, and every refusal about the lock itself still holds.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC
 from datetime import datetime
 import logging
@@ -94,7 +95,13 @@ async def _async_reconcile_stale_bookkeeping(
         return ""
     if isinstance(plan, str):
         return plan
-    result = await _async_commit_correction(request, plan, inputs, allocator)
+    result = await async_commit_stale_bookkeeping(
+        hass,
+        plan,
+        inputs,
+        allocator,
+        lambda current: evaluate_stale_bookkeeping(request, current, allocator),
+    )
     if result.state is not ProtectionLoadState.VALID_V2:
         _LOGGER.debug(
             "Stale bookkeeping correction refused for slot %d: %s",
@@ -105,20 +112,23 @@ async def _async_reconcile_stale_bookkeeping(
     return None
 
 
-async def _async_commit_correction(
-    request: RelocationRequest,
+async def async_commit_stale_bookkeeping(
+    hass: Any,
     plan: StaleBookkeeping,
     inputs: _AuthorizationInputs,
     allocator: Any,
+    reevaluate: Callable[[_AuthorizationInputs], object],
 ) -> ProtectionLoadResult:
-    """Clear stale sightings and resolve stale fences in one snapshot."""
+    """Clear stale sightings and resolve stale fences in one snapshot.
+
+    ``reevaluate`` re-derives the plan from current inputs right before
+    protected I/O; any difference refuses the commit.
+    """
     from .allocator.registry_mutation import observation_preflight
     from .allocator.registry_safety_models import resolve_fence_to_tombstone
     from .allocator.registry_snapshot import SnapshotCommitHooks
     from .allocator.registry_snapshot import async_commit_registry_snapshot
     from .allocator.registry_snapshot import serialize_exclusion_snapshots
-
-    hass = request.coordinator.hass
 
     def mutate(candidate: AllocationRegistry) -> None:
         """Record exactly the evaluated owners as no longer seen."""
@@ -169,7 +179,7 @@ async def _async_commit_correction(
             or current.token != inputs.token
             or current.association != inputs.association
             or observation_preflight(allocator, [plan.observation]) is not None
-            or evaluate_stale_bookkeeping(request, current, allocator) != plan
+            or reevaluate(current) != plan
         ):
             return ProtectionLoadResult(
                 ProtectionLoadState.UNAVAILABLE,

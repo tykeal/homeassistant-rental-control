@@ -32,15 +32,24 @@ def release_guard_reason(
     released without the conflict, lock and programmed-code checks: the
     record, and with it the code's reservation, outlives it, so those
     checks would only ever pin a stale identity to the record for good
-    (#942). ``releasing`` names owners treated as already released.
+    (#942). An owner whose own slot a fresh read shows without the code,
+    while another owner keeps the code reserved, is no conflict either:
+    the read disproves its claim, so it is judged by that slot alone.
+    ``releasing`` names owners treated as already released.
     """
     gone = {owner.identity_key for owner in owners} | set(releasing)
     shadowed = {
         owner.identity_key for owner in owners if slot_shadowed(record, owner, gone)
     }
+    read_cleared = {
+        owner.identity_key
+        for owner in owners
+        if owner.identity_key not in shadowed
+        and slot_read_cleared(record, owner, observations, gone)
+    }
     if (
         len(record.owners) > 1
-        and len(shadowed) < len(owners)
+        and len(shadowed | read_cleared) < len(owners)
         and not reissue._conflict_exempt(record, owners, forced_release)
     ):
         return "adoption_conflict"
@@ -48,9 +57,65 @@ def release_guard_reason(
         record,
         [owner for owner in owners if owner.identity_key not in shadowed],
         observations,
-        (),
+        read_cleared,
         refresh_observed,
         required_keymaster_identities,
+    )
+
+
+def slot_read_cleared(
+    record: AllocationRecord,
+    owner: AllocationOwner,
+    observations: list[CycleObservation],
+    gone: Collection[str] = (),
+) -> bool:
+    """Return whether a fresh read disproves an owner's claim to its slot.
+
+    The owner's own managed slot was read and does not present the code,
+    while another owner, not in ``gone``, keeps the code reserved and its
+    slot was read too, with or without the code. Any copy of the code
+    elsewhere stands for that owner, never this one. An owner whose slot
+    went unread may still hold the code there, so the conflict stays.
+    """
+    if not _slot_read(record, owner, observations, presents=False):
+        return False
+    return any(
+        other is not owner
+        and other.identity_key not in gone
+        and (
+            _slot_read(record, other, observations, presents=True)
+            or _slot_read(record, other, observations, presents=False)
+        )
+        for other in record.owners
+    )
+
+
+def _slot_read(
+    record: AllocationRecord,
+    owner: AllocationOwner,
+    observations: list[CycleObservation],
+    *,
+    presents: bool,
+) -> bool:
+    """Return whether the owner's slot was read with or without the code."""
+    return (
+        owner.lockname is not None
+        and owner.slot is not None
+        and any(
+            observation.lockname == owner.lockname
+            and owner.slot in observation.managed_slots
+            and owner.slot not in observation.unreadable_slots
+            and _presents(observation, owner.slot, record.code) is presents
+            for observation in observations
+        )
+    )
+
+
+def _presents(observation: CycleObservation, slot: int, code: str) -> bool:
+    """Return whether the observation shows the code in the slot."""
+    return (
+        observation.slot_codes.get(slot) == code
+        or observation.observed_codes.get(code) == slot
     )
 
 
@@ -123,6 +188,22 @@ def _owners_reason(
         ):
             return "code_still_programmed"
     return None
+
+
+def refresh_owner_observed(
+    record: AllocationRecord,
+    owner: AllocationOwner,
+    observations: list[CycleObservation],
+) -> None:
+    """Refresh observed state; a read of the owner's own slot decides it.
+
+    Whether the code may still be programmed elsewhere is a separate
+    release question, answered by ``owner_still_programmed``.
+    """
+    if _slot_read(record, owner, observations, presents=False):
+        owner.lock_observed = False
+        return
+    owner_still_programmed(record, owner, observations)
 
 
 def owner_still_programmed(

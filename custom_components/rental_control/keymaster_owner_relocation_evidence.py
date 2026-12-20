@@ -183,11 +183,27 @@ def _claim_refusal(
                 return "owner_held"
             if other.lockname != lockname:
                 continue
-            if other.slot == request.slot and (other.lock_observed or physical):
+            if other.slot == request.slot and (
+                other.lock_observed
+                or (physical and not _unseen_alias(other, request.rc_entry_id))
+            ):
                 return "target_claimed"
             if physical and reserves_source_code(other_record, record, other, owner):
                 return "source_held"
     return None
+
+
+def _unseen_alias(owner: AllocationOwner, rc_entry_id: str) -> bool:
+    """Return whether an alias of this entry is recorded as no longer seen.
+
+    A fresh read of its slot disproved it; the target slot is still read
+    free and empty before any move is committed.
+    """
+    return (
+        is_observed_alias(owner.identity_key)
+        and owner.entry_id == rc_entry_id
+        and not owner.lock_observed
+    )
 
 
 def _observe(
