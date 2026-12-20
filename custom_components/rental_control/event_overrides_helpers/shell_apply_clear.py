@@ -4,9 +4,9 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
-from ..helpers import is_cleared_keymaster_text_state
 from ..keymaster_operations import async_resolve_verified_clear_fence
 from ..keymaster_operations import persisted_owner_identity_for_slot
 from ..keymaster_operations import prepare_verified_intent
@@ -135,13 +135,15 @@ async def _apply_expired_clear(
     if reset is None:
         report_set_refusal(self, coordinator, slot, "capability_unavailable", "clear")
         return unconfirmed
-    fresh = await self._fresh_slot_text_states(coordinator, slot, intent=reset)
-    if fresh is not None and all(map(is_cleared_keymaster_text_state, fresh)):
+    if reset.observed_empty():
         async with self._lock:
             self.release_pending_clear_slot(slot)
         report_set_refusal(self, coordinator, slot, None, "clear")
         return self._operation_result_type(kind="clear", slot=slot, confirmed=True)
     fenced = await _expired_clear_intent(coordinator, slot, planned)
+    if not in_managed_range(coordinator, slot):
+        report_set_refusal(self, coordinator, slot, "target_unmanaged", "clear")
+        return unconfirmed
     report_set_refusal(self, coordinator, slot, None, "clear")
     self._logger.info(
         "Rental Control entry %s is clearing expired slot %d",
@@ -150,8 +152,22 @@ async def _apply_expired_clear(
     )
     operation_id = str(self._module.uuid.uuid4())
     await _set_pending_clear(self, slot, operation_id)
-    result = await _dispatch_clear(self, coordinator, slot, None, fenced or reset)
+    result = await _dispatch_clear(
+        self, coordinator, slot, None, _in_range_only(coordinator, fenced or reset)
+    )
     return await _apply_clear_result(self, slot, operation_id, fenced, result)
+
+
+def _in_range_only(coordinator: Any, intent: Any) -> Any:
+    """Bind a managed-range recheck to every dispatch made through ``intent``."""
+    slot = intent.slot
+    prior = intent.dispatch_guard
+    return replace(
+        intent,
+        dispatch_guard=lambda: (
+            (prior is None or prior()) and in_managed_range(coordinator, slot)
+        ),
+    )
 
 
 async def _expired_clear_intent(

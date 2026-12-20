@@ -11,6 +11,7 @@ from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
+from homeassistant.helpers import entity_registry as er
 import pytest
 
 from custom_components.rental_control import event_overrides as overrides_module
@@ -19,6 +20,8 @@ from custom_components.rental_control.allocator.registry_mutation import (
     async_commit_staged_registry,
 )
 from custom_components.rental_control.allocator.registry_mutation import clone_allocator
+from custom_components.rental_control.const import CONF_EXCLUDED_SLOTS
+from custom_components.rental_control.event_overrides_helpers import shell_apply_clear
 from custom_components.rental_control.event_overrides_helpers.shell_apply_clear import (
     clear_owner_arguments,
 )
@@ -28,6 +31,7 @@ from custom_components.rental_control.keymaster_operations import (
 from custom_components.rental_control.keymaster_owner_relocation import (
     async_relocate_owner_for_planned_set,
 )
+from custom_components.rental_control.keymaster_stale_clear import expired_slot_reset
 
 from tests.integration.test_owner_slot_relocation import _set_properties
 from tests.integration.test_stale_slot_clear import _KM_ENTRY_ID
@@ -254,3 +258,64 @@ async def test_fenced_next_guest_does_not_keep_old_clear_carrier(
     assert registry.code_for_identity(_ENDED) is None
     assert registry.code_for_identity(_REMOVED) is None
     assert registry.code_for_identity(_NEXT) == _NEXT_CODE
+
+
+async def _expired(hass, tmp_path: Path, monkeypatch):
+    """Set up expired slot 16 with a recording reset; return its parts."""
+    coordinator, _store, _allocator, lock, entity_ids = await _setup(
+        hass, tmp_path, _field_owners()
+    )
+    calls: list[int] = []
+    monkeypatch.setattr(
+        overrides_module,
+        "async_fire_clear_code",
+        _reset_slot(hass, entity_ids, lock, calls),
+    )
+    return coordinator, lock, entity_ids, calls
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_slot_excluded_while_the_clear_is_fenced_is_not_reset(
+    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The managed range is rechecked right before the reset is sent."""
+    coordinator, lock, _ids, calls = await _expired(hass, tmp_path, monkeypatch)
+    prepare = shell_apply_clear._expired_clear_intent
+
+    async def exclude_then(*args):
+        """Exclude the slot while the clear's fence is prepared."""
+        intent = await prepare(*args)
+        entry = coordinator.config_entry
+        hass.config_entries.async_update_entry(
+            entry,
+            data={**entry.data, CONF_EXCLUDED_SLOTS: [{"slot": _SLOT, "reason": "x"}]},
+        )
+        return intent
+
+    monkeypatch.setattr(shell_apply_clear, "_expired_clear_intent", exclude_then)
+    result = await coordinator.event_overrides._apply_clear(
+        coordinator, _SLOT, preflight_read=True, expired=True
+    )
+
+    assert result.unconfirmed and calls == [] and lock.pins[_SLOT] == _STALE_CODE
+    refusals = coordinator.event_overrides._set_refusals
+    assert refusals[(_SLOT, "clear")] == "target_unmanaged"
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_misaddressed_reset_entity_is_never_pressed(
+    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reset entity no longer this slot's own is not addressed."""
+    coordinator, lock, ids, calls = await _expired(hass, tmp_path, monkeypatch)
+    er.async_get(hass).async_update_entity(
+        ids[f"button.code_slots:{_SLOT}.reset"],
+        disabled_by=er.RegistryEntryDisabler.USER,
+    )
+
+    assert expired_slot_reset(coordinator, _SLOT) is None
+    result = await coordinator.event_overrides._apply_clear(
+        coordinator, _SLOT, preflight_read=True, expired=True
+    )
+
+    assert result.unconfirmed and calls == [] and lock.pins[_SLOT] == _STALE_CODE

@@ -27,6 +27,11 @@ from .allocator.registry import is_observed_alias
 from .allocator.registry_safety_models import validate_pending_fence
 from .allocator.reissue_holds import is_forced_release_hold
 from .coordinator_helpers import slot_exclusions
+from .helpers import is_cleared_keymaster_text_state
+from .keymaster_identity import CapabilityIdentity
+from .keymaster_identity import CapabilityStatus
+from .keymaster_identity import resolve_capability_identity
+from .keymaster_identity import slot_value_observable
 from .keymaster_lifecycle_registry import get_keymaster_lifecycle
 from .keymaster_operation_models import _SERVICE_ALLOWLIST
 from .keymaster_operation_models import VerifiedOperationRejected
@@ -35,6 +40,20 @@ RESET_PROPERTIES = (
     "button.code_slots:{slot}.reset",
     "text.code_slots:{slot}.name",
     "text.code_slots:{slot}.pin",
+)
+# Statuses meaning the resolved entity is no longer this slot's own.
+_MISADDRESSED = frozenset(
+    (
+        CapabilityStatus.INVALID_IDENTITY,
+        CapabilityStatus.KEYMASTER_NOT_FOUND,
+        CapabilityStatus.KEYMASTER_NOT_LOADED,
+        CapabilityStatus.MISSING,
+        CapabilityStatus.AMBIGUOUS,
+        CapabilityStatus.WRONG_DOMAIN,
+        CapabilityStatus.WRONG_PLATFORM,
+        CapabilityStatus.WRONG_CONFIG_ENTRY,
+        CapabilityStatus.DISABLED,
+    )
 )
 
 
@@ -112,7 +131,8 @@ class ExpiredSlotReset:
 
     It quacks like a verified intent for the reset path, but carries no
     fence: it only stays current while the entry's Keymaster lifecycle
-    generation that resolved its entities does.
+    generation that resolved its entities does and each entity still
+    resolves, in the live registry, to this slot's own property.
     """
 
     hass: Any = field(repr=False, compare=False)
@@ -121,6 +141,7 @@ class ExpiredSlotReset:
     generation: int
     slot: int
     entities: dict[str, str] = field(repr=False)
+    identities: dict[str, CapabilityIdentity] = field(repr=False)
     dispatch_guard: Any = None
 
     def entity_id(self, property_key: str) -> str:
@@ -130,14 +151,43 @@ class ExpiredSlotReset:
             raise VerifiedOperationRejected("capability_not_authorized")
         return entity_id
 
+    def _resolve(self, property_key: str) -> Any:
+        """Resolve one property's entity in the live registry."""
+        return resolve_capability_identity(self.hass, self.identities[property_key])
+
     def is_current(self, *, allow_native_empty_text: bool = False) -> bool:
-        """Return whether the resolving lifecycle generation still stands."""
+        """Return whether the lifecycle and every entity address still stand."""
         lifecycle = get_keymaster_lifecycle(self.hass, self.rc_entry_id)
-        return (
-            lifecycle is not None
-            and lifecycle.keymaster_entry_id == self.keymaster_entry_id
-            and lifecycle.generation == self.generation
-        )
+        if (
+            lifecycle is None
+            or lifecycle.keymaster_entry_id != self.keymaster_entry_id
+            or lifecycle.generation != self.generation
+        ):
+            return False
+        for property_key, entity_id in self.entities.items():
+            resolution = self._resolve(property_key)
+            if resolution.status in _MISADDRESSED or resolution.entity_id != entity_id:
+                return False
+        return True
+
+    def observed_empty(self) -> bool:
+        """Return whether the slot's name and PIN are freshly read as empty.
+
+        Masked, restored or otherwise unobservable values never count.
+        """
+        for property_key in self.entities:
+            if property_key.startswith("button."):
+                continue
+            resolution = self._resolve(property_key)
+            state = self.hass.states.get(self.entities[property_key])
+            if (
+                resolution.entity_id != self.entities[property_key]
+                or not slot_value_observable(resolution)
+                or state is None
+                or not is_cleared_keymaster_text_state(state.state)
+            ):
+                return False
+        return self.is_current()
 
     async def async_is_current(self, *, allow_native_empty_text: bool = False) -> bool:
         """Return whether the resolving lifecycle generation still stands."""
@@ -158,6 +208,9 @@ class ExpiredSlotReset:
             raise VerifiedOperationRejected("service_not_authorized")
         if not self.is_current():
             raise VerifiedOperationRejected("operation_not_current")
+        for guard in (self.dispatch_guard, pre_dispatch_guard):
+            if guard is not None and not guard():
+                raise VerifiedOperationRejected("operation_not_current")
         await self.hass.services.async_call(
             domain=domain,
             service=service,
@@ -176,6 +229,7 @@ def expired_slot_reset(coordinator: Any, slot: int) -> ExpiredSlotReset | None:
     if rc_entry_id is None or lifecycle is None:
         return None
     entities: dict[str, str] = {}
+    identities: dict[str, CapabilityIdentity] = {}
     for template in RESET_PROPERTIES:
         property_key = template.format(slot=slot)
         resolution = lifecycle.current.get(property_key)
@@ -190,11 +244,14 @@ def expired_slot_reset(coordinator: Any, slot: int) -> ExpiredSlotReset | None:
         ):
             return None
         entities[property_key] = resolution.entity_id
-    return ExpiredSlotReset(
+        identities[property_key] = identity
+    reset = ExpiredSlotReset(
         hass=coordinator.hass,
         rc_entry_id=rc_entry_id,
         keymaster_entry_id=lifecycle.keymaster_entry_id,
         generation=lifecycle.generation,
         slot=slot,
         entities=entities,
+        identities=identities,
     )
+    return reset if reset.is_current() else None
