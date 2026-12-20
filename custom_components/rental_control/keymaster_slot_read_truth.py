@@ -31,6 +31,7 @@ import logging
 from typing import Any
 
 from .allocator.models import ProtectionLoadState
+from .allocator.registry import is_observed_alias
 from .allocator.registry_safety_models import validate_pending_fence
 from .allocator.reissue_holds import is_forced_release_hold
 from .allocator.sibling_fences import _carriers_at
@@ -204,7 +205,13 @@ def _stale_fences(
     fences: list[dict[str, Any]],
     scope: tuple[str, str, dict[int, str], set[int]],
 ) -> tuple[str, ...]:
-    """Return this entry's fences the fresh read of their slot disproves."""
+    """Return this entry's fences the fresh read of their slot disproves.
+
+    A fence of an owner still bound to its slot is kept as release proof,
+    except an observed alias's on a slot read empty: an alias never moves,
+    so its fence would block the slot for good while its code reservation
+    and any copy elsewhere on the lock are kept by the alias itself.
+    """
     rc_entry_id, lockname, reads, empty = scope
     registry = allocator._registry
     stale: list[str] = []
@@ -228,7 +235,10 @@ def _stale_fences(
             if slot in empty:
                 stale.append(fence["fence_id"])
             continue
-        if code != reads[slot] and not _bound(registry, identity, lockname, slot):
+        if code != reads[slot] and (
+            not _bound(registry, identity, lockname, slot)
+            or (slot in empty and is_observed_alias(identity))
+        ):
             stale.append(fence["fence_id"])
     return tuple(stale)
 

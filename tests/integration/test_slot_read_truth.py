@@ -346,3 +346,34 @@ async def test_other_entry_fences_are_never_resolved(hass, tmp_path: Path) -> No
     assert len(_stale_fences(allocator, data, _fences(store), scope)) == 1
     others = [{**fence, "rc_entry_id": "neighbor-rc"} for fence in _fences(store)]
     assert _stale_fences(allocator, data, others, scope) == ()
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_alias_fence_on_empty_slot_is_resolved(hass, tmp_path: Path) -> None:
+    """A bound alias's fence on a slot read empty no longer blocks its write.
+
+    The alias's PIN is still on the lock in an untracked slot, so the alias
+    and its code reservation stay; only the disproved fence is resolved.
+    """
+    alias = f"{_ALIAS}16"
+    coordinator, store, allocator, lock = await _setup(
+        hass,
+        tmp_path,
+        [
+            ("5284", _owner(alias, 16, observed=True)),
+            ("6396", _lockless(_NEW, None, None)),
+        ],
+    )
+    assert await _prepare(hass, alias, 16) is not None
+    lock.pins[18] = "5284"
+    assert _fence_types(store) == [("allocation", 16)]
+
+    assert await async_reconcile_slot_reads(coordinator, _RC_ENTRY_ID) is None
+
+    assert _fence_types(store) == []
+    assert _owners(store)[alias] == (16, False)
+    assert allocator._registry.code_for_identity(alias) == "5284"
+    await _settled(coordinator, store)
+    assert await _relocate(coordinator, _NEW, 16) is None
+    assert await _prepare(hass, _NEW, 16) is not None
+    assert store.loaded_result.state is ProtectionLoadState.VALID_V2
