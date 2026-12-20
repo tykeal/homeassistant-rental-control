@@ -137,9 +137,13 @@ async def _apply_expired_clear(
         return unconfirmed
     if reset.observed_empty():
         async with self._lock:
-            self.release_pending_clear_slot(slot)
-        report_set_refusal(self, coordinator, slot, None, "clear")
-        return self._operation_result_type(kind="clear", slot=slot, confirmed=True)
+            # The slot may have been written while the lock was awaited.
+            settled = reset.observed_empty() and in_managed_range(coordinator, slot)
+            if settled:
+                self.release_pending_clear_slot(slot)
+        if settled:
+            report_set_refusal(self, coordinator, slot, None, "clear")
+            return self._operation_result_type(kind="clear", slot=slot, confirmed=True)
     fenced = await _expired_clear_intent(coordinator, slot, planned)
     if not in_managed_range(coordinator, slot):
         report_set_refusal(self, coordinator, slot, "target_unmanaged", "clear")
@@ -336,8 +340,15 @@ async def _apply_clear_result(
     if intent is not None and not await async_resolve_verified_clear_fence(intent):
         return self._operation_result_type(kind="clear", slot=slot, unconfirmed=True)
     async with self._lock:
-        if self._pending_fences.get(slot) != operation_id or not all(
-            map(_reservation_allows_clear, [intent, *checks])
+        # The carrier's fence is now tombstoned, so only ``current`` can
+        # still be revalidated.
+        if (
+            self._pending_fences.get(slot) != operation_id
+            or not all(map(_reservation_allows_clear, [intent, *checks]))
+            or (
+                current is not None
+                and not await current.async_is_current(allow_native_empty_text=True)
+            )
         ):
             return self._operation_result_type(
                 kind="clear", slot=slot, unconfirmed=True
