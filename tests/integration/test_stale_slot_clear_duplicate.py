@@ -71,6 +71,8 @@ _ENDED = {
     "accesslimit_date_range_start": datetime.now(UTC) - 2 * _DAY,
     "accesslimit_date_range_end": datetime.now(UTC) - _HOUR,
 }
+_USED_UP = {"accesslimit_count_enabled": True, "accesslimit_count": 0}
+_WEEKDAYS = {"accesslimit_day_of_week_enabled": True}
 
 
 def _window(start: timedelta, end: timedelta) -> dict[str, str]:
@@ -410,6 +412,8 @@ async def test_applied_plan_clears_the_duplicate_once(
         (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "live_age": timedelta(0)}),
         (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "masked_slots": None}),
         (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "live_window": _ENDED}),
+        (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "live_window": _USED_UP}),
+        (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "live_window": _WEEKDAYS}),
         (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "source_pin": "2604"}),
         (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "source_age": timedelta(0)}),
     ],
@@ -437,6 +441,8 @@ async def test_applied_plan_clears_the_duplicate_once(
         "keymaster_just_set",
         "mask_data_unknown",
         "keymaster_window_ended",
+        "keymaster_uses_exhausted",
+        "keymaster_weekday_limit",
         "source_rewritten",
         "source_just_set",
     ],

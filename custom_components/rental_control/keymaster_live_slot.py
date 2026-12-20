@@ -31,6 +31,9 @@ _FIELDS: Final = (
     "accesslimit_date_range_enabled",
     "accesslimit_date_range_start",
     "accesslimit_date_range_end",
+    "accesslimit_count_enabled",
+    "accesslimit_count",
+    "accesslimit_day_of_week_enabled",
 )
 _BUSY: Final = frozenset({"Adding", "Deleting"})
 # Keymaster's post-write grace is 60 seconds; wait well past it.
@@ -47,7 +50,7 @@ def live_slot_confirms(
     """Return whether Keymaster's live data shows ``code`` usable now.
 
     The slot must be synced, enabled, active and inside its live access
-    window, hold ``code``, and the lock's last read must show it in use
+    window, with uses left and no weekday limit, hold ``code``, and the lock's last read must show it in use
     and readable, with no write or sync operation since ``settled_before``.
     """
     live = _live_slot(hass, keymaster_entry_id, slot)
@@ -61,6 +64,8 @@ def live_slot_confirms(
         and live["pin_unreadable"] is False
         and _quiet_since(live, settled_before)
         and _window_open(live, dt_util.utcnow())
+        and _uses_left(live)
+        and live["accesslimit_day_of_week_enabled"] is False
     )
 
 
@@ -126,6 +131,19 @@ def _window_open(live: Mapping[str, Any], now: datetime) -> bool:
         and _aware(start)
         and _aware(end)
         and start <= now < end
+    )
+
+
+def _uses_left(live: Mapping[str, Any]) -> bool:
+    """Return whether any live use limit still leaves the guest a use."""
+    if live["accesslimit_count_enabled"] is False:
+        return True
+    count = live["accesslimit_count"]
+    return (
+        live["accesslimit_count_enabled"] is True
+        and isinstance(count, int)
+        and not isinstance(count, bool)
+        and count > 0
     )
 
 
