@@ -83,18 +83,19 @@ async def _settled(coordinator: Any, store: Any) -> None:
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
-@pytest.mark.parametrize("copy_elsewhere", [True, False])
+@pytest.mark.parametrize("copy_slot", [18, None, 19])
 async def test_field_a_stale_copy_is_cleared_beside_a_current_one(
-    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, copy_elsewhere: bool
+    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, copy_slot: int | None
 ) -> None:
     """Entry A: slot 16's stale PIN is cleared though slot 18 holds it too.
 
     A future overflow stay and a removed booking were adopted at slot 16;
     the current stay's own copy of the same PIN sits in slot 18. Only slot
     16 is cleared. Without the copy in slot 18 the PIN in slot 16 is the
-    current stay's in-stay override and is kept.
+    current stay's in-stay override and is kept, and so it is when the
+    only other copy sits in a slot the current stay is not bound to.
     """
-    alias_slot = 18 if copy_elsewhere else 16
+    alias_slot = 16 if copy_slot is None else 18
     owners = [
         (_STALE, _owner("removed-booking", 16, observed=True)),
         (_STALE, _owner("future-overflow", 16, observed=True)),
@@ -104,8 +105,8 @@ async def test_field_a_stale_copy_is_cleared_beside_a_current_one(
         hass, tmp_path, owners
     )
     coordinator.get_persisted_slot_mappings = dict
-    if copy_elsewhere:
-        lock.pins[18] = _STALE
+    if copy_slot is not None:
+        lock.pins[copy_slot] = _STALE
     calls: list[int] = []
     monkeypatch.setattr(
         overrides_module,
@@ -125,11 +126,11 @@ async def test_field_a_stale_copy_is_cleared_beside_a_current_one(
         coordinator, 16, preflight_read=True, **arguments
     )
 
-    if not copy_elsewhere:
+    if copy_slot != 18:
         assert result.unconfirmed and calls == []
         refusals = coordinator.event_overrides._set_refusals
         assert refusals[(16, "clear")] == "code_owner_current"
-        assert lock.pins == {16: _STALE}
+        assert lock.pins[16] == _STALE
         return
     assert result.confirmed and calls == [16]
     assert lock.pins == {18: _STALE}
@@ -185,6 +186,24 @@ async def test_field_b_disproved_claim_frees_the_planned_slot(
     record = allocator._registry.record_for_identity(_CURRENT)
     assert [owner.identity_key for owner in record.owners] == [_CURRENT]
     assert lock.pins == {16: "6396", 19: "5284"}
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_sighting_follows_the_owner_slot_read_alone(hass, tmp_path: Path) -> None:
+    """A sole owner's sighting drops when only an untracked slot shows its PIN."""
+    coordinator, store, allocator, lock = await _setup(
+        hass, tmp_path, [("5284", _owner("ended-stay", 16, observed=True))]
+    )
+    lock.pins[18] = "5284"
+
+    assert await async_reconcile_slot_reads(coordinator, _RC_ENTRY_ID) is None
+
+    assert _owners(store)["ended-stay"] == (16, False)
+    await allocator.async_sweep(_observation(hass, lock), set())
+    record = allocator._registry.record_for_identity("ended-stay")
+    assert record is not None and not record.owners[0].lock_observed
+    await _settled(coordinator, store)
+    assert lock.pins == {18: "5284"}
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")

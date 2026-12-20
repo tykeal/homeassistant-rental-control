@@ -18,7 +18,7 @@ bookkeeping in one protected snapshot:
   owner is unknown once the slot is read empty (a fence of an owner still
   bound to the slot stays: it proves that owner's later release);
 * an owner recorded as seen in a slot whose read disproves it is
-  recorded as no longer seen (see ``release_guard.slot_read_cleared``).
+  recorded as no longer seen.
 
 Only this entry's records on its verified lock are touched, only for
 readable managed slots the operator has not excluded and no operation
@@ -30,8 +30,6 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from .allocator import release_guard
-from .allocator.models import CycleObservation
 from .allocator.models import ProtectionLoadState
 from .allocator.registry_safety_models import validate_pending_fence
 from .allocator.reissue_holds import is_forced_release_hold
@@ -141,7 +139,7 @@ def evaluate_slot_reads(
     }
     scope = (rc_entry_id, lockname, reads, empty)
     stale = _stale_fences(allocator, data, fences, scope)
-    unseen = _unseen_owners(allocator, observation, scope)
+    unseen = _unseen_owners(allocator, scope)
     if not stale and not unseen:
         return None
     return StaleBookkeeping(
@@ -212,31 +210,25 @@ def _bound(registry: Any, identity: str, lockname: str, slot: int) -> bool:
 
 def _unseen_owners(
     allocator: Any,
-    observation: CycleObservation,
     scope: tuple[str, str, dict[int, str], set[int]],
 ) -> tuple[str, ...]:
     """Return owners recorded as seen in a slot whose fresh read disproves it.
 
-    The owner's code is either absent from every readable managed slot or
-    kept by another owner while this slot does not show it.
+    A sighting is about the owner's own slot only, as in
+    ``release_guard.refresh_owner_observed``; a copy of the code in another
+    slot never makes the claim to this one true.
     """
     rc_entry_id, lockname, reads, _empty = scope
-    observations = [observation]
     unseen: list[str] = []
     for record in allocator._registry.records.values():
         for owner in record.owners:
             if (
-                owner.entry_id != rc_entry_id
-                or owner.lockname != lockname
-                or owner.slot not in reads
-                or not owner.lock_observed
-                or is_forced_release_hold(owner.identity_key)
-                or reads[owner.slot] == record.code
+                owner.entry_id == rc_entry_id
+                and owner.lockname == lockname
+                and owner.slot in reads
+                and owner.lock_observed
+                and not is_forced_release_hold(owner.identity_key)
+                and reads[owner.slot] != record.code
             ):
-                continue
-            if (
-                not observation.unreadable_slots
-                and record.code not in observation.observed_codes
-            ) or release_guard.slot_read_cleared(record, owner, observations):
                 unseen.append(owner.identity_key)
     return tuple(sorted(unseen))

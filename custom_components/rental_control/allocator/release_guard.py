@@ -100,9 +100,17 @@ def _slot_read(
             observation.lockname == owner.lockname
             and owner.slot in observation.managed_slots
             and owner.slot not in observation.unreadable_slots
-            and (observation.slot_codes.get(owner.slot) == record.code) is presents
+            and _presents(observation, owner.slot, record.code) is presents
             for observation in observations
         )
+    )
+
+
+def _presents(observation: CycleObservation, slot: int, code: str) -> bool:
+    """Return whether the observation shows the code in the slot."""
+    return (
+        observation.slot_codes.get(slot) == code
+        or observation.observed_codes.get(code) == slot
     )
 
 
@@ -182,8 +190,12 @@ def refresh_owner_observed(
     owner: AllocationOwner,
     observations: list[CycleObservation],
 ) -> None:
-    """Refresh observed state, judging a read-cleared owner by its slot."""
-    if slot_read_cleared(record, owner, observations):
+    """Refresh observed state; a read of the owner's own slot decides it.
+
+    Whether the code may still be programmed elsewhere is a separate
+    release question, answered by ``owner_still_programmed``.
+    """
+    if _slot_read(record, owner, observations, presents=False):
         owner.lock_observed = False
         return
     owner_still_programmed(record, owner, observations)

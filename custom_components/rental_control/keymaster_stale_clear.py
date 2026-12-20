@@ -114,7 +114,7 @@ def stale_clear_carrier(
         if reason == "code_owner_current" and (
             owner.lockname == lockname
             and owner.slot not in (None, slot)
-            and any(code == observed for other, code in codes.items() if other != slot)
+            and codes.get(owner.slot) == observed
         ):
             continue
         if reason is not None:
