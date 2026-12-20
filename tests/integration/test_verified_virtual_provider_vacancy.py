@@ -139,7 +139,10 @@ async def _install(
     runtime.lock.provider = provider_class(
         hass=hass,
         lock_entity_id=_LOCK_ENTITY_ID,
-        keymaster_config_entry=SimpleNamespace(data={"start_from": _SLOT, "slots": 1}),
+        keymaster_config_entry=SimpleNamespace(
+            entry_id=runtime.lock.keymaster_config_entry_id,
+            data={"start_from": _SLOT, "slots": 1},
+        ),
         device_registry=dr.async_get(hass),
         entity_registry=er.async_get(hass),
     )
