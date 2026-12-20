@@ -323,9 +323,11 @@ async def test_misaddressed_reset_entity_is_never_pressed(
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
-@pytest.mark.parametrize("observable", [True, False])
+@pytest.mark.parametrize(
+    ("observable", "lingering"), [(True, False), (False, False), (False, True)]
+)
 async def test_expired_reset_through_the_real_dispatcher(
-    hass, tmp_path: Path, observable: bool
+    hass, tmp_path: Path, observable: bool, lingering: bool
 ) -> None:
     """The reset is confirmed only from an observable empty name and PIN.
 
@@ -340,12 +342,19 @@ async def test_expired_reset_through_the_real_dispatcher(
     async def press(call) -> None:
         """Empty the slot like Keymaster's reset, maybe leaving it unread."""
         pressed.append(call.data["entity_id"])
-        hass.states.async_set(ids[f"text.code_slots:{_SLOT}.name"], "")
-        attributes = {} if observable else {"restored": True}
+        if not lingering:
+            hass.states.async_set(ids[f"text.code_slots:{_SLOT}.name"], "")
+        attributes = {} if observable or lingering else {"restored": True}
         hass.states.async_set(ids[f"text.code_slots:{_SLOT}.pin"], "", attributes)
 
+    async def set_value(call) -> None:
+        """Clear the lingering name; the PIN turns unreadable meanwhile."""
+        hass.states.async_set(call.data["entity_id"], call.data["value"])
+        pin = ids[f"text.code_slots:{_SLOT}.pin"]
+        hass.states.async_set(pin, "", {"restored": True})
+
     hass.services.async_register("button", "press", press)
-    hass.services.async_register("text", "set_value", lambda _call: None)
+    hass.services.async_register("text", "set_value", set_value)
 
     result = await coordinator.event_overrides._apply_clear(
         coordinator, _SLOT, preflight_read=True, expired=True

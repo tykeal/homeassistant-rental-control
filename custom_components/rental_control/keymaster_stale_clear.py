@@ -229,6 +229,9 @@ class ExpiredSlotReset:
             service_data=service_data or {},
             blocking=True,
         )
+        if not await self.async_is_current(allow_native_empty_text=True):
+            # The reset may have happened; report it unconfirmed for retry.
+            raise VerifiedOperationRejected("operation_invalidated_after_dispatch")
 
 
 def expired_slot_reset(coordinator: Any, slot: int) -> ExpiredSlotReset | None:
