@@ -122,10 +122,10 @@ async def _apply_expired_clear(
     """Reset an expired managed slot whatever its records still say.
 
     Only a slot outside the managed range, or one the operator excluded,
-    is refused. The reset is carried by this entry's owner bound to the
-    slot when one can be fenced, else addressed through the verified
-    lifecycle directly. Unverified (legacy) lifecycles keep the plain
-    clear path.
+    is refused. The reset is always addressed through the verified
+    lifecycle; when this entry's owner bound to the slot can be fenced,
+    the fence records the clear for releasing the slot's owners.
+    Unverified (legacy) lifecycles keep the plain clear path.
     """
     unconfirmed = self._operation_result_type(kind="clear", slot=slot, unconfirmed=True)
     if not in_managed_range(coordinator, slot):
@@ -152,8 +152,10 @@ async def _apply_expired_clear(
     )
     operation_id = str(self._module.uuid.uuid4())
     await _set_pending_clear(self, slot, operation_id)
+    # The fence only records the clear for release bookkeeping; the reset
+    # itself is sent through the lifecycle so no store check can refuse it.
     result = await _dispatch_clear(
-        self, coordinator, slot, None, _in_range_only(coordinator, fenced or reset)
+        self, coordinator, slot, None, _in_range_only(coordinator, reset)
     )
     return await _apply_clear_result(self, slot, operation_id, fenced, result)
 

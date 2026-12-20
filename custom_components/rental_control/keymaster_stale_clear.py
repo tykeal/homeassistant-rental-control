@@ -9,11 +9,11 @@ is reset no matter which door code records, fences, holds or adoption
 state still stand for it. The only boundary is the managed range itself,
 minus slots the operator excluded.
 
-When this entry's ledger has an owner bound to the slot, the reset is
-carried by that owner's pending-clear fence, whose confirmed tombstone
-lets the allocator release the slot's owners afterwards. Otherwise the
-reset is addressed through the entry's verified Keymaster lifecycle
-directly. Nothing here refuses because of what the slot's records say.
+The reset is addressed through the entry's verified Keymaster lifecycle.
+When this entry's ledger has an owner bound to the slot, that owner's
+pending-clear fence records the clear too, and its confirmed tombstone
+lets the allocator release the slot's owners afterwards. Nothing here
+refuses because of what the slot's records say.
 """
 
 from __future__ import annotations
@@ -170,27 +170,38 @@ class ExpiredSlotReset:
                 return False
         return True
 
-    def observed_empty(self) -> bool:
-        """Return whether the slot's name and PIN are freshly read as empty.
+    def _observed_values(self) -> list[str] | None:
+        """Return the slot's name and PIN states when freshly observable.
 
-        Masked, restored or otherwise unobservable values never count.
+        Masked, restored or otherwise unobservable values give None.
         """
-        for property_key in self.entities:
+        values: list[str] = []
+        for property_key, entity_id in self.entities.items():
             if property_key.startswith("button."):
                 continue
             resolution = self._resolve(property_key)
-            state = self.hass.states.get(self.entities[property_key])
+            state = self.hass.states.get(entity_id)
             if (
-                resolution.entity_id != self.entities[property_key]
+                resolution.entity_id != entity_id
                 or not slot_value_observable(resolution)
                 or state is None
-                or not is_cleared_keymaster_text_state(state.state)
             ):
-                return False
-        return self.is_current()
+                return None
+            values.append(state.state)
+        return values if self.is_current() else None
+
+    def observed_empty(self) -> bool:
+        """Return whether the slot's name and PIN are freshly read as empty."""
+        values = self._observed_values()
+        return values is not None and all(map(is_cleared_keymaster_text_state, values))
 
     async def async_is_current(self, *, allow_native_empty_text: bool = False) -> bool:
-        """Return whether the resolving lifecycle generation still stands."""
+        """Return whether the reset still addresses this slot.
+
+        Reads taken to confirm the reset must also be observable.
+        """
+        if allow_native_empty_text:
+            return self._observed_values() is not None
         return self.is_current()
 
     async def async_call(

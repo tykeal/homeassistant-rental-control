@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import replace
 from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
@@ -319,3 +320,36 @@ async def test_misaddressed_reset_entity_is_never_pressed(
     )
 
     assert result.unconfirmed and calls == [] and lock.pins[_SLOT] == _STALE_CODE
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize("observable", [True, False])
+async def test_expired_reset_through_the_real_dispatcher(
+    hass, tmp_path: Path, observable: bool
+) -> None:
+    """The reset is confirmed only from an observable empty name and PIN.
+
+    No owner of this entry is bound to the slot, so no fence carries it.
+    """
+    neighbor = replace(_owner("neighbor-booking", _SLOT), entry_id="neighbor-rc")
+    coordinator, _store, _allocator, _lock, ids = await _setup(
+        hass, tmp_path, [(_STALE_CODE, neighbor)]
+    )
+    pressed: list[str] = []
+
+    async def press(call) -> None:
+        """Empty the slot like Keymaster's reset, maybe leaving it unread."""
+        pressed.append(call.data["entity_id"])
+        hass.states.async_set(ids[f"text.code_slots:{_SLOT}.name"], "")
+        attributes = {} if observable else {"restored": True}
+        hass.states.async_set(ids[f"text.code_slots:{_SLOT}.pin"], "", attributes)
+
+    hass.services.async_register("button", "press", press)
+    hass.services.async_register("text", "set_value", lambda _call: None)
+
+    result = await coordinator.event_overrides._apply_clear(
+        coordinator, _SLOT, preflight_read=True, expired=True
+    )
+
+    assert pressed == [ids[f"button.code_slots:{_SLOT}.reset"]]
+    assert result.confirmed is observable
