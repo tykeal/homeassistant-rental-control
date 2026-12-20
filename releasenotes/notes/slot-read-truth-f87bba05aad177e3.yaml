@@ -18,6 +18,6 @@ fixes:
     still never cleared from its own slot.
   - |
     A code conflict between two stays is now resolved once a fresh read
-    shows the code in one stay's slot and not in the other's. The stay
-    whose slot no longer shows the code is released, and the conflict
-    notice is withdrawn.
+    of both stays' slots shows the ended stay's slot without the code.
+    The ended stay is released, the other keeps the code, and the
+    conflict notice is withdrawn.

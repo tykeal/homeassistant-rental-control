@@ -72,15 +72,20 @@ def slot_read_cleared(
     """Return whether a fresh read disproves an owner's claim to its slot.
 
     The owner's own managed slot was read and does not present the code,
-    while the slot of another owner, not in ``gone``, was read presenting
-    it. That copy of the code stands for the other owner, never this one.
+    while another owner, not in ``gone``, keeps the code reserved and its
+    slot was read too, with or without the code. Any copy of the code
+    elsewhere stands for that owner, never this one. An owner whose slot
+    went unread may still hold the code there, so the conflict stays.
     """
     if not _slot_read(record, owner, observations, presents=False):
         return False
     return any(
         other is not owner
         and other.identity_key not in gone
-        and _slot_read(record, other, observations, presents=True)
+        and (
+            _slot_read(record, other, observations, presents=True)
+            or _slot_read(record, other, observations, presents=False)
+        )
         for other in record.owners
     )
 

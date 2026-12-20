@@ -377,3 +377,21 @@ async def test_alias_fence_on_empty_slot_is_resolved(hass, tmp_path: Path) -> No
     assert await _relocate(coordinator, _NEW, 16) is None
     assert await _prepare(hass, _NEW, 16) is not None
     assert store.loaded_result.state is ProtectionLoadState.VALID_V2
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_ended_owner_of_a_shared_pin_retires_when_both_slots_read_empty(
+    hass, tmp_path: Path
+) -> None:
+    """An ended stay sharing the selected stay's PIN no longer blocks its move."""
+    owners = [("5284", _owner("ended-stay", 16)), ("5284", _owner(_NEW, 17))]
+    coordinator, _store, allocator, lock = await _setup(hass, tmp_path, owners)
+    assert await _prepare(hass, "ended-stay", 16) is not None
+    assert await _relocate(coordinator, _NEW, 18) == "owner_shared"
+
+    report = await allocator.async_sweep(_observation(hass, lock), {_NEW})
+
+    assert [item.identity_key for item in report.released] == ["ended-stay"]
+    assert allocator._registry.code_for_identity(_NEW) == "5284"
+    assert await _relocate(coordinator, _NEW, 18) is None
+    assert _location(allocator, _NEW) == (_KM_ENTRY_ID, 18)
