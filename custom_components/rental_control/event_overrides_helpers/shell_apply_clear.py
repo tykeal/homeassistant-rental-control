@@ -328,6 +328,10 @@ async def _apply_clear_result(
                 kind="clear", slot=slot, unconfirmed=True
             )
         mutation = decide_clear_result_mutation(result)
+        if mutation["clear_slot"] and not await _still_reset(current):
+            return self._operation_result_type(
+                kind="clear", slot=slot, unconfirmed=True
+            )
         if mutation["record_error"]:
             _log_clear_not_confirmed(self, slot, result)
             self._record_slot_error(slot, mutation["record_error"])
@@ -345,10 +349,7 @@ async def _apply_clear_result(
         if (
             self._pending_fences.get(slot) != operation_id
             or not all(map(_reservation_allows_clear, [intent, *checks]))
-            or (
-                current is not None
-                and not await current.async_is_current(allow_native_empty_text=True)
-            )
+            or not await _still_reset(current)
         ):
             return self._operation_result_type(
                 kind="clear", slot=slot, unconfirmed=True
@@ -359,6 +360,14 @@ async def _apply_clear_result(
         self._clear_assignment(slot)
         self._clear_slot_error(slot)
     return result
+
+
+async def _still_reset(current: Any) -> bool:
+    """Return whether ``current``'s slot is still observably empty, if any."""
+    return current is None or (
+        await current.async_is_current(allow_native_empty_text=True)
+        and current.observed_empty()
+    )
 
 
 def _log_clear_not_confirmed(self: Any, slot: int, result: Any) -> None:

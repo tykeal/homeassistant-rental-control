@@ -78,16 +78,25 @@ async def test_pin_written_while_awaiting_the_lock_is_still_reset(
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
-async def test_lock_switched_while_resolving_fence_leaves_slot_pending(
-    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("change", ["lock", "pin"])
+async def test_change_while_resolving_fence_leaves_slot_pending(
+    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
-    """The reset is revalidated after the carrier's fence is resolved."""
-    coordinator, _lock, _ids, calls = await _expired(hass, tmp_path, monkeypatch)
+    """The reset is revalidated after the carrier's fence is resolved.
+
+    Selecting another lock, or a PIN written back into the slot, leaves
+    the clear pending for a retry.
+    """
+    coordinator, _lock, ids, calls = await _expired(hass, tmp_path, monkeypatch)
     resolve = shell_apply_clear.async_resolve_verified_clear_fence
 
-    async def resolve_then_switch(intent):
-        """Resolve the fence, then select another lock."""
+    async def resolve_then_change(intent):
+        """Resolve the fence, then change the lock or the slot."""
         resolved = await resolve(intent)
+        if change == "pin":
+            pin = ids[f"text.code_slots:{_SLOT}.pin"]
+            hass.states.async_set(pin, _STALE_CODE)
+            return resolved
         entry = coordinator.config_entry
         data = dict(entry.data)
         key = next(k for k, v in data.items() if v == _KM_ENTRY_ID)
@@ -95,7 +104,7 @@ async def test_lock_switched_while_resolving_fence_leaves_slot_pending(
         return resolved
 
     monkeypatch.setattr(
-        shell_apply_clear, "async_resolve_verified_clear_fence", resolve_then_switch
+        shell_apply_clear, "async_resolve_verified_clear_fence", resolve_then_change
     )
     result = await coordinator.event_overrides._apply_clear(
         coordinator, _SLOT, preflight_read=True, expired=True
