@@ -209,6 +209,7 @@ def _observe(
     }
     now = dt_util.as_utc(dt_util.now())
     index = CapabilityRegistryIndex.build(coordinator.hass)
+    clearing = _clearing_slots(inputs)
     return (
         None,
         codes,
@@ -216,6 +217,7 @@ def _observe(
             item.slot
             for item in managed
             if item.slot in codes
+            and item.slot not in clearing
             and _opens(item, now)
             and lock_confirms_slot(
                 coordinator.hass,
@@ -225,6 +227,18 @@ def _observe(
                 index,
             )
         ),
+    )
+
+
+def _clearing_slots(inputs: _AuthorizationInputs) -> frozenset[int]:
+    """Return this Keymaster entry's slots a durable reset fence still holds."""
+    entry_id = inputs.keymaster_entry.entry_id
+    return frozenset(
+        fence["slot"]
+        for fence in inputs.loaded.data.get("pending_fences", [])
+        if validate_pending_fence(fence)
+        and fence["original_km_entry_id"] == entry_id
+        and fence["fence_type"] == "pending_clear"
     )
 
 

@@ -16,12 +16,15 @@ A lock Keymaster never reads PINs from, because its entry skips PIN
 reads or its Zigbee provider substitutes the code it last wrote, cannot
 confirm the PIN at all. While any Rental Control operation holds or awaits
 the slot, its reported state may be about to change, so it confirms
-nothing. Only all of these together show that a guest can
+nothing. Keymaster marks a slot it starts to reset or write in its own
+lock data before it notifies the sync sensor, so that live sync state
+must also read ``Synced``. Only all of these together show that a guest can
 use the slot's PIN; anything unresolved counts as unconfirmed.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime
 from datetime import timedelta
 from typing import Any
@@ -61,6 +64,7 @@ def lock_confirms_slot(
         not _reads_lock_pins(hass, keymaster_entry_id)
         or slot_is_masked(hass, keymaster_entry_id, slot)
         or slot_operation_claimed(hass, keymaster_entry_id, slot)
+        or not _keymaster_reports_synced(hass, keymaster_entry_id, slot)
     ):
         return False
     index = registry_index or CapabilityRegistryIndex.build(hass)
@@ -101,6 +105,31 @@ def _reads_lock_pins(hass: HomeAssistant, keymaster_entry_id: str) -> bool:
         else None
     )
     return lock is not None and lock.platform not in _CACHED_PIN_PLATFORMS
+
+
+def _keymaster_reports_synced(
+    hass: HomeAssistant, keymaster_entry_id: str, slot: int
+) -> bool:
+    """Return whether Keymaster's live lock data reports the slot synced.
+
+    This reads Keymaster's private lock data defensively; any shape it does
+    not recognise counts as not synced.
+    """
+    try:
+        domain_data = hass.data.get("keymaster")
+        coordinator = (
+            domain_data.get("coordinator") if isinstance(domain_data, Mapping) else None
+        )
+        kmlocks = getattr(coordinator, "kmlocks", None)
+        kmlock = (
+            kmlocks.get(keymaster_entry_id) if isinstance(kmlocks, Mapping) else None
+        )
+        code_slots = getattr(kmlock, "code_slots", None)
+        code_slot = code_slots.get(slot) if isinstance(code_slots, Mapping) else None
+        synced = getattr(code_slot, "synced", None)
+    except Exception:  # private Keymaster data must never break reads
+        return False
+    return isinstance(synced, str) and synced == "Synced"
 
 
 def _settled(state: Any, settled_before: datetime) -> bool:
