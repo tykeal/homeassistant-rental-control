@@ -17,8 +17,9 @@ reads or its Zigbee provider substitutes the code it last wrote, cannot
 confirm the PIN at all. While any Rental Control operation holds or awaits
 the slot, its reported state may be about to change, so it confirms
 nothing. Keymaster marks a slot it starts to reset or write in its own
-lock data before it notifies the sync sensor, so that live sync state
-must also read ``Synced``. Only all of these together show that a guest can
+lock data before it notifies its entities, so that live data must also
+show the slot synced, active, holding the same PIN read in use and
+readable, and settled since its last write. Only all of these together show that a guest can
 use the slot's PIN; anything unresolved counts as unconfirmed.
 """
 
@@ -57,18 +58,21 @@ def lock_confirms_slot(
     keymaster_entry_id: str,
     generation: int,
     slot: int,
+    code: str,
     registry_index: CapabilityRegistryIndex | None = None,
 ) -> bool:
-    """Return whether Keymaster reports the slot's PIN read live on the lock."""
+    """Return whether Keymaster reports ``code`` read live on the lock."""
+    settled_before = dt_util.utcnow() - _SETTLED
     if (
         not _reads_lock_pins(hass, keymaster_entry_id)
         or slot_is_masked(hass, keymaster_entry_id, slot)
         or slot_operation_claimed(hass, keymaster_entry_id, slot)
-        or not _keymaster_reports_synced(hass, keymaster_entry_id, slot)
+        or not _keymaster_reports_live(
+            hass, keymaster_entry_id, slot, code, settled_before
+        )
     ):
         return False
     index = registry_index or CapabilityRegistryIndex.build(hass)
-    settled_before = dt_util.utcnow() - _SETTLED
     for domain, name, expected in _LIVE_STATES:
         key = f"{domain}.code_slots:{slot}.{name}"
         identity = CapabilityIdentity(
@@ -107,13 +111,19 @@ def _reads_lock_pins(hass: HomeAssistant, keymaster_entry_id: str) -> bool:
     return lock is not None and lock.platform not in _CACHED_PIN_PLATFORMS
 
 
-def _keymaster_reports_synced(
-    hass: HomeAssistant, keymaster_entry_id: str, slot: int
+def _keymaster_reports_live(
+    hass: HomeAssistant,
+    keymaster_entry_id: str,
+    slot: int,
+    code: str,
+    settled_before: datetime,
 ) -> bool:
-    """Return whether Keymaster's live lock data reports the slot synced.
+    """Return whether Keymaster's live lock data shows ``code`` in use.
 
-    This reads Keymaster's private lock data defensively; any shape it does
-    not recognise counts as not synced.
+    The slot must be synced and active, hold ``code``, and the lock's last
+    read must show it in use and readable, with no write or sync operation
+    since ``settled_before``. This reads Keymaster's private lock data
+    defensively; any shape it does not recognise counts as unconfirmed.
     """
     try:
         domain_data = hass.data.get("keymaster")
@@ -125,11 +135,39 @@ def _keymaster_reports_synced(
             kmlocks.get(keymaster_entry_id) if isinstance(kmlocks, Mapping) else None
         )
         code_slots = getattr(kmlock, "code_slots", None)
-        code_slot = code_slots.get(slot) if isinstance(code_slots, Mapping) else None
-        synced = getattr(code_slot, "synced", None)
+        live = code_slots.get(slot) if isinstance(code_slots, Mapping) else None
+        values = {
+            name: getattr(live, name, None)
+            for name in (
+                "synced",
+                "pin",
+                "active",
+                "lock_in_use",
+                "pin_unreadable",
+                "last_code_set_at",
+                "sync_op_started_at",
+            )
+        }
     except Exception:  # private Keymaster data must never break reads
         return False
-    return isinstance(synced, str) and synced == "Synced"
+    return (
+        live is not None
+        and isinstance(values["synced"], str)
+        and values["synced"] == "Synced"
+        and values["pin"] == code
+        and values["active"] is True
+        and values["lock_in_use"] is True
+        and values["pin_unreadable"] is False
+        and all(
+            at is None
+            or (
+                isinstance(at, datetime)
+                and at.tzinfo is not None
+                and at <= settled_before
+            )
+            for at in (values["last_code_set_at"], values["sync_op_started_at"])
+        )
+    )
 
 
 def _settled(state: Any, settled_before: datetime) -> bool:

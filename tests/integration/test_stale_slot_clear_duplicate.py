@@ -141,7 +141,15 @@ async def _layout(
         },
         timestamp=_since(read_live),
     )
-    code_slot = SimpleNamespace(synced=read_live.get("live_sync", "Synced"))
+    code_slot = SimpleNamespace(
+        synced=read_live.get("live_sync", "Synced"),
+        pin=read_live.get("live_pin", planned_code),
+        active=True,
+        lock_in_use=True,
+        pin_unreadable=False,
+        last_code_set_at=datetime.now(UTC) - read_live.get("live_age", 2 * _HOUR),
+        sync_op_started_at=None,
+    )
     kmlock = SimpleNamespace(code_slots={_PLANNED: code_slot})
     hass.data["keymaster"] = {
         "coordinator": SimpleNamespace(kmlocks={_KM_ENTRY_ID: kmlock})
@@ -348,6 +356,8 @@ async def test_applied_plan_clears_the_duplicate_once(
         (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "platform": "zha"}),
         (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "platform": "mqtt"}),
         (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "live_sync": "Deleting"}),
+        (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "live_pin": "2604"}),
+        (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "live_age": timedelta(0)}),
     ],
     ids=[
         "absent",
@@ -369,6 +379,8 @@ async def test_applied_plan_clears_the_duplicate_once(
         "zigbee_cached_pin",
         "zigbee2mqtt_cached_pin",
         "keymaster_deleting",
+        "keymaster_new_pin",
+        "keymaster_just_set",
     ],
 )
 async def test_unproven_duplicate_is_kept(

@@ -136,12 +136,7 @@ def stale_clear_carrier(
     reason = _allocator_refusal(allocator, rc_entry_id)
     if reason is not None:
         return None, reason
-    reason, codes, usable = _observe(coordinator, rc_entry_id, slot, inputs)
-    if reason is not None:
-        return None, reason
-    observed = codes.get(slot, "")
     registry = allocator._registry
-    record = registry.records.get(observed) if observed else None
     bound = sorted(
         (
             (item, owner)
@@ -151,6 +146,16 @@ def stale_clear_carrier(
         ),
         key=lambda pair: pair[1].identity_key,
     )
+    targets = {
+        current.slots.get(_base_identity(owner.identity_key)) for _item, owner in bound
+    }
+    reason, codes, usable = _observe(
+        coordinator, rc_entry_id, slot, inputs, targets - {None, slot}
+    )
+    if reason is not None:
+        return None, reason
+    observed = codes.get(slot, "")
+    record = registry.records.get(observed) if observed else None
     if not any(owner.identity_key == planned for _item, owner in bound):
         planned = None
     current_keys = current.keys
@@ -181,10 +186,14 @@ def stale_clear_carrier(
 
 
 def _observe(
-    coordinator: Any, rc_entry_id: str, slot: int, inputs: _AuthorizationInputs
+    coordinator: Any,
+    rc_entry_id: str,
+    slot: int,
+    inputs: _AuthorizationInputs,
+    targets: set[int | None],
 ) -> tuple[str | None, dict[int, str], frozenset[int]]:
     """Return a refusal, the code each readable managed slot presents, and
-    the slots Keymaster also reports synced to and active on the lock."""
+    those of the ``targets`` Keymaster reports live with that code."""
     from .allocator.reissue_preview import observe_managed_slots_without_mutation
 
     identity = cycle_requests.verified_observation_identity(
@@ -208,6 +217,11 @@ def _observe(
         and item.actual_code
     }
     now = dt_util.as_utc(dt_util.now())
+    candidates = [
+        item for item in managed if item.slot in codes and item.slot in targets
+    ]
+    if not candidates:
+        return None, codes, frozenset()
     index = CapabilityRegistryIndex.build(coordinator.hass)
     clearing = _clearing_slots(inputs)
     return (
@@ -215,15 +229,15 @@ def _observe(
         codes,
         frozenset(
             item.slot
-            for item in managed
-            if item.slot in codes
-            and item.slot not in clearing
+            for item in candidates
+            if item.slot not in clearing
             and _opens(item, now)
             and lock_confirms_slot(
                 coordinator.hass,
                 inputs.keymaster_entry.entry_id,
                 inputs.lifecycle.generation,
                 item.slot,
+                codes[item.slot],
                 index,
             )
         ),
