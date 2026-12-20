@@ -14,7 +14,9 @@ PIN and ``Synced`` even when the lock returns another code, so the PIN
 text and sync state must also have settled well past that grace period.
 A lock Keymaster never reads PINs from, because its entry skips PIN
 reads or its Zigbee provider substitutes the code it last wrote, cannot
-confirm the PIN at all. Only all of these together show that a guest can
+confirm the PIN at all. While any Rental Control operation holds or awaits
+the slot, its reported state may be about to change, so it confirms
+nothing. Only all of these together show that a guest can
 use the slot's PIN; anything unresolved counts as unconfirmed.
 """
 
@@ -34,6 +36,7 @@ from .keymaster_identity import CapabilityIdentity
 from .keymaster_identity import CapabilityRegistryIndex
 from .keymaster_identity import resolve_capability_identity
 from .keymaster_masked_slots import slot_is_masked
+from .keymaster_slot_operations import slot_operation_claimed
 
 _LIVE_STATES: Final = (
     ("binary_sensor", "active", "on"),
@@ -43,7 +46,7 @@ _LIVE_STATES: Final = (
 # Keymaster's post-write grace is 60 seconds; wait well past it.
 _SETTLED: Final = timedelta(minutes=5)
 # Providers that report a cached PIN when the lock returns none.
-_CACHED_PIN_PLATFORMS: Final = frozenset({"zha"})
+_CACHED_PIN_PLATFORMS: Final = frozenset({"mqtt", "zha"})
 
 
 def lock_confirms_slot(
@@ -54,8 +57,10 @@ def lock_confirms_slot(
     registry_index: CapabilityRegistryIndex | None = None,
 ) -> bool:
     """Return whether Keymaster reports the slot's PIN read live on the lock."""
-    if not _reads_lock_pins(hass, keymaster_entry_id) or slot_is_masked(
-        hass, keymaster_entry_id, slot
+    if (
+        not _reads_lock_pins(hass, keymaster_entry_id)
+        or slot_is_masked(hass, keymaster_entry_id, slot)
+        or slot_operation_claimed(hass, keymaster_entry_id, slot)
     ):
         return False
     index = registry_index or CapabilityRegistryIndex.build(hass)

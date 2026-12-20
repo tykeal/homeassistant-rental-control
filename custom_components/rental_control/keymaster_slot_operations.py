@@ -129,6 +129,18 @@ async def async_keymaster_slot_operation(
                 pending.pop(slot, None)
 
 
+def slot_operation_claimed(
+    hass: HomeAssistant, keymaster_entry_id: str, slot: int
+) -> bool:
+    """Return whether any operation holds or awaits one entry and slot."""
+    domain_data = hass.data.get(DOMAIN)
+    locks = domain_data.get(_LOCKS_KEY) if isinstance(domain_data, dict) else None
+    state = locks.get((keymaster_entry_id, slot)) if isinstance(locks, dict) else None
+    return isinstance(state, _SlotOperationLock) and bool(
+        state.claims or state.lock.locked()
+    )
+
+
 def _lock_state(
     domain_data: dict[str, Any], key: tuple[str, int]
 ) -> tuple[dict[tuple[str, int], _SlotOperationLock], _SlotOperationLock]:

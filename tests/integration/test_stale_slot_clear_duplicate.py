@@ -35,6 +35,9 @@ from custom_components.rental_control.event_overrides_helpers.shell_apply_clear 
 from custom_components.rental_control.keymaster_operations import (
     async_prepare_verified_operation_intent,
 )
+from custom_components.rental_control.keymaster_slot_operations import (
+    async_keymaster_slot_operation,
+)
 from custom_components.rental_control.reconciliation import ActionKind
 from custom_components.rental_control.reconciliation import DesiredPlan
 from custom_components.rental_control.reconciliation import SlotAction
@@ -338,6 +341,7 @@ async def test_applied_plan_clears_the_duplicate_once(
         (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "age": timedelta(seconds=30)}),
         (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "skip_pin_reads": True}),
         (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "platform": "zha"}),
+        (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "platform": "mqtt"}),
     ],
     ids=[
         "absent",
@@ -357,6 +361,7 @@ async def test_applied_plan_clears_the_duplicate_once(
         "just_written",
         "pin_reads_skipped",
         "zigbee_cached_pin",
+        "zigbee2mqtt_cached_pin",
     ],
 )
 async def test_unproven_duplicate_is_kept(
@@ -385,6 +390,24 @@ async def test_unproven_duplicate_is_kept(
     assert refusals[(_SLOT, "clear")] == "code_owner_current"
     assert store.loaded_result.data["pending_fences"] == before
     assert allocator._registry.code_for_identity(_PAST) == _STALE_CODE
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_duplicate_waits_while_planned_slot_is_in_use(
+    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An operation in progress on the planned slot defers the clear."""
+    coordinator, _store, _allocator, lock, calls = await _layout(
+        hass, tmp_path, monkeypatch, _STALE_CODE
+    )
+
+    async with async_keymaster_slot_operation(hass, _KM_ENTRY_ID, _PLANNED):
+        held = await _clear(coordinator, _BOTH)
+    result = await _clear(coordinator, _BOTH)
+
+    assert held.unconfirmed
+    assert result.confirmed and calls == [_SLOT]
+    assert lock.pins[_PLANNED] == _STALE_CODE
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
