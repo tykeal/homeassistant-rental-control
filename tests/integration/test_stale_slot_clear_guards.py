@@ -362,3 +362,21 @@ async def test_expired_reset_through_the_real_dispatcher(
 
     assert pressed == [ids[f"button.code_slots:{_SLOT}.reset"]]
     assert result.confirmed is observable
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_reset_is_not_sent_once_another_lock_is_selected(
+    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Selecting another lock mid-clear stops the reset on the old one."""
+    coordinator, lock, _ids, calls = await _expired(hass, tmp_path, monkeypatch)
+    reset = expired_slot_reset(coordinator, _SLOT)
+    assert reset is not None and reset.is_current()
+    entry = coordinator.config_entry
+    data = dict(entry.data)
+    key = next(k for k, v in data.items() if v == _KM_ENTRY_ID)
+    hass.config_entries.async_update_entry(entry, data={**data, key: "other-km"})
+
+    assert not reset.is_current()
+    assert expired_slot_reset(coordinator, _SLOT) is None
+    assert calls == [] and lock.pins[_SLOT] == _STALE_CODE

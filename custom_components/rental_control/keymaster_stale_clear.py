@@ -23,6 +23,8 @@ from dataclasses import field
 from typing import Any
 
 from .allocator.association_references import ledger_allocation_references
+from .allocator.associations import AssociationMode
+from .allocator.associations import AssociationTuple
 from .allocator.registry import is_observed_alias
 from .allocator.registry_safety_models import validate_pending_fence
 from .allocator.reissue_holds import is_forced_release_hold
@@ -155,6 +157,17 @@ class ExpiredSlotReset:
         """Resolve one property's entity in the live registry."""
         return resolve_capability_identity(self.hass, self.identities[property_key])
 
+    def _lock_still_selected(self) -> bool:
+        """Return whether the entry still selects the resolving lock."""
+        config_entry = self.hass.config_entries.async_get_entry(self.rc_entry_id)
+        data = getattr(config_entry, "data", None)
+        association = AssociationTuple.from_config(data) if data is not None else None
+        return (
+            association is not None
+            and association.mode is AssociationMode.VERIFIED
+            and association.verified_keymaster_entry_id == self.keymaster_entry_id
+        )
+
     def is_current(self, *, allow_native_empty_text: bool = False) -> bool:
         """Return whether the lifecycle and every entity address still stand."""
         lifecycle = get_keymaster_lifecycle(self.hass, self.rc_entry_id)
@@ -162,6 +175,7 @@ class ExpiredSlotReset:
             lifecycle is None
             or lifecycle.keymaster_entry_id != self.keymaster_entry_id
             or lifecycle.generation != self.generation
+            or not self._lock_still_selected()
         ):
             return False
         for property_key, entity_id in self.entities.items():
