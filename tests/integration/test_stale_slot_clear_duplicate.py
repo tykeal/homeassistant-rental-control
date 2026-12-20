@@ -16,6 +16,7 @@ from datetime import datetime
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import slugify
@@ -53,7 +54,7 @@ _PLANNED = _SLOT + 2
 _ALIAS = f"{_PAST}:observed:{_RC_ENTRY_ID}:{_KM_ENTRY_ID}:{_PLANNED}"
 _OWN_CODE = "6043"
 _DAY = timedelta(days=1)
-_LIVE = {"active": "on", "synced": "Synced"}
+_LIVE = {"active": "on", "synced": "Synced", "in_use": True, "unreadable": False}
 _BOTH = {_STAY: _PLANNED, _PAST: _PLANNED}
 _OPEN = {"enabled_state": "on", "use_date_range_state": "off"}
 
@@ -77,7 +78,7 @@ async def _layout(
     *,
     lone=False,
     access: dict[str, str] = _OPEN,
-    live: dict[str, str] | None = _LIVE,
+    live: dict[str, Any] | None = _LIVE,
 ):
     """Build the field layout; ``planned_code`` is what the stay's slot shows.
 
@@ -119,7 +120,15 @@ async def _layout(
     coordinator._read_slot_snapshot = read
     if live is not None:
         _report_live(hass, live)
-    hass.states.async_set(ids[f"text.code_slots:{_PLANNED}.pin"], planned_code or "")
+    read_live = {} if live is None or planned_code is None else live
+    hass.states.async_set(
+        ids[f"text.code_slots:{_PLANNED}.pin"],
+        planned_code or "",
+        {
+            "in_use": read_live.get("in_use"),
+            "pin_unreadable": read_live.get("unreadable"),
+        },
+    )
     calls: list[int] = []
     monkeypatch.setattr(
         overrides_module, "async_fire_clear_code", _reset_slot(hass, ids, lock, calls)
@@ -127,7 +136,7 @@ async def _layout(
     return coordinator, store, allocator, lock, calls
 
 
-def _report_live(hass, live: dict[str, str]) -> None:
+def _report_live(hass, live: dict[str, Any]) -> None:
     """Register the stay's slot's Keymaster active and sync sensors."""
     km_entry = hass.config_entries.async_get_entry(_KM_ENTRY_ID)
     for domain, name in (("binary_sensor", "active"), ("sensor", "synced")):
@@ -295,6 +304,8 @@ async def test_applied_plan_clears_the_duplicate_once(
         (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "active": "off"}),
         (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "synced": "Adding"}),
         (_STALE_CODE, False, _BOTH, _OPEN, None),
+        (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "unreadable": True}),
+        (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "in_use": None}),
     ],
     ids=[
         "absent",
@@ -308,6 +319,8 @@ async def test_applied_plan_clears_the_duplicate_once(
         "inactive",
         "unsynced",
         "no_live_sensors",
+        "masked",
+        "occupancy_unconfirmed",
     ],
 )
 async def test_unproven_duplicate_is_kept(
@@ -318,7 +331,7 @@ async def test_unproven_duplicate_is_kept(
     unreadable: bool,
     slots: dict[str, int],
     access: dict[str, str],
-    live: dict[str, str] | None,
+    live: dict[str, Any] | None,
 ) -> None:
     """Without the PIN live in the stay's other planned slot, nothing moves."""
     coordinator, store, allocator, lock, calls = await _layout(
