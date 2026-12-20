@@ -13,5 +13,6 @@ fixes:
     slot, so the guest keeps access there; the stale copy is cleared and
     its record is released once the planned slot's record covers the
     code. Without that proof, such as when the planned slot is
-    unreadable, disabled, not yet synced, or shows another PIN, the slot
-    is still kept.
+    unreadable, disabled, not yet synced, or shows another PIN, or when
+    Keymaster skips PIN reads or uses a Zigbee lock that reports cached
+    PINs, the slot is still kept.

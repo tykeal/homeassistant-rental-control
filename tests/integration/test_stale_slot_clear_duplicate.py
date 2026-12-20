@@ -98,6 +98,12 @@ async def _layout(
     if lone:
         owners = [owners[0], owners[3]]
     coordinator, store, allocator, lock, ids = await _setup(hass, tmp_path, owners)
+    if live is not None and live.get("skip_pin_reads"):
+        km_entry = hass.config_entries.async_get_entry(_KM_ENTRY_ID)
+        hass.config_entries.async_update_entry(
+            km_entry, data={**km_entry.data, "skip_pin_reads": True}
+        )
+        await hass.async_block_till_done()
     assert await async_prepare_verified_operation_intent(
         hass,
         _RC_ENTRY_ID,
@@ -148,6 +154,13 @@ async def _layout(
 def _report_live(hass, live: dict[str, Any]) -> None:
     """Register the stay's slot's Keymaster active and sync sensors."""
     km_entry = hass.config_entries.async_get_entry(_KM_ENTRY_ID)
+    lock = er.async_get(hass).async_get_or_create(
+        "lock",
+        live.get("platform", "zwave_js"),
+        "physical-lock",
+        suggested_object_id="selected_physical_lock",
+    )
+    assert lock.entity_id == km_entry.data["lock_entity_id"]
     for domain, name in (("binary_sensor", "active"), ("sensor", "synced")):
         key = f"{domain}.code_slots:{_PLANNED}.{name}"
         entry = er.async_get(hass).async_get_or_create(
@@ -323,6 +336,8 @@ async def test_applied_plan_clears_the_duplicate_once(
         (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "in_use": None}),
         (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "masked": True}),
         (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "age": timedelta(seconds=30)}),
+        (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "skip_pin_reads": True}),
+        (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "platform": "zha"}),
     ],
     ids=[
         "absent",
@@ -340,6 +355,8 @@ async def test_applied_plan_clears_the_duplicate_once(
         "occupancy_unconfirmed",
         "flagged_masked",
         "just_written",
+        "pin_reads_skipped",
+        "zigbee_cached_pin",
     ],
 )
 async def test_unproven_duplicate_is_kept(

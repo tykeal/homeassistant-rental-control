@@ -12,8 +12,10 @@ showing the slot in use with a readable code, and Keymaster must not flag
 the slot masked. For a while after a write Keymaster keeps the configured
 PIN and ``Synced`` even when the lock returns another code, so the PIN
 text and sync state must also have settled well past that grace period.
-Only all of these together show that a guest can use the slot's PIN;
-anything unresolved counts as unconfirmed.
+A lock Keymaster never reads PINs from, because its entry skips PIN
+reads or its Zigbee provider substitutes the code it last wrote, cannot
+confirm the PIN at all. Only all of these together show that a guest can
+use the slot's PIN; anything unresolved counts as unconfirmed.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from typing import Any
 from typing import Final
 
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 from homeassistant.util import slugify
 
@@ -39,6 +42,8 @@ _LIVE_STATES: Final = (
 )
 # Keymaster's post-write grace is 60 seconds; wait well past it.
 _SETTLED: Final = timedelta(minutes=5)
+# Providers that report a cached PIN when the lock returns none.
+_CACHED_PIN_PLATFORMS: Final = frozenset({"zha"})
 
 
 def lock_confirms_slot(
@@ -49,7 +54,9 @@ def lock_confirms_slot(
     registry_index: CapabilityRegistryIndex | None = None,
 ) -> bool:
     """Return whether Keymaster reports the slot's PIN read live on the lock."""
-    if slot_is_masked(hass, keymaster_entry_id, slot):
+    if not _reads_lock_pins(hass, keymaster_entry_id) or slot_is_masked(
+        hass, keymaster_entry_id, slot
+    ):
         return False
     index = registry_index or CapabilityRegistryIndex.build(hass)
     settled_before = dt_util.utcnow() - _SETTLED
@@ -75,6 +82,20 @@ def lock_confirms_slot(
         if domain != "binary_sensor" and not _settled(state, settled_before):
             return False
     return True
+
+
+def _reads_lock_pins(hass: HomeAssistant, keymaster_entry_id: str) -> bool:
+    """Return whether Keymaster reads this lock's PINs back from the lock."""
+    entry = hass.config_entries.async_get_entry(keymaster_entry_id)
+    if entry is None or entry.data.get("skip_pin_reads", False) is not False:
+        return False
+    lock_entity_id = entry.data.get("lock_entity_id")
+    lock = (
+        er.async_get(hass).async_get(lock_entity_id)
+        if isinstance(lock_entity_id, str)
+        else None
+    )
+    return lock is not None and lock.platform not in _CACHED_PIN_PLATFORMS
 
 
 def _settled(state: Any, settled_before: datetime) -> bool:
