@@ -35,6 +35,25 @@ def _coordinator_module() -> Any:
     return importlib.import_module("custom_components.rental_control.coordinator")
 
 
+async def _async_apply_after_slot_reads(
+    coordinator: Any, plan: Any, res_by_key: dict[str, Any]
+) -> list[OperationResult]:
+    """Let fresh slot reads correct the ledger, then apply the plan."""
+    from ..keymaster_slot_read_truth import async_reconcile_slot_reads
+
+    try:
+        reason = await async_reconcile_slot_reads(coordinator, coordinator._entry_id)
+    except Exception:
+        _LOGGER.debug("Slot read reconciliation failed", exc_info=True)
+    else:
+        if reason is not None:
+            _LOGGER.debug("Slot read reconciliation skipped: %s", reason)
+    results: list[OperationResult] = await coordinator.event_overrides.async_apply_plan(
+        coordinator, plan, res_by_key
+    )
+    return results
+
+
 class CoordinatorAllocationMixin:
     """Provide extracted coordinator allocation behavior."""
 
@@ -105,7 +124,7 @@ class CoordinatorAllocationMixin:
                 )
                 operation_results: list[OperationResult] = []
             else:
-                operation_results = await event_overrides.async_apply_plan(
+                operation_results = await _async_apply_after_slot_reads(
                     self, plan, res_by_key
                 )
             self._apply_observed_code_results(plan, res_by_key, operation_results)

@@ -746,20 +746,23 @@ async def test_uncertain_cycle_does_not_withdraw_resolved_notice(
     assert len(notices.dismissed) == 1
 
 
-async def test_same_entry_retained_alias_keeps_notice(
+async def test_same_entry_alias_is_released_once_its_slot_reads_clear(
     notices: _Notices,
 ) -> None:
-    """A retained alias keeps its notice even after a readable slot clears."""
+    """An alias keeps its notice until a fresh read of its slot disproves it.
+
+    The code stays shown in the guest's slot, so the alias's own slot read
+    without it releases the alias and withdraws the conflict notice.
+    """
     alias = f"old:observed:u16:{_LOCK}:17"
     allocator = _allocator(_hass({"u16": {}}), ("u16", "guest", 16), ("u16", alias, 17))
     adoption_reports.report_adoption_conflict(
         allocator, allocator._registry.records[_CODE]
     )
-    for status in (
-        SlotStatus.OCCUPIED,
-        SlotStatus.FREE,
-        SlotStatus.UNKNOWN,
-        SlotStatus.OCCUPIED,
+    for status, kept in (
+        (SlotStatus.OCCUPIED, True),
+        (SlotStatus.UNKNOWN, True),
+        (SlotStatus.FREE, False),
     ):
         slots = [
             ManagedSlot(
@@ -781,9 +784,9 @@ async def test_same_entry_retained_alias_keeps_notice(
                 active_keys={"guest"},
             )
         )
-    assert alias in _owners(allocator)
+        assert (alias in _owners(allocator)) is kept
+        assert len(notices.dismissed) == (0 if kept else 1)
     assert len(notices.created) == 1
-    assert notices.dismissed == []
 
 
 async def test_entry_removal_withdraws_only_a_resolved_tracked_notice(

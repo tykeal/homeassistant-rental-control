@@ -44,8 +44,6 @@ _REASONS = {
     "source_pending_clear": "the record's previous slot still awaits a clear",
     "source_held": "a hold still depends on the record's previous slot",
     "source_unreadable": "the record's previous slot could not be read",
-    "slot_owner_current": "a current reservation's door code record is bound "
-    "to the slot",
     "slot_unreadable": "the slot could not be read",
     "slots_unreadable": "a managed slot could not be read to rule out the code",
     "target_claimed": "another code record already claims the slot",

@@ -1,0 +1,23 @@
+---
+fixes:
+  - |
+    Rental Control now trusts a fresh verified read of each managed slot
+    over its own saved door code records. Before each refresh applies
+    its plan, it corrects records that the read disproves: a pending
+    clear of a slot that reads empty is confirmed, an allocation hold
+    left at a slot its stay has moved away from is released, and a stay
+    recorded as seen in a slot that now shows another code or none is
+    no longer counted as holding that slot. Previously such records
+    blocked writes on every refresh, so new guests could go without a
+    code.
+  - |
+    A stale code in one slot is now cleared even when the same PIN also
+    sits in another slot for the current stay. Only the stale slot's
+    copy is removed. A stay that has not started yet no longer counts as
+    current for this check. The PIN of a stay that is in progress is
+    still never cleared from its own slot.
+  - |
+    A code conflict between two stays is now resolved once a fresh read
+    shows the code in one stay's slot and not in the other's. The stay
+    whose slot no longer shows the code is released, and the conflict
+    notice is withdrawn.

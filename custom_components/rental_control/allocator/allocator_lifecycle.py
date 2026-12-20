@@ -435,4 +435,4 @@ class AllocatorLifecycleMixin(ABC):
         observations: list[CycleObservation],
     ) -> None:
         """Refresh observed state without making a release decision."""
-        release_guard.owner_still_programmed(record, owner, observations)
+        release_guard.refresh_owner_observed(record, owner, observations)

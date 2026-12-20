@@ -257,7 +257,6 @@ async def test_stale_target_fence_is_resolved_before_set_dispatch(
     [
         ("target_occupied", "target_not_free"),
         ("code_observed", "code_observed"),
-        ("fence_owner_code_observed", "target_fenced"),
         ("slot_unreadable", "slots_unreadable"),
     ],
 )
@@ -271,8 +270,6 @@ async def test_stale_target_fence_needs_complete_empty_evidence(
         lock.pins[18] = "8642"
     elif case == "code_observed":
         lock.pins[16] = _CODES["c"]
-    elif case == "fence_owner_code_observed":
-        lock.pins[16] = "2468"
     else:
         lock.unreadable.add(17)
     before_ledger = _ledger(allocator)
@@ -394,7 +391,6 @@ async def test_stale_sighting_mismatch_writes(
         ("code_on_lock", "code_observed"),
         ("slot_unreadable", "slots_unreadable"),
         ("pending_clear", "source_pending_clear"),
-        ("target_code_on_lock", "target_claimed"),
         ("fence_other_lock", "owner_unfenced"),
         ("fence_target", "target_fenced"),
     ],
@@ -420,8 +416,6 @@ async def test_lock_evidence_still_refuses(
             _with(allocation, slot=16, fence_type="pending_clear", owner_ref=owner_ref)
         )
         fences[-1]["fence_id"] = "e" * 32
-    if case == "target_code_on_lock":
-        lock.pins[19] = "2468"
     if case == "fence_other_lock":
         owner_ref = _owner_ref(store, "c")
         fences.append(_with(allocation, owner_ref=owner_ref, fence_id="f" * 32))

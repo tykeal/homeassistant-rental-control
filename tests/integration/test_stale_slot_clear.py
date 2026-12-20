@@ -344,7 +344,7 @@ async def test_in_stay_override_is_kept_until_the_stay_ends(
         ("unreadable", "slot_unreadable"),
         ("excluded", "target_unmanaged"),
         ("unverified", "observation_not_current"),
-        ("current_owner", "slot_owner_current"),
+        ("current_owner", "code_owner_current"),
         ("other_entry", "code_owner_other_entry"),
     ],
 )
@@ -358,7 +358,7 @@ async def test_unproven_stale_slot_is_never_cleared(
     """Without fresh verified proof the slot keeps its code and its owners."""
     owners = _field_owners()
     if condition == "current_owner":
-        owners.append(("6043", _owner(_FUTURE + "-now", _SLOT, observed=False)))
+        owners.append((_STALE_CODE, _owner(_FUTURE + "-now", _SLOT, observed=False)))
     if condition == "other_entry":
         neighbor = replace(_owner("neighbor-booking", None), entry_id="neighbor-rc")
         owners.append((_STALE_CODE, neighbor))

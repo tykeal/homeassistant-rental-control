@@ -7,13 +7,15 @@ a slot no current reservation stands for, the protected path still needs
 a ledger owner bound to that slot to carry the pending-clear fence. The
 slot's persisted mapping may name an unrelated reservation, so the
 carrier is chosen from what a fresh read of the verified lock shows in
-the slot instead: every owner of the code it presents and every owner
-bound to it must belong to this entry and to no current reservation, and
-the carrier is one of those stale owners. Any current owner keeps the
-slot, so an operator's in-stay PIN override is never cleared during the
-stay, unless the same fresh read shows its code in the other slot it is
-bound to: a duplicate of a current guest's code left in a second slot is
-stale, since the guest's own slot still presents it. Nothing is written here; refusals are returned as reason codes.
+the slot instead. The read is the truth for that slot: only the code it
+presents can be protected there, so an owner bound to the slot for any
+other code is stale bookkeeping and never keeps the slot. Every owner of
+the presented code must belong to this entry, and none may be a stay in
+progress (an operator may override only the occupying stay's PIN), unless
+that stay is bound elsewhere and the same fresh read shows its code in
+another managed slot: removing this slot's duplicate leaves the guest's
+own copy in place. Future and ended stays never keep a slot the plan
+clears. Nothing is written here; refusals are returned as reason codes.
 """
 
 from __future__ import annotations
@@ -21,6 +23,8 @@ from __future__ import annotations
 from collections.abc import Iterable
 from datetime import datetime
 from typing import Any
+
+from homeassistant.util import dt as dt_util
 
 from .allocator.association_references import ledger_allocation_references
 from .allocator.models import AllocationOwner
@@ -38,15 +42,30 @@ from .reconciliation.desired import select_eligible_reservations
 def current_reservation_keys(
     reservations: Iterable[Any], now: datetime
 ) -> frozenset[str]:
-    """Return identities, past fingerprints included, of current stays.
+    """Return identities, past fingerprints included, of stays in progress.
 
     A listed stay whose buffered end has passed is not current, as the
-    planner drops it too, unless check-in tracking still protects it.
+    planner drops it too, unless check-in tracking still protects it. A
+    stay whose buffered start is still ahead occupies no slot yet, so an
+    operator's PIN in a slot the plan clears is never its override.
     """
     return frozenset(
         key
         for reservation in select_eligible_reservations(list(reservations), now=now)
+        if _in_progress(reservation, now)
         for key in (reservation.identity_key, *reservation.fingerprint_history)
+    )
+
+
+def _in_progress(reservation: Any, now: datetime) -> bool:
+    """Return whether a stay is checked in or its lock access has begun."""
+    start = getattr(reservation, "buffered_start", None) or getattr(
+        reservation, "start", None
+    )
+    return (
+        bool(getattr(reservation, "protected_active", False))
+        or not isinstance(start, datetime)
+        or dt_util.as_utc(start) <= dt_util.as_utc(now)
     )
 
 
@@ -95,7 +114,7 @@ def stale_clear_carrier(
         if reason == "code_owner_current" and (
             owner.lockname == lockname
             and owner.slot not in (None, slot)
-            and codes.get(owner.slot) == observed
+            and any(code == observed for other, code in codes.items() if other != slot)
         ):
             continue
         if reason is not None:
@@ -105,8 +124,6 @@ def stale_clear_carrier(
             return None, "slot_owner_other_entry"
         if is_forced_release_hold(owner.identity_key):
             return None, "owner_held"
-        if _protects_slot(owner.identity_key, current_keys, planned):
-            return None, "slot_owner_current"
     return _carrier(inputs, rc_entry_id, slot, observed, bound, planned)
 
 

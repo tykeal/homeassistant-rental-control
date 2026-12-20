@@ -5,10 +5,11 @@
 The owner relocation refuses a planned SET when the ledger says the
 reservation's owner, or another owner of the planned slot, was seen on
 the lock, or when the owner holds an allocation fence at a slot other
-than its own. Those are bookkeeping facts. A target allocation fence
-can be retired only when its same-entry owner and allocation are
-identified and that code is absent from the complete fresh read. Pending
-clears and fences from other entries or operations still refuse.
+than its own. Those are bookkeeping facts, and a fresh read of the
+planned slot decides them per slot: a claim or same-entry allocation
+fence of the planned slot is stale once that slot is read empty, even
+while the owner's code is still shown in another slot. Pending clears
+and fences from other entries or operations still refuse.
 """
 
 from __future__ import annotations
@@ -139,8 +140,8 @@ def _stale_fences(
 
     An allocation fence for this exact owner and allocation may also be
     stale at the planned slot, but only after the caller has freshly proved
-    that slot empty and the owner's code absent from every readable managed
-    slot. Pending clears and every other target fence still refuse.
+    that slot empty, so the owner's code is not in it. Pending clears and
+    every other target fence still refuse.
     """
     data = inputs.loaded.data
     fences, holds = data.get("pending_fences"), data.get("holds")
@@ -217,7 +218,7 @@ def _allocation_fence_owner_code_absent(
     allocator: Any,
     observation: CycleObservation,
 ) -> bool:
-    """Prove a same-entry allocation fence's exact code absent on this lock."""
+    """Prove a same-entry allocation fence's exact code absent from its slot."""
     ledger = data.get("ledger")
     records = ledger.get("records") if isinstance(ledger, dict) else None
     if not isinstance(records, list):
@@ -270,7 +271,7 @@ def _allocation_fence_owner_code_absent(
     return bool(
         record is not None
         and record.code_ref == expected_code_ref
-        and record.code not in observation.observed_codes
+        and observation.slot_codes.get(fence["slot"]) != record.code
     )
 
 
@@ -286,9 +287,8 @@ def _stale_sightings(
     Only the reservation's own owner and this entry's ordinary owners of
     the planned slot qualify. A hold or observed alias of the planned
     slot or of the reservation, one reserving the moving code at its old
-    slot, another entry's observed owner of the planned slot or an owner
-    whose code is still read anywhere refuses, as in the relocation's
-    own claim check.
+    slot or another entry's observed owner of the planned slot refuses, as
+    in the relocation's own claim check.
     """
     moving_record, owner = moving
     unseen = [owner.identity_key] if owner.lock_observed else []
@@ -323,8 +323,10 @@ def _stale_claim(
     request: RelocationRequest,
     observation: CycleObservation,
 ) -> bool:
-    """Return whether another observed claim of the planned slot is stale."""
+    """Return whether the fresh read of the planned slot disproves a claim."""
     return (
         other.entry_id == request.rc_entry_id
-        and record.code not in observation.observed_codes
+        and request.slot in observation.managed_slots
+        and request.slot not in observation.unreadable_slots
+        and observation.slot_codes.get(request.slot) != record.code
     )
