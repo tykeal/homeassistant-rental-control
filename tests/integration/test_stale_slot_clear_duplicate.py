@@ -10,10 +10,12 @@ bound to a second slot that presents the same PIN, which the plan clears.
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import fields
 from dataclasses import replace
 from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
+from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -23,7 +25,6 @@ from homeassistant.util import slugify
 import pytest
 
 from custom_components.rental_control import event_overrides as overrides_module
-from custom_components.rental_control import keymaster_slot_presence
 from custom_components.rental_control.allocator.models import ProtectionLoadState
 from custom_components.rental_control.allocator.registry_mutation import (
     async_commit_staged_registry,
@@ -42,6 +43,9 @@ from custom_components.rental_control.reconciliation import ActionKind
 from custom_components.rental_control.reconciliation import DesiredPlan
 from custom_components.rental_control.reconciliation import SlotAction
 
+from tests.fixtures.keymaster_releases import KEYMASTER_BASELINE
+from tests.fixtures.keymaster_releases import import_keymaster_release
+from tests.fixtures.keymaster_releases import remove_imported_package
 from tests.integration.test_stale_slot_clear import _FUTURE
 from tests.integration.test_stale_slot_clear import _KM_ENTRY_ID
 from tests.integration.test_stale_slot_clear import _RC_ENTRY_ID
@@ -62,6 +66,11 @@ _HOUR = timedelta(hours=1)
 _LIVE = {"active": "on", "synced": "Synced", "in_use": True, "unreadable": False}
 _BOTH = {_STAY: _PLANNED, _PAST: _PLANNED}
 _OPEN = {"enabled_state": "on", "use_date_range_state": "off"}
+_ENDED = {
+    "accesslimit_date_range_enabled": True,
+    "accesslimit_date_range_start": datetime.now(UTC) - 2 * _DAY,
+    "accesslimit_date_range_end": datetime.now(UTC) - _HOUR,
+}
 
 
 def _window(start: timedelta, end: timedelta) -> dict[str, str]:
@@ -141,30 +150,71 @@ async def _layout(
         },
         timestamp=_since(read_live),
     )
-    code_slot = SimpleNamespace(
-        synced=read_live.get("live_sync", "Synced"),
-        pin=read_live.get("live_pin", planned_code),
-        active=True,
-        lock_in_use=True,
-        pin_unreadable=False,
-        last_code_set_at=datetime.now(UTC) - read_live.get("live_age", 2 * _HOUR),
-        sync_op_started_at=None,
+    _install_keymaster(hass, tmp_path, planned_code, read_live)
+    calls: list[int] = []
+    reset = _reset_slot(hass, ids, lock, calls)
+
+    async def reset_live(coordinator: Any, slot: int, **kwargs: Any):
+        """Reset the slot and, as Keymaster does, its live PIN."""
+        result = await reset(coordinator, slot, **kwargs)
+        if result.confirmed:
+            kmlocks = hass.data["keymaster"]["coordinator"].kmlocks
+            kmlocks[_KM_ENTRY_ID].code_slots[slot].pin = ""
+        return result
+
+    monkeypatch.setattr(overrides_module, "async_fire_clear_code", reset_live)
+    return coordinator, store, allocator, lock, calls
+
+
+def _install_keymaster(
+    hass, tmp_path: Path, planned_code: str | None, live: dict[str, Any]
+) -> None:
+    """Publish both slots' live data through packaged Keymaster classes."""
+    module_name = "custom_components.keymaster"
+    import_keymaster_release(KEYMASTER_BASELINE, tmp_path / "keymaster", module_name)
+    try:
+        lock_module = import_module(f"{module_name}.lock")
+        synced = import_module(f"{module_name}.const").Synced
+    finally:
+        remove_imported_package(module_name)
+    kmlock = lock_module.KeymasterLock(
+        lock_name="Selected lock",
+        lock_entity_id="lock.selected_physical_lock",
+        keymaster_config_entry_id=_KM_ENTRY_ID,
+        code_slots={
+            number: lock_module.KeymasterCodeSlot(number=number)
+            for number in (_SLOT, _PLANNED)
+        },
     )
-    kmlock = SimpleNamespace(code_slots={_PLANNED: code_slot})
+    now = datetime.now(UTC)
+    for number, values in (
+        (
+            _SLOT,
+            {
+                "pin": live.get("source_pin", _STALE_CODE),
+                "last_code_set_at": now - live.get("source_age", 2 * _HOUR),
+            },
+        ),
+        (
+            _PLANNED,
+            {
+                "pin": live.get("live_pin", planned_code),
+                "synced": synced(live.get("live_sync", "Synced")),
+                "lock_in_use": True,
+                "last_code_set_at": now - live.get("live_age", 2 * _HOUR),
+                **live.get("live_window", {}),
+            },
+        ),
+    ):
+        code_slot = kmlock.code_slots[number]
+        known = {item.name for item in fields(code_slot)}
+        for name, value in {"synced": synced.SYNCED, **values}.items():
+            assert name in known
+            setattr(code_slot, name, value)
+    kmlock.masked_code_slots = live.get("masked_slots", set())
     hass.data["keymaster"] = {
         "coordinator": SimpleNamespace(kmlocks={_KM_ENTRY_ID: kmlock})
     }
-    masked = frozenset({_PLANNED} if read_live.get("masked") else ())
-    monkeypatch.setattr(
-        keymaster_slot_presence,
-        "slot_is_masked",
-        lambda _hass, _entry, slot: slot in masked,
-    )
-    calls: list[int] = []
-    monkeypatch.setattr(
-        overrides_module, "async_fire_clear_code", _reset_slot(hass, ids, lock, calls)
-    )
-    return coordinator, store, allocator, lock, calls
 
 
 def _report_live(hass, live: dict[str, Any]) -> None:
@@ -350,7 +400,7 @@ async def test_applied_plan_clears_the_duplicate_once(
         (_STALE_CODE, False, _BOTH, _OPEN, None),
         (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "unreadable": True}),
         (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "in_use": None}),
-        (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "masked": True}),
+        (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "masked_slots": {_PLANNED}}),
         (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "age": timedelta(seconds=30)}),
         (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "skip_pin_reads": True}),
         (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "platform": "zha"}),
@@ -358,6 +408,10 @@ async def test_applied_plan_clears_the_duplicate_once(
         (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "live_sync": "Deleting"}),
         (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "live_pin": "2604"}),
         (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "live_age": timedelta(0)}),
+        (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "masked_slots": None}),
+        (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "live_window": _ENDED}),
+        (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "source_pin": "2604"}),
+        (_STALE_CODE, False, _BOTH, _OPEN, {**_LIVE, "source_age": timedelta(0)}),
     ],
     ids=[
         "absent",
@@ -381,6 +435,10 @@ async def test_applied_plan_clears_the_duplicate_once(
         "keymaster_deleting",
         "keymaster_new_pin",
         "keymaster_just_set",
+        "mask_data_unknown",
+        "keymaster_window_ended",
+        "source_rewritten",
+        "source_just_set",
     ],
 )
 async def test_unproven_duplicate_is_kept(

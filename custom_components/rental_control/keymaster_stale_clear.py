@@ -42,6 +42,7 @@ from .allocator.reissue_holds import is_forced_release_hold
 from .coordinator_helpers import cycle_requests
 from .coordinator_helpers import slot_exclusions
 from .keymaster_identity import CapabilityRegistryIndex
+from .keymaster_live_slot import live_slot_settled
 from .keymaster_operation_models import _AuthorizationInputs
 from .keymaster_runtime import coordinator_lock_key
 from .keymaster_slot_presence import lock_confirms_slot
@@ -160,6 +161,9 @@ def stale_clear_carrier(
         planned = None
     current_keys = current.keys
     duplicate = _duplicate_owners(bound, slot, codes, usable, current.slots)
+    if duplicate and not live_slot_settled(coordinator.hass, lockname, slot, observed):
+        # A write to this slot may not have reached its published PIN yet.
+        duplicate = frozenset()
     for owner in getattr(record, "owners", ()):
         reason = _code_owner_refusal(owner, rc_entry_id, current_keys, planned)
         if reason == "code_owner_current" and (

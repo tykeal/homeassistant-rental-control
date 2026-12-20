@@ -9,7 +9,8 @@ fixes:
     inside its access window, Keymaster must report that slot synced to
     and active on the lock with its last lock read showing the code in
     use and unmasked, settled well past Keymaster's post-write grace
-    period, and the same refresh must not rewrite that
+    period, Keymaster's live lock data must agree, the slot being cleared
+    must not hold a newer PIN, and the same refresh must not rewrite that
     slot, so the guest keeps access there; the stale copy is cleared and
     its record is released once the planned slot's record covers the
     code. Without that proof, such as when the planned slot is
