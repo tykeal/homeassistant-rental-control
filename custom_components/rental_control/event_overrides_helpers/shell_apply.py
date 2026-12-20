@@ -129,7 +129,7 @@ async def async_apply_plan(self, coordinator: Any, plan, res_by_key):
                             coordinator,
                             action,
                             res_by_key,
-                            getattr(plan, "selected", None),
+                            plan,
                         ),
                     )
                 )

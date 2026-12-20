@@ -10,6 +10,7 @@ bound to a second slot that presents the same PIN, which the plan clears.
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import replace
 from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
@@ -30,6 +31,7 @@ from custom_components.rental_control.event_overrides_helpers.shell_apply_clear 
 from custom_components.rental_control.keymaster_operations import (
     async_prepare_verified_operation_intent,
 )
+from custom_components.rental_control.reconciliation import ActionKind
 
 from tests.integration.test_stale_slot_clear import _FUTURE
 from tests.integration.test_stale_slot_clear import _KM_ENTRY_ID
@@ -46,14 +48,34 @@ _PAST = "current-stay-past"
 _PLANNED = _SLOT + 2
 _ALIAS = f"{_PAST}:observed:{_RC_ENTRY_ID}:{_KM_ENTRY_ID}:{_PLANNED}"
 _OWN_CODE = "6043"
+_DAY = timedelta(days=1)
+_OPEN = {"enabled_state": "on", "use_date_range_state": "off"}
+
+
+def _window(start: timedelta, end: timedelta) -> dict[str, str]:
+    """Return an enabled slot's access window relative to now."""
+    now = datetime.now(UTC)
+    return {
+        "enabled_state": "on",
+        "use_date_range_state": "on",
+        "start_state": (now + start).isoformat(),
+        "end_state": (now + end).isoformat(),
+    }
 
 
 async def _layout(
-    hass, tmp_path: Path, monkeypatch, planned_code: str | None, *, lone=False
+    hass,
+    tmp_path: Path,
+    monkeypatch,
+    planned_code: str | None,
+    *,
+    lone=False,
+    access: dict[str, str] = _OPEN,
 ):
     """Build the field layout; ``planned_code`` is what the stay's slot shows.
 
-    With ``lone``, the past identity is the code's only owner.
+    With ``lone``, the past identity is the code's only owner. ``access``
+    is the enabled switch and access window the stay's slot reads with.
     """
     owners = [
         (_STALE_CODE, _owner(_PAST, _SLOT)),
@@ -78,6 +100,15 @@ async def _layout(
     )
     if planned_code is not None:
         lock.pins[_PLANNED] = planned_code
+
+    def read(slot: int):
+        """Read a slot, with the stay's slot open as ``access`` says."""
+        snapshot = lock.read(slot)
+        if slot != _PLANNED or snapshot.pin_state is None:
+            return snapshot
+        return replace(snapshot, **access)
+
+    coordinator._read_slot_snapshot = read
     hass.states.async_set(ids[f"text.code_slots:{_PLANNED}.pin"], planned_code or "")
     calls: list[int] = []
     monkeypatch.setattr(
@@ -98,36 +129,63 @@ async def _clear(coordinator, slots: dict[str, int]):
     )
 
 
+def _stay(key: str, start: datetime, history: set[str]) -> SimpleNamespace:
+    """Return a listed stay starting at ``start``."""
+    return SimpleNamespace(
+        identity_key=key,
+        eligible=True,
+        checked_out=False,
+        missing_count=0,
+        fingerprint_history=history,
+        protected_active=False,
+        buffered_start=start,
+        buffered_end=start + timedelta(days=3),
+    )
+
+
+def _plan(selected: dict[str, int], *writes: int) -> SimpleNamespace:
+    """Return a plan selecting ``selected`` that rewrites ``writes``."""
+    actions = [SimpleNamespace(slot=slot, kind=ActionKind.SET) for slot in writes]
+    actions.append(SimpleNamespace(slot=_PLANNED - 1, kind=ActionKind.NOOP))
+    return SimpleNamespace(selected=selected, actions=actions)
+
+
 def test_clear_arguments_trace_past_identities_to_the_planned_slot() -> None:
     """A stay in progress maps every identity it had to its planned slot."""
     now = datetime.now(UTC)
-
-    def stay(key: str, start: datetime, history: set[str]) -> SimpleNamespace:
-        """Return a listed stay starting at ``start``."""
-        return SimpleNamespace(
-            identity_key=key,
-            eligible=True,
-            checked_out=False,
-            missing_count=0,
-            fingerprint_history=history,
-            protected_active=False,
-            buffered_start=start,
-            buffered_end=start + timedelta(days=3),
-        )
-
     stays = {
-        _STAY: stay(_STAY, now - timedelta(days=1), {_PAST}),
-        _FUTURE: stay(_FUTURE, now + timedelta(days=5), set()),
+        _STAY: _stay(_STAY, now - timedelta(days=1), {_PAST}),
+        _FUTURE: _stay(_FUTURE, now + timedelta(days=5), set()),
+    }
+    coordinator = SimpleNamespace(get_persisted_slot_mappings=dict)
+    action = SimpleNamespace(slot=_SLOT, identity_key=None, desired_id=None)
+    selected = {_STAY: _PLANNED, _FUTURE: _SLOT + 3}
+
+    arguments = clear_owner_arguments(coordinator, action, stays, _plan(selected))
+
+    assert arguments["current_slots"] == {_STAY: _PLANNED, _PAST: _PLANNED}
+    assert clear_owner_arguments(coordinator, action, stays)["current_slots"] == {}
+    rewritten = _plan(selected, _PLANNED)
+    assert not clear_owner_arguments(coordinator, action, stays, rewritten)[
+        "current_slots"
+    ]
+
+
+def test_contested_past_identity_maps_to_no_slot() -> None:
+    """A fingerprint two stays in progress claim proves no slot for either."""
+    now = datetime.now(UTC) - timedelta(days=1)
+    stays = {
+        _STAY: _stay(_STAY, now, {_PAST}),
+        "other-stay": _stay("other-stay", now, {_PAST}),
     }
     coordinator = SimpleNamespace(get_persisted_slot_mappings=dict)
     action = SimpleNamespace(slot=_SLOT, identity_key=None, desired_id=None)
 
     arguments = clear_owner_arguments(
-        coordinator, action, stays, {_STAY: _PLANNED, _FUTURE: _SLOT + 3}
+        coordinator, action, stays, _plan({_STAY: _PLANNED})
     )
 
-    assert arguments["current_slots"] == {_STAY: _PLANNED, _PAST: _PLANNED}
-    assert clear_owner_arguments(coordinator, action, stays)["current_slots"] == {}
+    assert arguments["current_slots"] == {_STAY: _PLANNED}
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
@@ -136,7 +194,7 @@ async def test_past_identity_duplicate_is_cleared_once(
 ) -> None:
     """The stale copy is cleared; the stay's own slot and access are kept."""
     coordinator, store, allocator, lock, calls = await _layout(
-        hass, tmp_path, monkeypatch, _STALE_CODE
+        hass, tmp_path, monkeypatch, _STALE_CODE, access=_window(-_DAY, _DAY)
     )
 
     result = await _clear(coordinator, {_STAY: _PLANNED, _PAST: _PLANNED})
@@ -156,15 +214,42 @@ async def test_past_identity_duplicate_is_cleared_once(
 
 @pytest.mark.usefixtures("enable_custom_integrations")
 @pytest.mark.parametrize(
-    ("planned_code", "unreadable", "slots"),
+    ("planned_code", "unreadable", "slots", "access"),
     [
-        (None, False, {_STAY: _PLANNED, _PAST: _PLANNED}),
-        ("2604", False, {_STAY: _PLANNED, _PAST: _PLANNED}),
-        (_STALE_CODE, True, {_STAY: _PLANNED, _PAST: _PLANNED}),
-        (_STALE_CODE, False, {_STAY: _SLOT, _PAST: _SLOT}),
-        (_STALE_CODE, False, {}),
+        (None, False, {_STAY: _PLANNED, _PAST: _PLANNED}, _OPEN),
+        ("2604", False, {_STAY: _PLANNED, _PAST: _PLANNED}, _OPEN),
+        (_STALE_CODE, True, {_STAY: _PLANNED, _PAST: _PLANNED}, _OPEN),
+        (_STALE_CODE, False, {_STAY: _SLOT, _PAST: _SLOT}, _OPEN),
+        (_STALE_CODE, False, {}, _OPEN),
+        (
+            _STALE_CODE,
+            False,
+            {_STAY: _PLANNED, _PAST: _PLANNED},
+            {**_OPEN, "enabled_state": "off"},
+        ),
+        (
+            _STALE_CODE,
+            False,
+            {_STAY: _PLANNED, _PAST: _PLANNED},
+            _window(timedelta(days=-3), timedelta(hours=-1)),
+        ),
+        (
+            _STALE_CODE,
+            False,
+            {_STAY: _PLANNED, _PAST: _PLANNED},
+            {"enabled_state": "on"},
+        ),
     ],
-    ids=["absent", "other_pin", "unreadable", "planned_here", "unplanned"],
+    ids=[
+        "absent",
+        "other_pin",
+        "unreadable",
+        "planned_here",
+        "unplanned",
+        "disabled",
+        "expired",
+        "window_unknown",
+    ],
 )
 async def test_unproven_duplicate_is_kept(
     hass,
@@ -173,10 +258,11 @@ async def test_unproven_duplicate_is_kept(
     planned_code: str | None,
     unreadable: bool,
     slots: dict[str, int],
+    access: dict[str, str],
 ) -> None:
-    """Without the PIN read in the stay's other planned slot, nothing moves."""
+    """Without the PIN open in the stay's other planned slot, nothing moves."""
     coordinator, store, allocator, lock, calls = await _layout(
-        hass, tmp_path, monkeypatch, planned_code
+        hass, tmp_path, monkeypatch, planned_code, access=access
     )
     if unreadable:
         lock.unreadable.add(_PLANNED)

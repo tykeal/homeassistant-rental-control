@@ -82,15 +82,19 @@ def current_reservation_slots(
     """Map each identity of a stay in progress to the slot the plan gave it.
 
     Past fingerprints map to the stay's planned slot as well, so an owner
-    recorded under one of them can be traced to where the stay is now.
+    recorded under one of them can be traced to where the stay is now. An
+    identity two stays in progress claim, or one of an unplanned stay, is
+    left out: no slot may stand in for a stay it does not belong to.
     """
-    current = select_eligible_reservations(list(reservations), now=now)
+    claims: dict[str, set[str]] = {}
+    for reservation in select_eligible_reservations(list(reservations), now=now):
+        if _in_progress(reservation, now):
+            for key in (reservation.identity_key, *reservation.fingerprint_history):
+                claims.setdefault(key, set()).add(reservation.identity_key)
     return {
         key: slot
-        for reservation in current
-        if _in_progress(reservation, now)
-        and isinstance(slot := selected.get(reservation.identity_key), int)
-        for key in (reservation.identity_key, *reservation.fingerprint_history)
+        for key, stays in claims.items()
+        if len(stays) == 1 and isinstance(slot := selected.get(next(iter(stays))), int)
     }
 
 
@@ -129,7 +133,7 @@ def stale_clear_carrier(
     reason = _allocator_refusal(allocator, rc_entry_id)
     if reason is not None:
         return None, reason
-    reason, codes = _observe(coordinator, rc_entry_id, slot, inputs)
+    reason, codes, usable = _observe(coordinator, rc_entry_id, slot, inputs)
     if reason is not None:
         return None, reason
     observed = codes.get(slot, "")
@@ -147,7 +151,7 @@ def stale_clear_carrier(
     if not any(owner.identity_key == planned for _item, owner in bound):
         planned = None
     current_keys = current.keys
-    duplicate = _duplicate_owners(bound, slot, codes, current.slots)
+    duplicate = _duplicate_owners(bound, slot, codes, usable, current.slots)
     for owner in getattr(record, "owners", ()):
         reason = _code_owner_refusal(owner, rc_entry_id, current_keys, planned)
         if reason == "code_owner_current" and (
@@ -175,23 +179,24 @@ def stale_clear_carrier(
 
 def _observe(
     coordinator: Any, rc_entry_id: str, slot: int, inputs: _AuthorizationInputs
-) -> tuple[str | None, dict[int, str]]:
-    """Return a refusal, or the code each readable managed slot presents."""
+) -> tuple[str | None, dict[int, str], frozenset[int]]:
+    """Return a refusal, the code each readable managed slot presents, and
+    the slots whose read also shows the code opening the lock now."""
     from .allocator.reissue_preview import observe_managed_slots_without_mutation
 
     identity = cycle_requests.verified_observation_identity(
         coordinator.hass, rc_entry_id
     )
     if identity != (inputs.keymaster_entry.entry_id, inputs.lifecycle.generation):
-        return "observation_not_current", {}
+        return "observation_not_current", {}, frozenset()
     managed = observe_managed_slots_without_mutation(coordinator)
     target = next((item for item in managed if item.slot == slot), None)
     excluded = slot_exclusions.load(coordinator.hass, rc_entry_id)
     if target is None or not target.managed or slot in excluded:
-        return "target_unmanaged", {}
+        return "target_unmanaged", {}, frozenset()
     if target.status is SlotStatus.UNKNOWN:
-        return "slot_unreadable", {}
-    return None, {
+        return "slot_unreadable", {}, frozenset()
+    codes = {
         item.slot: item.actual_code
         for item in managed
         if item.managed
@@ -199,12 +204,36 @@ def _observe(
         and item.status is not SlotStatus.UNKNOWN
         and item.actual_code
     }
+    now = dt_util.as_utc(dt_util.now())
+    return (
+        None,
+        codes,
+        frozenset(
+            item.slot for item in managed if item.slot in codes and _opens(item, now)
+        ),
+    )
+
+
+def _opens(item: Any, now: datetime) -> bool:
+    """Return whether a slot's read shows it enabled and inside its window."""
+    if item.enabled is not True:
+        return False
+    if item.date_range_enabled is False:
+        return True
+    start, end = item.actual_start, item.actual_end
+    return (
+        item.date_range_enabled is True
+        and isinstance(start, datetime)
+        and isinstance(end, datetime)
+        and dt_util.as_utc(start) <= now < dt_util.as_utc(end)
+    )
 
 
 def _duplicate_owners(
     bound: list[tuple[Any, AllocationOwner]],
     slot: int,
     codes: Mapping[int, str],
+    usable: frozenset[int],
     current_slots: Mapping[str, int],
 ) -> frozenset[str]:
     """Return owners bound here whose current stay keeps the code elsewhere.
@@ -212,7 +241,8 @@ def _duplicate_owners(
     Such an owner is recorded under a current stay's identity, a past
     fingerprint of it, or an alias recorded for either, while the plan
     gives that stay another managed slot. Only when the same fresh read
-    shows the owner's code there, and this slot shows that code or none,
+    shows the owner's code there, enabled and inside its access window,
+    and this slot shows that code or none,
     is this slot's claim a stale duplicate: the guest keeps the copy in
     the slot planned for them.
     """
@@ -224,6 +254,7 @@ def _duplicate_owners(
         and (target := current_slots.get(_base_identity(owner.identity_key)))
         is not None
         and target != slot
+        and target in usable
         and codes.get(target) == record.code
     )
 

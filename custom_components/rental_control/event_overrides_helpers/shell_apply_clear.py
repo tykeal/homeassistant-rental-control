@@ -20,6 +20,7 @@ from ..keymaster_stale_clear import CurrentStays
 from ..keymaster_stale_clear import current_reservation_keys
 from ..keymaster_stale_clear import current_reservation_slots
 from ..keymaster_stale_clear import stale_clear_carrier
+from ..reconciliation import ActionKind
 from .apply_clear import decide_clear_result_mutation
 from .apply_guard import capture_reservation_guard
 from .apply_guard import clear_confirmation_intent
@@ -27,18 +28,20 @@ from .apply_guard import guarded_intent
 from .set_refusals import report_intent_refusal
 from .set_refusals import report_set_refusal
 
+_SETTLED_KINDS = frozenset({ActionKind.NOOP, ActionKind.BLOCKED})
+
 
 def clear_owner_arguments(
     coordinator: Any,
     action: Any,
     res_by_key: dict[str, Any],
-    selected: Mapping[str, int] | None = None,
+    plan: Any = None,
 ) -> dict[str, Any]:
     """Name the clear's owner; a clear no reservation is planned for is stale.
 
     A stale clear may fall back to a carrier chosen from the slot's fresh
     lock evidence when the persisted mapping names no owner bound there.
-    ``selected`` is the plan's slot for each selected reservation.
+    ``plan`` supplies the slot selected for each reservation.
     """
     desired = action.identity_key or action.desired_id
     if desired:
@@ -50,8 +53,29 @@ def clear_owner_arguments(
         ),
         "current_keys": current_reservation_keys(res_by_key.values(), now),
         "current_slots": current_reservation_slots(
-            res_by_key.values(), now, selected or {}
+            res_by_key.values(), now, _settled_selection(plan)
         ),
+    }
+
+
+def _settled_selection(plan: Any) -> dict[str, int]:
+    """Return the plan's selected slots that this refresh leaves unwritten.
+
+    A slot the same plan resets or rewrites may lose the PIN it shows now,
+    so it cannot prove that a stay keeps its copy there.
+    """
+    selected = getattr(plan, "selected", None)
+    if not isinstance(selected, Mapping):
+        return {}
+    written = {
+        action.slot
+        for action in getattr(plan, "actions", ())
+        if action.kind not in _SETTLED_KINDS
+    }
+    return {
+        key: slot
+        for key, slot in selected.items()
+        if isinstance(slot, int) and slot not in written
     }
 
 
