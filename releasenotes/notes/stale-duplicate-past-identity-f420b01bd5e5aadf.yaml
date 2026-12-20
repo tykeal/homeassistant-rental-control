@@ -1,0 +1,12 @@
+---
+fixes:
+  - |
+    A managed slot that the plan clears no longer stays stuck with the
+    ``code_owner_current`` refusal when its door code record was adopted
+    under an earlier identity of the stay in progress, while that stay is
+    planned to another managed slot that presents the same PIN. A fresh
+    verified read of the planned slot must show the PIN, so the guest
+    keeps access there; the stale copy is cleared and its record is
+    released once the planned slot's record covers the code. Without
+    that proof, such as when the planned slot is unreadable or shows
+    another PIN, the slot is still kept.

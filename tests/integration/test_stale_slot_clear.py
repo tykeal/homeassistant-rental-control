@@ -209,6 +209,7 @@ async def test_field_stale_slot_is_cleared_released_and_reused(
     assert arguments == {
         "owner_identity_key": _FUTURE,
         "current_keys": frozenset({_FUTURE}),
+        "current_slots": {},
     }
 
     caplog.set_level(logging.INFO)

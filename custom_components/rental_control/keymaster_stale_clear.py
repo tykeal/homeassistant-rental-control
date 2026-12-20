@@ -13,14 +13,21 @@ progress: an operator may override the occupying stay's PIN, and that
 override may not be recorded yet. A stay in progress that owns the code
 but is bound to another slot only allows the clear when the same fresh
 read shows the code in its own slot too: removing this slot's duplicate
-leaves the guest's own copy in place. Future and ended stays never keep
-a slot the plan clears. Nothing is written here; refusals are returned
+leaves the guest's own copy in place. Likewise, an owner bound to this
+slot under a stay in progress, a past fingerprint of it or an alias of
+either, no longer keeps the slot once the plan gives that stay another
+slot and the same fresh read shows the owner's code there: the guest's
+copy stays in their planned slot. Future and ended stays never keep a
+slot the plan clears. Nothing is written here; refusals are returned
 as reason codes.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable
+from collections.abc import Mapping
+from dataclasses import dataclass
+from dataclasses import field
 from datetime import datetime
 from typing import Any
 
@@ -37,6 +44,18 @@ from .keymaster_operation_models import _AuthorizationInputs
 from .keymaster_runtime import coordinator_lock_key
 from .reconciliation import SlotStatus
 from .reconciliation.desired import select_eligible_reservations
+
+
+@dataclass(frozen=True)
+class CurrentStays:
+    """Identities of the stays in progress and the slots planned for them.
+
+    ``keys`` holds every identity, past fingerprints included; ``slots``
+    maps each of them to the slot the plan gave its stay, if any.
+    """
+
+    keys: frozenset[str]
+    slots: Mapping[str, int] = field(default_factory=dict)
 
 
 def current_reservation_keys(
@@ -57,6 +76,24 @@ def current_reservation_keys(
     )
 
 
+def current_reservation_slots(
+    reservations: Iterable[Any], now: datetime, selected: Mapping[str, int]
+) -> dict[str, int]:
+    """Map each identity of a stay in progress to the slot the plan gave it.
+
+    Past fingerprints map to the stay's planned slot as well, so an owner
+    recorded under one of them can be traced to where the stay is now.
+    """
+    current = select_eligible_reservations(list(reservations), now=now)
+    return {
+        key: slot
+        for reservation in current
+        if _in_progress(reservation, now)
+        and isinstance(slot := selected.get(reservation.identity_key), int)
+        for key in (reservation.identity_key, *reservation.fingerprint_history)
+    }
+
+
 def _in_progress(reservation: Any, now: datetime) -> bool:
     """Return whether a stay is checked in or its lock access has begun."""
     start = getattr(reservation, "buffered_start", None) or getattr(
@@ -73,7 +110,7 @@ def stale_clear_carrier(
     coordinator: Any,
     rc_entry_id: str,
     slot: int,
-    current_keys: frozenset[str],
+    current: CurrentStays,
     inputs: _AuthorizationInputs,
     allocator: Any,
     planned: str | None = None,
@@ -109,12 +146,17 @@ def stale_clear_carrier(
     )
     if not any(owner.identity_key == planned for _item, owner in bound):
         planned = None
+    current_keys = current.keys
+    duplicate = _duplicate_owners(bound, slot, codes, current.slots)
     for owner in getattr(record, "owners", ()):
         reason = _code_owner_refusal(owner, rc_entry_id, current_keys, planned)
         if reason == "code_owner_current" and (
-            owner.lockname == lockname
-            and owner.slot not in (None, slot)
-            and codes.get(owner.slot) == observed
+            owner.identity_key in duplicate
+            or (
+                owner.lockname == lockname
+                and owner.slot not in (None, slot)
+                and codes.get(owner.slot) == observed
+            )
         ):
             continue
         if reason is not None:
@@ -124,7 +166,9 @@ def stale_clear_carrier(
             return None, "slot_owner_other_entry"
         if is_forced_release_hold(owner.identity_key):
             return None, "owner_held"
-        if _protects_slot(owner.identity_key, current_keys, planned):
+        if owner.identity_key not in duplicate and _protects_slot(
+            owner.identity_key, current_keys, planned
+        ):
             return None, "slot_owner_current"
     return _carrier(inputs, rc_entry_id, slot, observed, bound, planned)
 
@@ -155,6 +199,33 @@ def _observe(
         and item.status is not SlotStatus.UNKNOWN
         and item.actual_code
     }
+
+
+def _duplicate_owners(
+    bound: list[tuple[Any, AllocationOwner]],
+    slot: int,
+    codes: Mapping[int, str],
+    current_slots: Mapping[str, int],
+) -> frozenset[str]:
+    """Return owners bound here whose current stay keeps the code elsewhere.
+
+    Such an owner is recorded under a current stay's identity, a past
+    fingerprint of it, or an alias recorded for either, while the plan
+    gives that stay another managed slot. Only when the same fresh read
+    shows the owner's code there, and this slot shows that code or none,
+    is this slot's claim a stale duplicate: the guest keeps the copy in
+    the slot planned for them.
+    """
+    shown = codes.get(slot, "")
+    return frozenset(
+        owner.identity_key
+        for record, owner in bound
+        if shown in ("", record.code)
+        and (target := current_slots.get(_base_identity(owner.identity_key)))
+        is not None
+        and target != slot
+        and codes.get(target) == record.code
+    )
 
 
 def _code_owner_refusal(

@@ -125,7 +125,12 @@ async def async_apply_plan(self, coordinator: Any, plan, res_by_key):
                         coordinator,
                         action.slot,
                         preflight_read=action.preflight_read,
-                        **clear_owner_arguments(coordinator, action, res_by_key),
+                        **clear_owner_arguments(
+                            coordinator,
+                            action,
+                            res_by_key,
+                            getattr(plan, "selected", None),
+                        ),
                     )
                 )
             elif decision["operation"] == "set":
