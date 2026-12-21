@@ -36,6 +36,10 @@ dev = [
 
 test = [
     "aioresponses",
+    # pytest-homeassistant 2026.11.0 fixtures patch
+    # habluetooth.util.recover_adapter, which 10.0 removed; CI resolves
+    # extras without consulting uv.lock.
+    "habluetooth<10",
     # These fixtures and import requirements characterize the HA 2026.11.0
     # manifest baseline; pin both packages because CI resolves extras without
     # consulting uv.lock.

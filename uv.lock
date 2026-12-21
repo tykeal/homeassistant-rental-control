@@ -1278,6 +1278,7 @@ dev = [
 ]
 test = [
     { name = "aioresponses" },
+    { name = "habluetooth" },
     { name = "homeassistant" },
     { name = "icalendar" },
     { name = "pytest-cov" },
@@ -1299,6 +1300,7 @@ releasenotes = [
 [package.metadata]
 requires-dist = [
     { name = "aioresponses", marker = "extra == 'test'" },
+    { name = "habluetooth", marker = "extra == 'test'", specifier = "<10" },
     { name = "homeassistant", marker = "extra == 'dev'", specifier = "==2026.11.0" },
     { name = "homeassistant", marker = "extra == 'test'", specifier = "==2026.11.0" },
     { name = "icalendar", specifier = ">=6.1.0,<8.0.0" },
