@@ -1,0 +1,14 @@
+---
+fixes:
+  - |
+    An entry that shares a lock with other entries no longer stays
+    waiting for adoption forever, with new door codes disabled, after an
+    upgrade. A stale registry record whose code fresh reads show on none
+    of its slots is now released, even when it names several slots. A
+    stale owner that still cannot be released no longer discards the
+    whole refresh: the adoptions and new codes are saved and only that
+    owner is retried on later refreshes. When a refresh is still
+    withheld, the log names the cause instead of only
+    `protective_unknown`, diagnostics show the last cause under
+    `withheld_cycles`, and a Repair appears if adoption stays withheld
+    after every managed slot was read.

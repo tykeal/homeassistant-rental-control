@@ -67,7 +67,10 @@ class AllocatorState(Protocol):
         ...
 
     def _sweep_unlocked(
-        self, observation: CycleObservation, active_keys: set[str]
+        self,
+        observation: CycleObservation,
+        active_keys: set[str],
+        held: dict[str, str],
     ) -> Any:
         """Apply one cycle observation while the allocator lock is held."""
         ...

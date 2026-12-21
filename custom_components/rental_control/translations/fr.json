@@ -85,6 +85,10 @@
         }
       }
     },
+    "adoption_withheld": {
+      "title": "Adoption des codes de la serrure suspendue pour {entry_name}",
+      "description": "L'entrée Rental Control **{entry_name}** a lu tous les emplacements gérés de sa serrure Keymaster, mais l'allocateur partagé de codes de porte continue de suspendre le cycle qui adopterait les codes déjà présents sur la serrure (raison : `{reason}`). Les nouveaux codes de porte restent en pause jusqu'à la fin de l'adoption. Rental Control réessaie à chaque actualisation ; consultez le journal et les diagnostics de Rental Control pour plus de détails. Ce problème disparaît dès qu'un cycle aboutit."
+    },
     "door_code_missing": {
       "title": "Code de porte absent de la serrure pour {entry_name}, emplacement {slot}",
       "description": "L'entrée Rental Control **{entry_name}** a une réservation en cours ou qui commence dans moins d'un jour, mais son code de porte n'a pas été confirmé dans l'emplacement {slot} de la serrure depuis plusieurs actualisations (dernière raison : `{reason}`). Rental Control réessaie à chaque actualisation et n'écrase jamais un code déjà présent sur la serrure. Vérifiez que la serrure et son emplacement Keymaster sont en ligne et que l'emplacement {slot} est vide, puis consultez le journal de Rental Control pour plus de détails. Ce problème disparaît dès que le code est confirmé sur la serrure."

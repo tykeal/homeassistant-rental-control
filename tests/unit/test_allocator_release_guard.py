@@ -361,11 +361,11 @@ def test_only_forced_release_paths_construct_exemption() -> None:
 
     assert set(constructor_sites) == {
         Path("custom_components/rental_control/allocator/reissue_holds.py"),
-        Path("custom_components/rental_control/allocator/registry_mutation.py"),
+        Path("custom_components/rental_control/allocator/owner_transitions.py"),
     }
     assert set(call_sites) == {
         Path("custom_components/rental_control/allocator/reissue_holds.py"),
-        Path("custom_components/rental_control/allocator/registry_mutation.py"),
+        Path("custom_components/rental_control/allocator/owner_transitions.py"),
         Path("custom_components/rental_control/allocator/allocator_lifecycle.py"),
     }
 

@@ -85,6 +85,10 @@
         }
       }
     },
+    "adoption_withheld": {
+      "title": "Adoption of lock codes withheld for {entry_name}",
+      "description": "Rental Control entry **{entry_name}** has read every managed slot of its Keymaster lock, but the shared door code allocator keeps withholding the cycle that would adopt the codes already on the lock (reason: `{reason}`). New door codes stay paused until adoption completes. Rental Control retries on every refresh; see the Rental Control log and diagnostics for details. This Repair clears itself once a cycle completes."
+    },
     "door_code_missing": {
       "title": "Door code not on the lock for {entry_name} slot {slot}",
       "description": "Rental Control entry **{entry_name}** has a reservation that is under way or starts within a day, but its door code has not been confirmed in lock slot {slot} for several refreshes (last reason: `{reason}`). Rental Control retries on every refresh and never overwrites a code already on the lock. Check that the lock and its Keymaster slot are online and that slot {slot} is empty, then see the Rental Control log for details. This Repair clears itself once the code is confirmed on the lock."

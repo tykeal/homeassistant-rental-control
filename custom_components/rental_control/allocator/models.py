@@ -257,6 +257,8 @@ class CycleRequest:
     forced_reissues: tuple[ForcedReissueDirective, ...] = ()
     excluded_slots: frozenset[int] = frozenset()
     observed_reservations: tuple[AdoptionRequest, ...] = ()
+    #: Owners whose release the protected commit refused, by guard reason.
+    refused_releases: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -289,6 +291,7 @@ class CycleResult:
     unaccounted_slots: frozenset[int]
     reissues: tuple[ReissueOutcome, ...] = ()
     blocked_reason: str | None = None
+    blocked_detail: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

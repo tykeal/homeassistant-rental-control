@@ -35,17 +35,20 @@ def release_guard_reason(
     (#942). An owner whose own slot a fresh read shows without the code,
     while another owner keeps the code reserved, is no conflict either:
     the read disproves its claim, so it is judged by that slot alone.
-    ``releasing`` names owners treated as already released.
+    Nor is a dead record, every owner of which is going and whose code
+    fresh reads show on none of its slots (#1054). ``releasing`` names
+    owners treated as already released.
     """
     gone = {owner.identity_key for owner in owners} | set(releasing)
     shadowed = {
         owner.identity_key for owner in owners if slot_shadowed(record, owner, gone)
     }
+    dead = record_dead(record, observations, gone)
     read_cleared = {
         owner.identity_key
         for owner in owners
         if owner.identity_key not in shadowed
-        and slot_read_cleared(record, owner, observations, gone)
+        and (dead or slot_read_cleared(record, owner, observations, gone))
     }
     if (
         len(record.owners) > 1
@@ -87,6 +90,32 @@ def slot_read_cleared(
             or _slot_read(record, other, observations, presents=False)
         )
         for other in record.owners
+    )
+
+
+def record_dead(
+    record: AllocationRecord,
+    observations: list[CycleObservation],
+    gone: Collection[str],
+) -> bool:
+    """Return whether fresh reads prove a going record's code is nowhere.
+
+    Every owner is in ``gone`` and its own slot was read without the code,
+    and no read of an owner's lock presents the code in any slot. No slot
+    then holds a copy of the code for any owner to keep reserved.
+    """
+    return all(
+        owner.identity_key in gone
+        and _slot_read(record, owner, observations, presents=False)
+        for owner in record.owners
+    ) and not any(
+        observation.lockname == owner.lockname
+        and (
+            record.code in observation.observed_codes
+            or record.code in observation.slot_codes.values()
+        )
+        for owner in record.owners
+        for observation in observations
     )
 
 
