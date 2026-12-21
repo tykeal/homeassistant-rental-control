@@ -23,6 +23,7 @@ from .const import COORDINATOR
 from .const import DOMAIN
 from .sensors.calsensor import RentalControlCalSensor
 from .sensors.checkinsensor import CheckinTrackingSensor
+from .sensors.feedfreshnesssensor import FeedFreshnessSensor
 
 # aislop-ignore-file ai-slop/hallucinated-import -- Provided by Home Assistant runtime.
 
@@ -72,6 +73,7 @@ async def async_setup_entry(
         config_entry,
     )
     sensors.append(checkin_sensor)
+    sensors.append(FeedFreshnessSensor(coordinator))
 
     # Store sensor reference for keymaster event bus listener (T026)
     hass.data[DOMAIN][config_entry.entry_id][CHECKIN_SENSOR] = checkin_sensor

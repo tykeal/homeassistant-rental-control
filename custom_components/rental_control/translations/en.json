@@ -278,6 +278,9 @@
   },
   "entity": {
     "sensor": {
+      "feed_freshness": {
+        "name": "Feed freshness"
+      },
       "checkin": {
         "name": "Check-in",
         "state": {

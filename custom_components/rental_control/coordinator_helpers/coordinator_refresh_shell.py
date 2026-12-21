@@ -51,6 +51,10 @@ def _verified_link(coordinator: Any) -> bool:
 class CoordinatorRefreshMixin(CoordinatorAllocationMixin):
     """Provide extracted coordinator shell behavior."""
 
+    feed_last_successful_fetch: datetime | None
+    feed_fetch_failed: bool
+    feed_using_cached_calendar: bool
+
     async def _async_get_events_impl(
         self, hass: HomeAssistant, start_date: datetime, end_date: datetime
     ) -> list[CalendarEvent]:
@@ -107,64 +111,46 @@ class CoordinatorRefreshMixin(CoordinatorAllocationMixin):
         except Exception:
             raise UpdateFailed("Calendar parse failed") from None
 
-    async def _async_update_data(self) -> list[CalendarEvent]:
-        """Fetch and parse calendar data."""
-        _LOGGER.debug("Running Rental Control calendar update")
-
-        if lock_link.lock_link_reconcile_needed(self):
-            await lock_link.async_reconcile_lock_link(
-                self.hass, self.config_entry, self
+    def _apply_empty_feed_miss_tracking(
+        self,
+        new_calendar: list[CalendarEvent],
+    ) -> tuple[list[CalendarEvent], bool]:
+        """Apply empty-feed retention and return the calendar plus cache state."""
+        previous: list[CalendarEvent] | None = self.data
+        if (
+            previous
+            and len(previous) > 0
+            and len(new_calendar) == 0
+            and self.num_misses < self.max_misses
+        ):
+            self.num_misses += 1
+            _LOGGER.warning(
+                "No events found, but %d were previously available. Miss %d of %d",
+                len(previous),
+                self.num_misses,
+                self.max_misses,
             )
+            return list(previous), True
 
-        is_fresh_data = True
+        _LOGGER.debug("Found %d calendar events", len(new_calendar))
+        self.num_misses = 0
+        return new_calendar, False
 
-        try:
-            new_calendar = await self._async_fetch_calendar()
-        except UpdateFailed:
-            if self.data is not None:
-                _LOGGER.warning(
-                    "Calendar fetch or parse failed; using cached data (%d events)",
-                    len(self.data),
-                )
-                new_calendar = list(self.data)
-                is_fresh_data = False
-            else:
-                raise
-
-        reconciliation_calendar = new_calendar
-        if is_fresh_data:
-            # Miss tracking: preserve stale data when within tolerance
-            previous: list[CalendarEvent] | None = self.data
-            if (
-                previous
-                and len(previous) > 0
-                and len(new_calendar) == 0
-                and self.num_misses < self.max_misses
-            ):
-                self.num_misses += 1
-                _LOGGER.warning(
-                    "No events found, but %d were previously available. Miss %d of %d",
-                    len(previous),
-                    self.num_misses,
-                    self.max_misses,
-                )
-                new_calendar = list(previous)
-            else:
-                _LOGGER.debug(
-                    "Found %d calendar events",
-                    len(new_calendar),
-                )
-                self.num_misses = 0
-
-        # Find the next upcoming event (clear stale state first)
+    def _select_next_event(self, new_calendar: list[CalendarEvent]) -> None:
+        """Select the next upcoming event from the published calendar."""
         self.event = None
-        if len(new_calendar) > 0:
-            for event in new_calendar:
-                if event.end > dt.now():
-                    _LOGGER.debug("Found the next upcoming calendar event")
-                    self.event = event
-                    break
+        for event in new_calendar:
+            if event.end > dt.now():
+                _LOGGER.debug("Found the next upcoming calendar event")
+                self.event = event
+                break
 
+    async def _run_calendar_reconciliation(
+        self,
+        reconciliation_calendar: list[CalendarEvent],
+        is_fresh_data: bool,
+    ) -> None:
+        """Run allocation reconciliation and child lock refresh inputs."""
         self._advance_calendar_misses = is_fresh_data
         door_code_alerts.prune(self)
         try:
@@ -178,9 +164,59 @@ class CoordinatorRefreshMixin(CoordinatorAllocationMixin):
         finally:
             self._advance_calendar_misses = False
 
+    async def _async_update_data(self) -> list[CalendarEvent]:
+        """Fetch and parse calendar data."""
+        _LOGGER.debug("Running Rental Control calendar update")
+
+        if lock_link.lock_link_reconcile_needed(self):
+            await lock_link.async_reconcile_lock_link(
+                self.hass, self.config_entry, self
+            )
+
+        is_fresh_data = True
+        staged_last_successful_fetch = self.feed_last_successful_fetch
+        staged_fetch_failed = False
+        staged_using_cached_calendar = False
+
+        try:
+            new_calendar = await self._async_fetch_calendar()
+        except UpdateFailed:
+            staged_fetch_failed = True
+            staged_using_cached_calendar = self.data is not None
+            if self.data is not None:
+                _LOGGER.warning(
+                    "Calendar fetch or parse failed; using cached data (%d events)",
+                    len(self.data),
+                )
+                new_calendar = list(self.data)
+                is_fresh_data = False
+            else:
+                self.feed_last_successful_fetch = staged_last_successful_fetch
+                self.feed_fetch_failed = staged_fetch_failed
+                self.feed_using_cached_calendar = staged_using_cached_calendar
+                raise
+
+        reconciliation_calendar = new_calendar
+        if is_fresh_data:
+            staged_last_successful_fetch = dt.utcnow()
+            staged_fetch_failed = False
+            new_calendar, staged_using_cached_calendar = (
+                self._apply_empty_feed_miss_tracking(new_calendar)
+            )
+
+        self._select_next_event(new_calendar)
+        await self._run_calendar_reconciliation(
+            reconciliation_calendar,
+            is_fresh_data,
+        )
+
         await self.async_save_slot_store()
 
         self._refresh_child_locks()
+
+        self.feed_last_successful_fetch = staged_last_successful_fetch
+        self.feed_fetch_failed = staged_fetch_failed
+        self.feed_using_cached_calendar = staged_using_cached_calendar
 
         return new_calendar
 

@@ -278,6 +278,9 @@
   },
   "entity": {
     "sensor": {
+      "feed_freshness": {
+        "name": "Fraîcheur du calendrier"
+      },
       "checkin": {
         "name": "Arrivée",
         "state": {
