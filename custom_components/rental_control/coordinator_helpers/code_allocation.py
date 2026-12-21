@@ -26,6 +26,7 @@ from . import generator_divergence
 from . import reissue
 from . import slot_exclusions
 from . import unreadable_slots
+from . import withheld_cycles
 from .reissue import CodeResolutionRequest
 from .reissue import CodeResolutionResult
 from .rotation_guard import RotationGuardTarget
@@ -191,32 +192,6 @@ def _gated_cycle_request(
     )
 
 
-def _report_blocked_cycle(
-    allocator: Any, entry_id: str, blocked_reason: str | None
-) -> None:
-    """Warn once per entry and reason while a cycle stays withheld."""
-    reported = getattr(allocator, "_blocked_cycle_reports", None)
-    if not isinstance(reported, dict):
-        reported = {}
-        allocator._blocked_cycle_reports = reported
-    if blocked_reason is None:
-        reported.pop(entry_id, None)
-        return
-    if reported.get(entry_id) == blocked_reason:
-        _LOGGER.debug(
-            "Shared code allocator still withholds the cycle for entry %s: %s",
-            entry_id,
-            blocked_reason,
-        )
-        return
-    reported[entry_id] = blocked_reason
-    _LOGGER.warning(
-        "Shared code allocator withheld the cycle for entry %s: %s",
-        entry_id,
-        blocked_reason,
-    )
-
-
 def _record_cycle_outcome(
     request: CodeResolutionRequest,
     observation: CycleObservation,
@@ -226,7 +201,13 @@ def _record_cycle_outcome(
     """Apply the cycle result to reservations and report what it withheld."""
     entry_id = request.entry_id
     reservations = request.reservations
-    _report_blocked_cycle(allocator, entry_id, getattr(result, "blocked_reason", None))
+    withheld_cycles.report(
+        request.hass,
+        allocator,
+        entry_id,
+        result,
+        observation.unreadable_slots - request.excluded_slots,
+    )
     cycle_results.apply_adoption_results(allocator, entry_id, reservations, result)
     unreadable_slots.report_unaccounted_slots(
         _LOGGER, entry_id, _lock_label(request), result.unaccounted_slots

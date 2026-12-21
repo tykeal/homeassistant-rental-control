@@ -39,6 +39,7 @@ from .models import ReleaseReport
 from .registry import AllocationRegistry
 from .registry_mutation import async_commit_staged_registry
 from .registry_mutation import clone_allocator
+from .registry_mutation import log_after_commit
 from .registry_mutation import observation_preflight
 from .registry_mutation import owner_transition_authorizer
 from .store import RegistryStore
@@ -111,7 +112,7 @@ class AllocatorLifecycleMixin(ABC):
                         )
                     baseline = copy.deepcopy(self._registry)
                     staged = clone_allocator(self)
-                    report = staged._sweep_unlocked(observation, active_keys)
+                    report = staged._sweep_unlocked(observation, active_keys, {})
                 committed = await async_commit_staged_registry(
                     self,
                     baseline,
@@ -132,17 +133,15 @@ class AllocatorLifecycleMixin(ABC):
         async with self._lock:
             if not protection_gate.snapshot_ready(self):
                 return protection_gate.retention_report(self, observation.entry_id)
-            report = self._sweep_unlocked(observation, active_keys)
+            report = self._sweep_unlocked(observation, active_keys, {})
             if report.released:
                 self._store.async_save(self._registry)
             return report
 
     def _sweep_unlocked(
-        self: AllocatorLifecycleMixin,
-        observation: CycleObservation,
-        active_keys: set[str],
+        self, observation: CycleObservation, active_keys: set[str], held: dict[str, str]
     ) -> ReleaseReport:
-        """Sweep inactive owners while the allocator lock is already held."""
+        """Sweep inactive owners, retaining those ``held`` for their reason."""
         released, retained, pending, pinned = [], [], [], set()
         observations = [observation]
         entry_id = observation.entry_id
@@ -169,12 +168,13 @@ class AllocatorLifecycleMixin(ABC):
         for record, owner in release_guard.fence_holders_last(pending, holders):
             if release_guard.holder_pinned(owner, holders, carried, pinned):
                 continue
-            reason = self._release_guard_reason(record, [owner], observations)
+            reason = held.get(owner.identity_key)
+            reason = reason or self._release_guard_reason(record, [owner], observations)
             outcome = orphans.build_outcome(record, owner, reason)
             if reason is None:
                 self._registry.release(owner.identity_key)
                 released.append(outcome)
-                _LOGGER.info("Released shared allocation ownership")
+                log_after_commit(self, _LOGGER, "Released shared allocation ownership")
             else:
                 retained.append(outcome)
                 pinned.add((owner.lockname, owner.slot))

@@ -69,6 +69,12 @@ def allocator_diagnostics(allocator: DoorCodeAllocator) -> dict[str, Any]:
             for entry_id in allocator._pending_adoption
             if recovery.read_lock_codes(allocator, entry_id) is not None
         ),
+        "withheld_cycles": {
+            entry_id: {"reason": report[0], "detail": report[1]}
+            for entry_id, report in sorted(
+                (getattr(allocator, "_blocked_cycle_reports", None) or {}).items()
+            )
+        },
         "adopted_locks": {
             entry_id: {"lockname": observed.lockname, "slots": sorted(observed.slots)}
             for entry_id, observed in sorted(allocator._adopted_locks.items())

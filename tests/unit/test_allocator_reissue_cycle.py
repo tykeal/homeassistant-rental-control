@@ -263,7 +263,9 @@ async def test_resolve_cycle_orders_reissue_steps(
         calls.append("adopt")
         return SimpleNamespace(code=request.code, origin=AllocationOrigin.ADOPTED)
 
-    def sweep(_observation: CycleObservation, _active_keys: set[str]) -> object:
+    def sweep(
+        _observation: CycleObservation, _active_keys: set[str], _refused: object
+    ) -> object:
         """Record the sweep step."""
         calls.append("sweep")
         return SimpleNamespace(released=[], retained=[])

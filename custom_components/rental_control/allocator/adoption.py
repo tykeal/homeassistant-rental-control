@@ -21,6 +21,7 @@ from .models import AllocationOwner
 from .models import AllocationRecord
 from .models import AllocationResult
 from .registry import is_observed_alias
+from .registry_mutation import log_after_commit
 
 if TYPE_CHECKING:
     from .allocator import DoorCodeAllocator
@@ -181,9 +182,8 @@ def adopt_unlocked(
         and len(record.owners) > 1
     ):
         adoption_reports.report_adoption_conflict(allocator, record)
-    _LOGGER.info(
-        "Adopted a shared allocation for slot %s",
-        request.slot,
+    log_after_commit(
+        allocator, _LOGGER, "Adopted a shared allocation for slot %s", request.slot
     )
     return AllocationResult(code=request.code, origin=origin)
 

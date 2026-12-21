@@ -142,8 +142,13 @@ async def async_rekey(allocator: DoorCodeAllocator, old_key: str, new_key: str) 
         return changed
 
 
-def protective_unknown_cycle_result(request: CycleRequest) -> CycleResult:
-    """Decline allocator mutations while retaining all existing evidence."""
+def protective_unknown_cycle_result(
+    request: CycleRequest, detail: str | None = None
+) -> CycleResult:
+    """Decline allocator mutations while retaining all existing evidence.
+
+    ``detail`` names the underlying cause for logs and diagnostics.
+    """
     allocated = {
         allocation.identity_key: AllocationResult(reason="protective_unknown")
         for allocation in request.allocations
@@ -159,6 +164,7 @@ def protective_unknown_cycle_result(request: CycleRequest) -> CycleResult:
         unaccounted_slots=frozenset(),
         reissues=reissues,
         blocked_reason="protective_unknown",
+        blocked_detail=detail,
     )
 
 

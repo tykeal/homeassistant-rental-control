@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 from . import adoption
 from . import adoption_reports
 from . import conflict_notices
+from . import cycle_staging
 from . import protection_gate
 from . import recovery
 from . import reissue
@@ -35,10 +36,9 @@ from .models import ReissueOutcome
 from .registry import AllocationRegistry
 from .registry import physical_slots
 from .registry_mutation import async_commit_staged_registry
-from .registry_mutation import clone_allocator
 from .registry_mutation import lockless_preflight
+from .registry_mutation import log_after_commit
 from .registry_mutation import observation_preflight
-from .registry_mutation import owner_transition_authorizer
 from .unverified_lockless import async_resolve_unverified_lockless_cycle
 from .unverified_lockless import clear_unverified_state
 
@@ -130,10 +130,8 @@ def allocate_request(
         allocator.code_ref(code),
         datetime.now(UTC).isoformat(),
     )
-    if origin is AllocationOrigin.PREFERRED:
-        _LOGGER.info("Allocated a preferred shared code")
-    else:
-        _LOGGER.info("Allocated a collision-resolved shared code")
+    kind = "preferred" if origin is AllocationOrigin.PREFERRED else "collision-resolved"
+    log_after_commit(allocator, _LOGGER, "Allocated a %s shared code", kind)
     return AllocationResult(code=record.code, origin=origin)
 
 
@@ -160,13 +158,17 @@ async def resolve_cycle(
     if not await protection_gate.async_operation_ready(allocator):
         if request.observation.lockname is None:
             return await async_resolve_unverified_lockless_cycle(allocator, request)
-        return protection_gate.protective_unknown_cycle_result(request)
+        return protection_gate.protective_unknown_cycle_result(
+            request, "protection_not_ready"
+        )
     clear_unverified_state(allocator, request.observation.entry_id)
     if allocator._protection_required:
         return await _resolve_protected_cycle(allocator, request)
     async with allocator._lock:
         if not protection_gate.snapshot_ready(allocator):
-            return protection_gate.protective_unknown_cycle_result(request)
+            return protection_gate.protective_unknown_cycle_result(
+                request, "snapshot_not_ready"
+            )
         barriers = dict(allocator._readoption_barriers)
         result = _resolve_cycle_unlocked(allocator, request, persist=True)
         if allocator._readoption_barriers != barriers:
@@ -180,46 +182,38 @@ async def _resolve_protected_cycle(
     """Stage allocator changes and acknowledge them before returning codes."""
     from ..keymaster_operations import async_refence_observed_legacy_owners
 
+    withheld = protection_gate.protective_unknown_cycle_result
     if not _request_matches_observation(request):
-        return protection_gate.protective_unknown_cycle_result(request)
+        return withheld(request, "request_not_current")
     await async_refence_observed_legacy_owners(allocator.hass, request.observation)
     async with allocator._mutation_lock:
         if not _request_matches_observation(request):
-            return protection_gate.protective_unknown_cycle_result(request)
+            return withheld(request, "request_not_current")
         if request.observation.lockname is None:
-            if lockless_preflight(allocator, request.observation.entry_id) is not None:
-                return protection_gate.protective_unknown_cycle_result(request)
+            if (
+                rejected := lockless_preflight(allocator, request.observation.entry_id)
+            ) is not None:
+                return withheld(request, rejected.failure_code)
         async with allocator._lock:
             if not protection_gate.snapshot_ready(allocator):
-                return protection_gate.protective_unknown_cycle_result(request)
+                return withheld(request, "snapshot_not_ready")
             if request.observation.lockname is not None:
                 try:
-                    if (
-                        observation_preflight(allocator, [request.observation])
-                        is not None
-                    ):
-                        return protection_gate.protective_unknown_cycle_result(request)
+                    rejected = observation_preflight(allocator, [request.observation])
                 except Exception:
-                    return protection_gate.protective_unknown_cycle_result(request)
+                    return withheld(request, "observation_preflight_failed")
+                if rejected is not None:
+                    return withheld(request, rejected.failure_code)
             baseline = copy.deepcopy(allocator._registry)
-            staged = clone_allocator(allocator)
-            result = _resolve_cycle_unlocked(staged, request, persist=False)
+            staging = cycle_staging.stage_protected_cycle(
+                allocator, request, _resolve_cycle_unlocked
+            )
 
-        authorization = owner_transition_authorizer(
-            allocator,
-            [request.observation],
-            rekeys=tuple(request.rekeys),
-            forced_release_identities=frozenset(
-                directive.identity_key
-                for directive in request.forced_reissues
-                if directive.identity_key is not None
-            ),
-        )
         committed = await async_commit_staged_registry(
             allocator,
             baseline,
-            staged,
-            authorize_owner_transition=authorization,
+            staging.staged,
+            authorize_owner_transition=staging.authorizer,
             event_loop_preflight=lambda: (
                 lockless_preflight(allocator, request.observation.entry_id)
                 if request.observation.lockname is None
@@ -228,8 +222,8 @@ async def _resolve_protected_cycle(
             operation_lock_held=True,
         )
         if committed.state is not ProtectionLoadState.VALID_V2:
-            return protection_gate.protective_unknown_cycle_result(request)
-        return result
+            return withheld(request, staging.failure_detail(committed))
+        return staging.result
 
 
 def _request_matches_observation(request: CycleRequest) -> bool:
@@ -284,7 +278,9 @@ def _resolve_cycle_unlocked(
     reissue_outcomes = reissue.finalize_forced_reissue_outcomes(
         allocator, reissue_outcomes, staged_reissues, allocated
     )
-    released = allocator._sweep_unlocked(request.observation, request.active_keys)
+    released = allocator._sweep_unlocked(
+        request.observation, request.active_keys, request.refused_releases
+    )
     reissue_outcomes = _release_and_report_holds(allocator, request, reissue_outcomes)
     can_withdraw = not (
         allocator._registry_lost
