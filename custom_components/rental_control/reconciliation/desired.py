@@ -229,6 +229,39 @@ def assign_unmatched_reservations(state: DesiredPlanState) -> None:
             _LOGGER.warning("Overflow: no confirmed-empty managed slot is available")
 
 
+def _discard_expired_slot_matches(state: DesiredPlanState) -> None:
+    """Detach stale matches so occupied slots go through the existing clear path."""
+    now = _datetime_as_utc(state.request.generated_at)
+    for slot, identity_key in list(state.matched_slots.items()):
+        ms = state.managed_by_slot[slot]
+        if (
+            ms.status is not SlotStatus.OCCUPIED
+            or ms.date_range_enabled is not True
+            or ms.actual_start is None
+            or ms.actual_end is None
+            or not (
+                _datetime_as_utc(ms.actual_start)
+                < _datetime_as_utc(ms.actual_end)
+                <= now
+            )
+        ):
+            continue
+        res = state.res_by_key[identity_key]
+        if identity_key in ms.code_owner_keys and (
+            res.protected_active
+            or (
+                _datetime_as_utc(res.buffered_start)
+                <= now
+                < _datetime_as_utc(res.buffered_end)
+                and classify_matched_desired_slot(ms, res)[0] is ActionKind.UPDATE_TIMES
+            )
+        ):
+            continue
+        del state.matched_slots[slot]
+        state.matched_reservations.discard(identity_key)
+        state.occupied_matched_slots.discard(slot)
+
+
 def _classify_slot(
     state: DesiredPlanState, ms: ManagedSlot, desired_key: str | None
 ) -> tuple[ActionKind, str | None, str | None]:
@@ -362,6 +395,7 @@ def _compute_desired_plan_from_request(req: DesiredPlanRequest) -> DesiredPlan:
         action_rows=[],
     )
     match_existing_managed_slots(state)
+    _discard_expired_slot_matches(state)
     assign_unmatched_reservations(state)
     classify_desired_plan_slots(state)
     assemble_desired_actions(state)

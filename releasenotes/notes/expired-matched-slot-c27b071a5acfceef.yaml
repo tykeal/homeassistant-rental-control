@@ -1,0 +1,8 @@
+---
+fixes:
+  - |
+    A stale reservation match no longer prevents a managed Keymaster
+    slot with an expired access window from resetting when the next
+    reservation has no code. Confirmed-empty slots can be assigned on a
+    subsequent refresh. Excluded slots and valid access windows are
+    unaffected.
