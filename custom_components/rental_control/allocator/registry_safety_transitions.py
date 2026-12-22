@@ -7,16 +7,14 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from .association_references import ledger_allocation_references
-from .association_references import ledger_owner_reference
 from .registry import is_observed_alias
 from .registry_association_transitions import same_slot_alias_transfer_is_safe
 from .registry_association_transitions import validate_association_history
 from .registry_lock_link_rules import authorized_lock_link_entries
 from .registry_owner_release_proofs import release_is_proven as _release_is_proven
 from .registry_owner_release_proofs import serialized_owners as _serialized_owners
+from .registry_rotation_transitions import fenced_rotations
 from .registry_safety_models import validate_snapshot_structure
-from .reissue_holds import forced_release_hold_key
 
 
 def _fence_matches_tombstone(fence: dict[str, Any], tombstone: dict[str, Any]) -> bool:
@@ -92,11 +90,13 @@ def unproven_owner_releases(
         for reference, (record, owner) in prior_owners.items()
         if reference not in target_owners
     ]
+    rotations = fenced_rotations(prior_data, target_data, prior_owners, target_owners)
     unproven = tuple(
         sorted(
             reference[:8]
             for reference, record, owner in released
-            if not _release_is_proven(
+            if reference not in rotations.retained_aliases
+            and not _release_is_proven(
                 prior_data, target_data, reference, (record, owner), target_owners
             )
         )
@@ -259,6 +259,7 @@ def _validate_ledger_transition(
         return False
 
     lock_link_entries: frozenset[str] | None = None
+    rotations = fenced_rotations(prior_data, target_data, prior_owners, target_owners)
 
     # Existing owner references retain their immutable provenance. Runtime
     # observation timestamps and observed-state flags may be refreshed.
@@ -282,7 +283,7 @@ def _validate_ledger_transition(
             lock_link_entries = authorized_lock_link_entries(prior_data, target_data)
         if prior_owner["entry_id"] in lock_link_entries:
             continue
-        if not _release_is_proven(
+        if reference not in rotations.retained_aliases and not _release_is_proven(
             prior_data,
             target_data,
             reference,
@@ -304,11 +305,12 @@ def _validate_ledger_transition(
         )
         if replacement_reference is not None:
             target_record, target_owner = target_owners[replacement_reference]
-            if any(
-                target_owner[key] != prior_owner[key]
-                for key in ("entry_id", "identity_key", "origin", "first_seen")
-            ) and not _is_fenced_rotation(
-                target_data, prior_record, prior_owner, target_owner, target_owners
+            if (
+                any(
+                    target_owner[key] != prior_owner[key]
+                    for key in ("entry_id", "identity_key", "origin", "first_seen")
+                )
+                and reference not in rotations.replaced_bookings
             ):
                 return False
             if not any(
@@ -324,55 +326,4 @@ def _validate_ledger_transition(
                 != prior_record["encoding_salt_source"]
             ):
                 return False
-    return True
-
-
-def _is_fenced_rotation(
-    target_data: dict[str, Any],
-    prior_record: dict[str, Any],
-    prior_owner: dict[str, Any],
-    replacement: dict[str, Any],
-    target_owners: dict[str, tuple[dict[str, Any], dict[str, Any]]],
-) -> bool:
-    """Distinguish a fresh issuance from an owner move or provenance edit."""
-    entry_id = prior_owner["entry_id"]
-    identity = prior_owner["identity_key"]
-    lockname = prior_owner["lockname"]
-    slot = prior_owner["slot"]
-    if (
-        lockname is None
-        or slot is None
-        or (replacement["lockname"], replacement["slot"]) != (lockname, slot)
-    ):
-        return False
-
-    hold_key = forced_release_hold_key(identity, entry_id, lockname, slot)
-    hold_reference = ledger_owner_reference(
-        target_data, prior_record, {**prior_owner, "identity_key": hold_key}
-    )
-    if hold_reference is None or hold_reference not in target_owners:
-        return False
-    hold_record, hold_owner = target_owners[hold_reference]
-    if any(
-        hold_record[key] != prior_record[key]
-        for key in ("encoding_salt_source", "code_length", "created_at")
-    ) or any(hold_owner[key] != prior_owner[key] for key in ("origin", "first_seen")):
-        return False
-
-    # Keep an exact fence on the old code until the normal release guard
-    # can account for its disappearance, and fence the replacement's write.
-    for key in (hold_key, identity):
-        refs = ledger_allocation_references(target_data, entry_id, key)
-        if refs is None or not any(
-            fence["fence_type"] == "allocation"
-            and fence["owner_ref"] == refs[0]
-            and fence["allocation_ref"] == refs[1]
-            and fence["rc_entry_id"] == entry_id
-            and fence["original_km_entry_id"] == lockname
-            and fence["slot"] == slot
-            and fence["created_transaction_id"] == target_data["transaction_id"]
-            and fence["created_generation"] == target_data["generation"]
-            for fence in target_data["pending_fences"]
-        ):
-            return False
     return True

@@ -730,7 +730,9 @@ async def test_booking_into_vacant_slot_with_live_keymaster_feedback(
         await runtime.manager.async_shutdown()
 
 
-@pytest.mark.parametrize("first_attempt", ("commit", "refuse", "busy"))
+@pytest.mark.parametrize(
+    "first_attempt", ("commit", "refuse", "busy", "observed_alias", "alias_refuse")
+)
 async def test_force_reissue_rotates_verified_booking_after_generator_switch(
     hass, tmp_path: Path, mock_config_entry, monkeypatch, caplog, first_attempt: str
 ) -> None:
@@ -827,6 +829,7 @@ async def test_force_reissue_rotates_verified_booking_after_generator_switch(
         identity = next(iter(coordinator.latest_plan.selected))
         old_code = slot.pin
         assert old_code and old_code != preferred
+        primary_code = old_code
         assert coordinator.get_slot_code(identity) == old_code
         assert store.loaded_result.data["pending_fences"]
         allocator = hass.data[DOMAIN][ALLOCATOR]
@@ -841,6 +844,20 @@ async def test_force_reissue_rotates_verified_booking_after_generator_switch(
         assert coordinator.get_slot_code(identity) == slot.pin == old_code
         assert not pin_writes
 
+        alias_rotation = first_attempt in {"observed_alias", "alias_refuse"}
+        if alias_rotation:
+            old_code = "9955" if primary_code != "9955" else "9956"
+            await runtime.text_entities[
+                entity_ids[f"text.code_slots:{_SLOT}.pin"]
+            ].async_set_value(old_code)
+            await hass.async_block_till_done()
+            await coordinator.async_refresh()
+            reservation = coordinator._latest_res_by_key[identity]
+            assert coordinator.get_slot_code(identity) == slot.pin == old_code
+            assert allocator._registry.code_for_identity(identity) == primary_code
+            alias_key = f"{identity}:observed:{_RC_ENTRY_ID}:{_KM_ENTRY_ID}:{_SLOT}"
+            assert allocator._registry.code_for_identity(alias_key) == old_code
+
         sensor = "sensor.synthetic_reissue"
         hass.states.async_set(
             sensor,
@@ -852,14 +869,17 @@ async def test_force_reissue_rotates_verified_booking_after_generator_switch(
                 "slot_number": _SLOT,
             },
         )
-        if first_attempt == "refuse":
+        hold_key = forced_release_hold_key(identity, _RC_ENTRY_ID, _KM_ENTRY_ID, _SLOT)
+        refused = first_attempt in {"refuse", "alias_refuse"}
+        if refused:
             resolve_fences = registry_snapshot.resolve_released_owner_fences
 
-            def drop_replacement_fence(before, after, **kwargs) -> None:
-                """Exercise the real validator with missing replacement proof."""
+            def drop_rotation_fence(before, after, **kwargs) -> None:
+                """Exercise the real validator with missing rotation proof."""
                 resolve_fences(before, after, **kwargs)
-                old_refs = ledger_allocation_references(before, _RC_ENTRY_ID, identity)
-                new_refs = ledger_allocation_references(after, _RC_ENTRY_ID, identity)
+                key = hold_key if alias_rotation else identity
+                old_refs = ledger_allocation_references(before, _RC_ENTRY_ID, key)
+                new_refs = ledger_allocation_references(after, _RC_ENTRY_ID, key)
                 if new_refs is not None and old_refs != new_refs:
                     after["pending_fences"] = [
                         fence
@@ -870,9 +890,9 @@ async def test_force_reissue_rotates_verified_booking_after_generator_switch(
             monkeypatch.setattr(
                 registry_snapshot,
                 "resolve_released_owner_fences",
-                drop_replacement_fence,
+                drop_rotation_fence,
             )
-        reject_write = first_attempt == "commit"
+        reject_write = first_attempt in {"commit", "observed_alias"}
         before = store.loaded_result
 
         async def service_call() -> dict[str, Any]:
@@ -904,7 +924,7 @@ async def test_force_reissue_rotates_verified_booking_after_generator_switch(
 
         result = await service_call()
         assert result is not None
-        if first_attempt == "refuse":
+        if refused:
             assert result == {
                 "status": "refused",
                 "reason": "protective_unknown",
@@ -912,7 +932,8 @@ async def test_force_reissue_rotates_verified_booking_after_generator_switch(
             }
             assert "snapshot_transition_invalid" in caplog.text
             assert store.loaded_result == before
-            assert allocator._registry.code_for_identity(identity) == old_code
+            assert allocator._registry.code_for_identity(identity) == primary_code
+            assert allocator._registry.code_for_identity(hold_key) is None
             assert coordinator.get_slot_code(identity) == slot.pin == old_code
             assert not pin_writes
             assert not reissue.pending_reissues(coordinator)
@@ -923,7 +944,6 @@ async def test_force_reissue_rotates_verified_booking_after_generator_switch(
         assert result["origin"] == "preferred", result
         assert result["replaced_disposition"] == "held_pending_release"
         assert allocator._registry.code_for_identity(identity) == preferred
-        hold_key = forced_release_hold_key(identity, _RC_ENTRY_ID, _KM_ENTRY_ID, _SLOT)
         assert allocator._registry.code_for_identity(hold_key) == old_code
         assert coordinator.get_slot_code(identity) == slot.pin == old_code
         assert pin_writes == [(preferred, old_code, old_code)]

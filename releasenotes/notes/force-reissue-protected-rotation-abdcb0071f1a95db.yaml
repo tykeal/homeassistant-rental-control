@@ -2,7 +2,8 @@
 fixes:
   - |
     Fix `rental_control.force_reissue` for bookings on a verified Keymaster
-    lock, including bookings that retain an old PIN after a generator switch.
+    lock, including bookings that retain an old PIN after a generator switch
+    or have a manually edited PIN.
     Rental Control writes the replacement in the same slot without clearing
     it first and publishes the new PIN only after Keymaster reports it. If the
     refresh rejects the request before the service returns, the response is

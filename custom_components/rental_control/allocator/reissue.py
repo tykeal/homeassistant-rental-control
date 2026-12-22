@@ -115,12 +115,12 @@ def append_rotation_fences(
         hold = candidate.record_for_identity(hold_key)
         if (
             prior is None
-            or prior.code_ref != outcome.replaced_code_ref
             or replacement is None
             or replacement.code_ref == prior.code_ref
             or replacement.code_ref != outcome.replacement_code_ref
             or hold is None
-            or hold.code_ref != prior.code_ref
+            or hold.code_ref != outcome.replaced_code_ref
+            or hold.code_ref == replacement.code_ref
         ):
             continue
         for key, record in ((identity, replacement), (hold_key, hold)):
