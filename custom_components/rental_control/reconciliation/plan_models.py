@@ -31,8 +31,8 @@ class Reservation:
 
     ``slot_code`` is the allocator's code for the current planning
     cycle.  ``None`` means no safe code source exists this cycle, so
-    reconciliation must hold any existing slot without writing or
-    clearing its physical code.
+    reconciliation must not write a code for that reservation. A stale
+    match cannot keep a definitively expired access window occupied.
 
     Attributes:
         identity_key: Versioned stable fingerprint of normalized slot

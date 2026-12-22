@@ -188,11 +188,30 @@ def adopt_unlocked(
     return AllocationResult(code=request.code, origin=origin)
 
 
+def defer_adoption_move(
+    allocator: DoorCodeAllocator, request: AdoptionRequest, reason: str | None
+) -> AllocationResult | None:
+    """Keep an unresolved same-code binding and reserve the destination read."""
+    if reason != "unverifiable_original_keymaster":
+        return None
+    record = allocator._registry.records.get(request.code)
+    if record is None or not any(
+        (owner.entry_id, owner.lockname, owner.identity_key)
+        == (request.entry_id, request.lockname, request.identity_key)
+        and not owner.lock_observed
+        and owner.slot not in (None, request.slot)
+        for owner in record.owners
+    ):
+        return None
+    reserve_observed_code(allocator, request)
+    return AllocationResult(reason=reason)
+
+
 def reserve_observed_code(
     allocator: DoorCodeAllocator,
     request: AdoptionRequest,
 ) -> None:
-    """Reserve a suppressed slot's observed code under an alias identity.
+    """Reserve a slot's observed code without assigning it to the booking.
 
     The code is recorded at its own length so that it is unavailable to
     every entry sharing the lock, without assigning it to any
@@ -234,8 +253,10 @@ def reserve_observed_code(
         now,
     )
     if joining:
-        _LOGGER.info(
-            "Reserved an observed code for excluded slot %s",
+        log_after_commit(
+            allocator,
+            _LOGGER,
+            "Reserved an observed code for slot %s",
             request.slot,
         )
 

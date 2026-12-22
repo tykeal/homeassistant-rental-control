@@ -25,9 +25,16 @@ from custom_components.rental_control.allocator.registry_mutation import (
     async_commit_staged_registry,
 )
 from custom_components.rental_control.allocator.registry_mutation import clone_allocator
+from custom_components.rental_control.allocator.reissue_preview import (
+    observe_managed_slots_without_mutation,
+)
 from custom_components.rental_control.allocator.singleton import get_allocator
 from custom_components.rental_control.const import CONF_EXCLUDED_SLOTS
+from custom_components.rental_control.coordinator_helpers import code_allocation
 from custom_components.rental_control.coordinator_helpers import cycle_requests
+from custom_components.rental_control.coordinator_helpers.reissue import (
+    CodeResolutionRequest,
+)
 from custom_components.rental_control.event_overrides_helpers.shell_apply_clear import (
     clear_owner_arguments,
 )
@@ -36,6 +43,11 @@ from custom_components.rental_control.keymaster_operations import (
     prepare_verified_intent,
 )
 from custom_components.rental_control.keymaster_stale_clear import RESET_PROPERTIES
+from custom_components.rental_control.reconciliation import ActionKind
+from custom_components.rental_control.reconciliation import ManagedSlot
+from custom_components.rental_control.reconciliation import Reservation
+from custom_components.rental_control.reconciliation import SlotStatus
+from custom_components.rental_control.reconciliation import compute_desired_plan
 from custom_components.rental_control.util import OperationResult
 
 from tests.integration.test_owner_slot_relocation import _Lock
@@ -253,6 +265,94 @@ async def test_field_stale_slot_is_cleared_released_and_reused(
     owner = allocator._registry.record_for_identity(_FUTURE).owners[0]
     assert (owner.lockname, owner.slot) == (_KM_ENTRY_ID, _SLOT)
     assert calls == [_SLOT]
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize("case", ["expired", "buffered", "current_owner", "excluded"])
+async def test_stale_match_resets_only_expired_managed_content(
+    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """A same-name successor without a code must not hold expired content."""
+    coordinator, store, _, lock, entity_ids = await _setup(
+        hass, tmp_path, _field_owners()
+    )
+    calls: list[int] = []
+    monkeypatch.setattr(
+        overrides_module,
+        "async_fire_clear_code",
+        _reset_slot(hass, entity_ids, lock, calls),
+    )
+    now = datetime.now(UTC)
+    start = now + timedelta(hours=2)
+    if case == "current_owner":
+        start = now - timedelta(days=2)
+    end = now + timedelta(days=1)
+    reservation = Reservation(
+        identity_key=_FUTURE,
+        start=start,
+        end=end,
+        buffered_start=start,
+        buffered_end=end,
+        summary="Guest",
+        slot_name="Guest",
+        display_slot_name="Guest",
+        slot_code=_STALE_CODE if case == "current_owner" else None,
+        code_provenance="manual_observed",
+    )
+    slot = ManagedSlot(
+        _SLOT,
+        managed=case != "excluded",
+        status=SlotStatus.OCCUPIED,
+        actual_name="Guest",
+        actual_code=_STALE_CODE,
+        actual_code_present=True,
+        actual_start=now - timedelta(days=2),
+        actual_end=now + timedelta(hours=1)
+        if case == "buffered"
+        else now - timedelta(days=1),
+        date_range_enabled=True,
+        persisted_identity_key=_FUTURE,
+        code_owner_keys=frozenset({_FUTURE})
+        if case == "current_owner"
+        else frozenset(),
+    )
+    plan = compute_desired_plan([reservation], [slot], 1, "first", now)
+    if case != "expired":
+        assert [action.kind for action in plan.actions] == (
+            [ActionKind.UPDATE_TIMES] if case == "current_owner" else []
+        )
+        return
+
+    assert plan.selected == {}
+    assert plan.overflow == {_FUTURE: "code_unavailable"}
+    assert [action.kind for action in plan.actions] == [ActionKind.CLEAR]
+    overrides = coordinator.event_overrides
+    results = await overrides.async_apply_plan(
+        coordinator, plan, {_FUTURE: reservation}
+    )
+    assert len(results) == 1 and results[0].confirmed
+    assert calls == [_SLOT]
+    assert lock.read(_SLOT).pin_state == ""
+
+    reservation.slot_code = _FUTURE_CODE
+    fresh_slots = observe_managed_slots_without_mutation(coordinator)
+    assert fresh_slots[0].status is SlotStatus.FREE
+    await code_allocation.async_resolve_codes(
+        CodeResolutionRequest(
+            hass, _RC_ENTRY_ID, _KM_ENTRY_ID, 4, fresh_slots, [reservation]
+        )
+    )
+    assert reservation.slot_code == _FUTURE_CODE
+    next_plan = compute_desired_plan([reservation], fresh_slots, 4, "next", now)
+    assert next_plan.selected == {_FUTURE: _SLOT}
+    await _register_recording_services(hass, store, entity_ids, [])
+    results = await overrides.async_apply_plan(
+        coordinator, next_plan, {_FUTURE: reservation}
+    )
+    assert len(results) == 1 and results[0].confirmed
+    assert hass.states.get(entity_ids[f"text.code_slots:{_SLOT}.pin"]).state == (
+        _FUTURE_CODE
+    )
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
