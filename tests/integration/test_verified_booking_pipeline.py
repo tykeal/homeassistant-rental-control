@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import asyncio
 import copy
+from dataclasses import dataclass
+from dataclasses import field
 from dataclasses import replace
 from datetime import UTC
 from datetime import datetime
@@ -14,8 +16,10 @@ from pathlib import Path
 import secrets
 from typing import Any
 from unittest.mock import AsyncMock
+from unittest.mock import Mock
 
 from homeassistant.components.calendar import CalendarEvent
+from homeassistant.core import ServiceCall
 from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import async_track_state_change_event
@@ -46,6 +50,7 @@ from custom_components.rental_control.allocator.reissue_service import (
     register_force_reissue_service,
 )
 from custom_components.rental_control.const import ALLOCATOR
+from custom_components.rental_control.const import DEFAULT_MAX_RETRY_CYCLES
 from custom_components.rental_control.const import DOMAIN
 from custom_components.rental_control.const import UNSUB_LISTENERS
 from custom_components.rental_control.coordinator import RentalControlCoordinator
@@ -730,8 +735,49 @@ async def test_booking_into_vacant_slot_with_live_keymaster_feedback(
         await runtime.manager.async_shutdown()
 
 
+@dataclass(slots=True)
+class _ReissueCommands:
+    """Dispatch packaged controls and record rotation-specific commands."""
+
+    runtime: Any
+    coordinator: RentalControlCoordinator
+    pin_entity: str
+    enabled_entity: str
+    preferred: str
+    identity: str = ""
+    reject_pin: bool = False
+    reject_enable: bool = False
+    enable_calls: int = 0
+    pin_writes: list[tuple[str, str | None, str | None]] = field(default_factory=list)
+
+    async def handle(self, call: ServiceCall) -> None:
+        """Dispatch a native command or simulate the selected service refusal."""
+        entity = self.runtime.entities[call.data["entity_id"]]
+        if entity.entity_id == self.enabled_entity and call.service == "turn_on":
+            self.enable_calls += 1
+            if self.reject_enable:
+                raise HomeAssistantError("Synthetic slot enable refused")
+        if entity.entity_id == self.pin_entity and call.data["value"] == self.preferred:
+            self.pin_writes.append(
+                (
+                    call.data["value"],
+                    self.runtime.lock.code_slots[_SLOT].pin,
+                    self.coordinator.get_slot_code(self.identity),
+                )
+            )
+            if self.reject_pin:
+                raise HomeAssistantError("Synthetic PIN write refused")
+        if call.domain in {"text", "datetime"}:
+            await entity.async_set_value(
+                call.data["value"] if call.domain == "text" else call.data["datetime"]
+            )
+        else:
+            await getattr(entity, f"async_{call.service}")()
+
+
 @pytest.mark.parametrize(
-    "first_attempt", ("commit", "refuse", "busy", "observed_alias", "alias_refuse")
+    "first_attempt",
+    ("commit", "refuse", "busy", "observed_alias", "alias_refuse", "disabled"),
 )
 async def test_force_reissue_rotates_verified_booking_after_generator_switch(
     hass, tmp_path: Path, mock_config_entry, monkeypatch, caplog, first_attempt: str
@@ -775,26 +821,15 @@ async def test_force_reissue_rotates_verified_booking_after_generator_switch(
     runtime.lock.provider.async_set_usercode = AsyncMock(return_value=True)
     runtime.lock.provider.async_get_usercodes = AsyncMock(return_value=[])
     runtime.lock.provider.async_validate_pin = AsyncMock(return_value=True)
-    pin_writes: list[tuple[str, str | None, str | None]] = []
-    reject_write = False
-
-    async def handle(call) -> None:
-        """Dispatch to the packaged Keymaster entities."""
-        entity = runtime.entities[call.data["entity_id"]]
-        if entity.entity_id == entity_ids[f"text.code_slots:{_SLOT}.pin"] and (
-            call.data["value"] == preferred
-        ):
-            pin_writes.append(
-                (call.data["value"], slot.pin, coordinator.get_slot_code(identity))
-            )
-            if reject_write:
-                raise HomeAssistantError("Synthetic PIN write refused")
-        if call.domain in {"text", "datetime"}:
-            await entity.async_set_value(
-                call.data["value"] if call.domain == "text" else call.data["datetime"]
-            )
-        else:
-            await getattr(entity, f"async_{call.service}")()
+    preferred = "8765"
+    commands = _ReissueCommands(
+        runtime,
+        coordinator,
+        entity_ids[f"text.code_slots:{_SLOT}.pin"],
+        entity_ids[f"switch.code_slots:{_SLOT}.enabled"],
+        preferred,
+    )
+    pin_writes = commands.pin_writes
 
     for domain, service in (
         ("text", "set_value"),
@@ -802,10 +837,9 @@ async def test_force_reissue_rotates_verified_booking_after_generator_switch(
         ("switch", "turn_on"),
         ("switch", "turn_off"),
     ):
-        hass.services.async_register(domain, service, handle)
+        hass.services.async_register(domain, service, commands.handle)
 
     start = datetime.now(UTC).replace(microsecond=0) + timedelta(days=14)
-    preferred = "8765"
     calendar = [
         CalendarEvent(
             start=start,
@@ -820,6 +854,10 @@ async def test_force_reissue_rotates_verified_booking_after_generator_switch(
         coordinator, "_async_fetch_calendar", AsyncMock(return_value=calendar)
     )
     monkeypatch.setattr(coordinator, "async_request_refresh", coordinator.async_refresh)
+    create_notification = Mock()
+    dismiss_notification = Mock()
+    monkeypatch.setattr(util, "pn_create", create_notification)
+    monkeypatch.setattr(util, "pn_dismiss", dismiss_notification)
     register_force_reissue_service(hass)
     try:
         await hass.async_block_till_done()
@@ -827,6 +865,7 @@ async def test_force_reissue_rotates_verified_booking_after_generator_switch(
         await hass.async_block_till_done()
         assert coordinator.latest_plan is not None, caplog.text
         identity = next(iter(coordinator.latest_plan.selected))
+        commands.identity = identity
         old_code = slot.pin
         assert old_code and old_code != preferred
         primary_code = old_code
@@ -892,7 +931,14 @@ async def test_force_reissue_rotates_verified_booking_after_generator_switch(
                 "resolve_released_owner_fences",
                 drop_rotation_fence,
             )
-        reject_write = first_attempt in {"commit", "observed_alias"}
+        commands.reject_pin = first_attempt in {"commit", "observed_alias"}
+        if first_attempt == "disabled":
+            slot.enabled = False
+            runtime.coordinator.async_set_updated_data({})
+            await hass.async_block_till_done()
+            assert hass.states.is_state(commands.enabled_entity, "off")
+            commands.reject_enable = True
+            commands.enable_calls = 0
         before = store.loaded_result
 
         async def service_call() -> dict[str, Any]:
@@ -946,13 +992,38 @@ async def test_force_reissue_rotates_verified_booking_after_generator_switch(
         assert allocator._registry.code_for_identity(identity) == preferred
         assert allocator._registry.code_for_identity(hold_key) == old_code
         assert coordinator.get_slot_code(identity) == slot.pin == old_code
-        assert pin_writes == [(preferred, old_code, old_code)]
+        if first_attempt == "disabled":
+            assert not slot.enabled
+            assert commands.enable_calls == 1
+            assert not pin_writes
+        else:
+            assert pin_writes == [(preferred, old_code, old_code)]
+        if first_attempt == "commit":
+            for _ in range(DEFAULT_MAX_RETRY_CYCLES - 1):
+                await coordinator.async_refresh()
+                assert coordinator.get_slot_code(identity) == slot.pin == old_code
+            assert len(pin_writes) == DEFAULT_MAX_RETRY_CYCLES
+            create_notification.assert_called_once()
+            assert (
+                create_notification.call_args.kwargs["notification_id"]
+                == f"rental_control_slot_{_SLOT}_failure"
+            )
 
-        reject_write = False
+        commands.reject_pin = False
+        commands.reject_enable = False
+        prior_pin_writes = list(pin_writes)
         await coordinator.async_refresh()
         assert coordinator.latest_plan.selected == {identity: _SLOT}
         assert coordinator.get_slot_code(identity) == slot.pin == preferred
-        assert pin_writes == [(preferred, old_code, old_code)] * 2
+        assert pin_writes == [*prior_pin_writes, (preferred, old_code, old_code)]
+        assert slot.enabled
+        if first_attempt == "disabled":
+            assert commands.enable_calls == 2
+        if first_attempt == "commit":
+            dismiss_notification.assert_called_once_with(
+                hass, notification_id=f"rental_control_slot_{_SLOT}_failure"
+            )
+            assert not coordinator.event_overrides._retry_counts[_SLOT]
         assert allocator._registry.code_for_identity(hold_key) == old_code
         await coordinator.async_refresh()
         assert allocator._registry.code_for_identity(hold_key) is None
