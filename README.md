@@ -196,12 +196,13 @@ the replacement; it does not confirm a Keymaster write. If the refresh already
 refused the request, the response is `refused` with a reason.
 
 For a verified Keymaster booking, Rental Control replaces the PIN in the same
-slot without first clearing it. If the assigned slot is off, Rental Control
-turns it on before writing the new PIN. The sensor continues to publish the
-last confirmed code until Keymaster reports the replacement. If Home Assistant
-restarts before the allocator processes a queued request, invoke the service
-again. Once the registry commits a replacement, it retains the old code on a
-hold until a lock read shows the slot no longer uses it.
+slot without first clearing it. Rental Control restores and confirms the
+booking's buffered date limits before enabling the slot or writing the new
+PIN. The sensor continues to publish the last confirmed code until Keymaster
+reports the replacement. If Home Assistant restarts before the allocator
+processes a queued request, invoke the service again. Once the registry commits
+a replacement, it retains the old code on a hold until a lock read shows the
+slot no longer uses it.
 
 ### Unreadable Lock Slots
 

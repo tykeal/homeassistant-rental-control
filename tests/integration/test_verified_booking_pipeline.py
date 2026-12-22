@@ -743,18 +743,26 @@ class _ReissueCommands:
     coordinator: RentalControlCoordinator
     pin_entity: str
     enabled_entity: str
+    schedule_entities: tuple[str, str, str]
     preferred: str
     identity: str = ""
     reject_pin: bool = False
     reject_enable: bool = False
-    enable_calls: int = 0
+    enabled_with: list[tuple[str | None, ...]] = field(default_factory=list)
     pin_writes: list[tuple[str, str | None, str | None]] = field(default_factory=list)
 
     async def handle(self, call: ServiceCall) -> None:
         """Dispatch a native command or simulate the selected service refusal."""
         entity = self.runtime.entities[call.data["entity_id"]]
         if entity.entity_id == self.enabled_entity and call.service == "turn_on":
-            self.enable_calls += 1
+            self.enabled_with.append(
+                tuple(
+                    state.state
+                    if (state := self.coordinator.hass.states.get(address)) is not None
+                    else None
+                    for address in self.schedule_entities
+                )
+            )
             if self.reject_enable:
                 raise HomeAssistantError("Synthetic slot enable refused")
         if entity.entity_id == self.pin_entity and call.data["value"] == self.preferred:
@@ -827,6 +835,11 @@ async def test_force_reissue_rotates_verified_booking_after_generator_switch(
         coordinator,
         entity_ids[f"text.code_slots:{_SLOT}.pin"],
         entity_ids[f"switch.code_slots:{_SLOT}.enabled"],
+        (
+            entity_ids[f"switch.code_slots:{_SLOT}.accesslimit_date_range_enabled"],
+            entity_ids[f"datetime.code_slots:{_SLOT}.accesslimit_date_range_start"],
+            entity_ids[f"datetime.code_slots:{_SLOT}.accesslimit_date_range_end"],
+        ),
         preferred,
     )
     pin_writes = commands.pin_writes
@@ -932,13 +945,27 @@ async def test_force_reissue_rotates_verified_booking_after_generator_switch(
                 drop_rotation_fence,
             )
         commands.reject_pin = first_attempt in {"commit", "observed_alias"}
+        expected_schedule = (
+            "on",
+            reservation.buffered_start.isoformat(),
+            reservation.buffered_end.isoformat(),
+        )
         if first_attempt == "disabled":
             slot.enabled = False
             runtime.coordinator.async_set_updated_data({})
+            date_limits, start_entity, end_entity = commands.schedule_entities
+            await runtime.entities[date_limits].async_turn_off()
+            await runtime.entities[end_entity].async_set_value(
+                reservation.buffered_end + timedelta(days=1)
+            )
+            await runtime.entities[start_entity].async_set_value(
+                reservation.buffered_start - timedelta(days=1)
+            )
             await hass.async_block_till_done()
             assert hass.states.is_state(commands.enabled_entity, "off")
+            assert hass.states.is_state(date_limits, "off")
             commands.reject_enable = True
-            commands.enable_calls = 0
+            commands.enabled_with.clear()
         before = store.loaded_result
 
         async def service_call() -> dict[str, Any]:
@@ -994,7 +1021,7 @@ async def test_force_reissue_rotates_verified_booking_after_generator_switch(
         assert coordinator.get_slot_code(identity) == slot.pin == old_code
         if first_attempt == "disabled":
             assert not slot.enabled
-            assert commands.enable_calls == 1
+            assert commands.enabled_with == [expected_schedule]
             assert not pin_writes
         else:
             assert pin_writes == [(preferred, old_code, old_code)]
@@ -1018,7 +1045,7 @@ async def test_force_reissue_rotates_verified_booking_after_generator_switch(
         assert pin_writes == [*prior_pin_writes, (preferred, old_code, old_code)]
         assert slot.enabled
         if first_attempt == "disabled":
-            assert commands.enable_calls == 2
+            assert commands.enabled_with == [expected_schedule, expected_schedule]
         if first_attempt == "commit":
             dismiss_notification.assert_called_once_with(
                 hass, notification_id=f"rental_control_slot_{_SLOT}_failure"

@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from typing import Any
 
@@ -14,19 +15,98 @@ from ..keymaster_operations import VerifiedOperationRejected
 from ..keymaster_operations import create_verified_operation_intent
 from ..keymaster_operations import protected_registry_active
 from ..keymaster_runtime import coordinator_lock_key
+from ..keymaster_service_helpers import async_wait_for_expected_datetime
 from ..keymaster_service_helpers import async_wait_for_expected_state
 from ..keymaster_service_helpers import operation_failure_result
 from ..keymaster_service_helpers import set_success_result
 from ..keymaster_service_helpers import state_matches_expected
+from ..keymaster_service_helpers import state_matches_expected_datetime
 from .apply_guard import capture_reservation_guard
 from .apply_guard import guarded_intent
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from datetime import datetime
 
     from ..keymaster_operation_models import VerifiedOperationIntent
     from ..keymaster_service_helpers import KeymasterServiceDeps
     from ..reconciliation import Reservation
+    from .apply_guard import ReservationGuard
+
+
+@dataclass(frozen=True, slots=True)
+class _RotationSchedule:
+    """Verified Keymaster controls for a reservation's buffered window."""
+
+    switch: str
+    dates: tuple[tuple[str, datetime], ...]
+
+    @classmethod
+    def for_reservation(cls, slot: int, reservation: Reservation) -> _RotationSchedule:
+        """Address the slot's native date limits and buffered boundaries."""
+        return cls(
+            f"switch.code_slots:{slot}.accesslimit_date_range_enabled",
+            (
+                (
+                    f"datetime.code_slots:{slot}.accesslimit_date_range_end",
+                    reservation.buffered_end,
+                ),
+                (
+                    f"datetime.code_slots:{slot}.accesslimit_date_range_start",
+                    reservation.buffered_start,
+                ),
+            ),
+        )
+
+    def properties(self) -> tuple[str, ...]:
+        """Provide capability keys that must be authorized before dispatch."""
+        return (self.switch, *(key for key, _ in self.dates))
+
+    def suppression(self, intent: VerifiedOperationIntent) -> dict[str, str]:
+        """Map native addresses to their expected feedback."""
+        return {
+            intent.entity_id(self.switch): "on",
+            **{intent.entity_id(key): value.isoformat() for key, value in self.dates},
+        }
+
+    def dates_match(self, intent: VerifiedOperationIntent) -> bool:
+        """Check both confirmed date boundaries without changing either."""
+        return all(
+            state_matches_expected_datetime(intent.hass, intent.entity_id(key), value)
+            for key, value in self.dates
+        )
+
+    def is_current(self, intent: VerifiedOperationIntent) -> bool:
+        """Require complete buffered dates and date-range limiting enabled."""
+        return self.dates_match(intent) and state_matches_expected(
+            intent.hass, intent.entity_id(self.switch), "on"
+        )
+
+    async def restore(
+        self,
+        intent: VerifiedOperationIntent,
+        can_write: Callable[[], bool],
+        deps: KeymasterServiceDeps,
+    ) -> bool:
+        """Repair and confirm any window drift before the slot can activate."""
+        for key, value in self.dates:
+            entity_id = intent.entity_id(key)
+            if not state_matches_expected_datetime(intent.hass, entity_id, value):
+                await intent.async_call(
+                    key, "set_value", {"datetime": value}, pre_dispatch_guard=can_write
+                )
+                if not await async_wait_for_expected_datetime(
+                    intent.hass,
+                    entity_id,
+                    value,
+                    deps.confirmation_timeout,
+                    deps,
+                    intent=intent,
+                ):
+                    return False
+        return await _ensure_switch_on(
+            intent, self.switch, lambda: can_write() and self.dates_match(intent), deps
+        )
 
 
 def _protected_rotation_codes(
@@ -63,15 +143,22 @@ async def apply_protected_rotation(
         return unconfirmed
     pin = f"text.code_slots:{slot}.pin"
     enabled = f"switch.code_slots:{slot}.enabled"
+    schedule = _RotationSchedule.for_reservation(slot, reservation)
     guard = capture_reservation_guard(
         overrides,
         coordinator,
         slot,
         identity,
         include_code=True,
-        echoes={"slot_code": new_code},
+        echoes={
+            "slot_code": new_code,
+            "start_time": reservation.buffered_start,
+            "end_time": reservation.buffered_end,
+        },
     )
-    intent = _rotation_intent(coordinator, slot, identity, (pin, enabled))
+    intent = _rotation_intent(
+        coordinator, slot, identity, (pin, enabled, *schedule.properties())
+    )
     hold_intent = _rotation_intent(coordinator, slot, hold_key, (pin,))
     if intent is None or hold_intent is None:
         return unconfirmed
@@ -85,23 +172,32 @@ async def apply_protected_rotation(
         """Check the held PIN at the last possible moment before dispatch."""
         return hold_intent.is_current() and coordinator._observed_pin(slot) == old_code
 
+    def slot_ready() -> bool:
+        """Confirm the slot is enabled with the booking's buffered limits."""
+        return schedule.is_current(intent) and state_matches_expected(
+            hass, enabled_entity, "on"
+        )
+
     async with overrides._lock:
         overrides.suppress_state_changes(
-            slot, {entity_id: new_code, enabled_entity: "on"}
+            slot,
+            {entity_id: new_code, enabled_entity: "on", **schedule.suppression(intent)},
         )
     try:
-        if not await _ensure_rotation_enabled(
-            guarded, enabled, old_code_is_current, deps
+        if not await schedule.restore(
+            guarded, old_code_is_current, deps
+        ) or not await _ensure_switch_on(
+            guarded,
+            enabled,
+            lambda: old_code_is_current() and schedule.is_current(intent),
+            deps,
         ):
             return unconfirmed
         await guarded.async_call(
             pin,
             "set_value",
             {"value": new_code},
-            pre_dispatch_guard=lambda: (
-                old_code_is_current()
-                and state_matches_expected(hass, enabled_entity, "on")
-            ),
+            pre_dispatch_guard=lambda: old_code_is_current() and slot_ready(),
         )
     except VerifiedOperationRejected:
         return unconfirmed
@@ -109,28 +205,36 @@ async def apply_protected_rotation(
         return operation_failure_result(coordinator, slot, "set", exc, deps)
 
     if not await async_wait_for_expected_state(
-        hass,
-        entity_id,
-        new_code,
-        deps.confirmation_timeout,
-        deps,
-        intent=guarded,
-    ):
+        hass, entity_id, new_code, deps.confirmation_timeout, deps, intent=guarded
+    ) or not await _publish_rotation(intent, guard, slot_ready):
         return unconfirmed
+    return set_success_result(coordinator, slot, deps)
+
+
+async def _publish_rotation(
+    intent: VerifiedOperationIntent,
+    guard: ReservationGuard,
+    slot_ready: Callable[[], bool],
+) -> bool:
+    """Publish the new override fields only after current physical readback."""
+    overrides, coordinator, slot = guard.overrides, guard.coordinator, guard.slot
     async with overrides._lock:
         if (
             not await intent.async_is_current()
             or not guard.is_current()
-            or coordinator._observed_pin(slot) != new_code
-            or not state_matches_expected(hass, enabled_entity, "on")
+            or coordinator._observed_pin(slot) != guard.echoes["slot_code"]
+            or not slot_ready()
         ):
-            return unconfirmed
+            return False
         override = overrides._overrides.get(slot)
-        if override is not None and override.get("slot_code") != new_code:
+        if (
+            override is not None
+            and (updated := {**override, **guard.echoes}) != override
+        ):
             overrides._advance_feedback_generation(slot)
-            overrides._overrides[slot] = {**override, "slot_code": new_code}
+            overrides._overrides[slot] = updated
         overrides._clear_slot_error(slot)
-    return set_success_result(coordinator, slot, deps)
+    return True
 
 
 def _rotation_intent(
@@ -149,17 +253,17 @@ def _rotation_intent(
     )
 
 
-async def _ensure_rotation_enabled(
+async def _ensure_switch_on(
     intent: VerifiedOperationIntent,
     enabled: str,
-    old_code_is_current: Callable[[], bool],
+    can_write: Callable[[], bool],
     deps: KeymasterServiceDeps,
 ) -> bool:
-    """Activate first so a failed enable leaves the old PIN available for retry."""
+    """Restore a verified switch and wait for its positive readback."""
     entity_id = intent.entity_id(enabled)
     if state_matches_expected(intent.hass, entity_id, "on"):
         return True
-    await intent.async_call(enabled, "turn_on", pre_dispatch_guard=old_code_is_current)
+    await intent.async_call(enabled, "turn_on", pre_dispatch_guard=can_write)
     return await async_wait_for_expected_state(
         intent.hass, entity_id, "on", deps.confirmation_timeout, deps, intent=intent
     )
