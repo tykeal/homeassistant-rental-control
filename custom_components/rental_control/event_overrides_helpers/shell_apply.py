@@ -16,6 +16,7 @@ from ..reconciliation import ActionKind
 from .apply_dispatch import classify_action
 from .apply_guard import capture_reservation_guard
 from .apply_guard import guarded_intent
+from .apply_reissue import apply_protected_rotation
 from .apply_set import build_set_operation_id
 from .apply_set import build_suppression_changes
 from .apply_set import build_tentative_override
@@ -407,6 +408,9 @@ async def _apply_overwrite_manual_change_locked(
     replaying the cycle see that the old code left the slot even when
     the replacement set is not confirmed.
     """
+    rotation = await apply_protected_rotation(self, coordinator, slot, res)
+    if rotation is not None:
+        return rotation
     self._logger.warning(
         "Manual/external drift detected on managed slot %d; changed fields=%s. "
         "Restoring desired state.",

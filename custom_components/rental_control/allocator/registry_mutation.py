@@ -204,6 +204,9 @@ async def async_commit_staged_registry(
     authorize_owner_transition: (
         Callable[[AllocationRegistry, AllocationRegistry], bool] | None
     ) = None,
+    safety_transition: (
+        Callable[[AllocationRegistry, dict[str, Any], str, int], None] | None
+    ) = None,
     event_loop_preflight: Callable[[], ProtectionLoadResult | None] | None = None,
     operation_lock_held: bool = False,
 ) -> ProtectionLoadResult:
@@ -216,6 +219,7 @@ async def async_commit_staged_registry(
                 baseline,
                 staged,
                 authorize_owner_transition=authorize_owner_transition,
+                safety_transition=safety_transition,
                 event_loop_preflight=event_loop_preflight,
                 operation_lock_held=True,
             )
@@ -258,14 +262,16 @@ async def async_commit_staged_registry(
         candidate.by_identity = copy.deepcopy(staged._registry.by_identity)
         committed_registry = candidate
 
-    def persist_barriers(
-        _candidate: AllocationRegistry,
+    def persist_safety(
+        candidate: AllocationRegistry,
         data: dict[str, Any],
-        _transaction_id: str,
-        _generation: int,
+        transaction_id: str,
+        generation: int,
     ) -> None:
-        """Persist the staged adoption barriers with the staged ledger."""
+        """Persist staged adoption barriers and any coupled safety evidence."""
         data[ADOPTION_BARRIERS] = serialize_adoption_barriers(barriers)
+        if safety_transition is not None:
+            safety_transition(candidate, data, transaction_id, generation)
 
     def publish_state() -> None:
         """Project non-ledger state under the protected commit locks."""
@@ -285,7 +291,7 @@ async def async_commit_staged_registry(
             lambda: _current_exclusion_snapshot(allocator.hass),
             hooks=SnapshotCommitHooks(
                 authorize_owner_transition=authorize_owner_transition,
-                safety_transition=persist_barriers,
+                safety_transition=persist_safety,
                 event_loop_preflight=event_loop_preflight,
                 publish_state=publish_state,
             ),

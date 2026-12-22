@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock
 
 from homeassistant.components.calendar import CalendarEvent
 from homeassistant.core import callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import async_track_state_change_event
 import pytest
 from pytest_homeassistant.common import MockConfigEntry
@@ -24,6 +25,10 @@ from pytest_homeassistant.common import MockConfigEntry
 from custom_components.rental_control import keymaster_feedback_listener
 from custom_components.rental_control import state_handlers
 from custom_components.rental_control import util
+from custom_components.rental_control.allocator import registry_snapshot
+from custom_components.rental_control.allocator.association_references import (
+    ledger_allocation_references,
+)
 from custom_components.rental_control.allocator.models import (
     ProtectionAuthorizationState,
 )
@@ -31,10 +36,20 @@ from custom_components.rental_control.allocator.models import ProtectionLoadStat
 from custom_components.rental_control.allocator.protected_store import (
     ProtectedRegistryStore,
 )
+from custom_components.rental_control.allocator.reissue_holds import (
+    forced_release_hold_key,
+)
+from custom_components.rental_control.allocator.reissue_service import (
+    SERVICE_FORCE_REISSUE,
+)
+from custom_components.rental_control.allocator.reissue_service import (
+    register_force_reissue_service,
+)
 from custom_components.rental_control.const import ALLOCATOR
 from custom_components.rental_control.const import DOMAIN
 from custom_components.rental_control.const import UNSUB_LISTENERS
 from custom_components.rental_control.coordinator import RentalControlCoordinator
+from custom_components.rental_control.coordinator_helpers import reissue
 from custom_components.rental_control.keymaster_lifecycle import get_keymaster_lifecycle
 from custom_components.rental_control.keymaster_lifecycle import (
     start_keymaster_lifecycle,
@@ -47,6 +62,9 @@ from custom_components.rental_control.keymaster_lifecycle_tracker import (
 )
 from custom_components.rental_control.keymaster_operation_models import (
     VerifiedOperationIntent,
+)
+from custom_components.rental_control.keymaster_slot_operations import (
+    async_keymaster_slot_operation,
 )
 from custom_components.rental_control.startup_readability import (
     reset_startup_readability_watcher,
@@ -709,6 +727,221 @@ async def test_booking_into_vacant_slot_with_live_keymaster_feedback(
             )
     finally:
         unsub()
+        await runtime.manager.async_shutdown()
+
+
+@pytest.mark.parametrize("first_attempt", ("commit", "refuse", "busy"))
+async def test_force_reissue_rotates_verified_booking_after_generator_switch(
+    hass, tmp_path: Path, mock_config_entry, monkeypatch, caplog, first_attempt: str
+) -> None:
+    """Only explicit reissue replaces an upcoming stay's observed PIN."""
+    previous, store, entity_ids = await _setup_verified_consumer(
+        hass,
+        tmp_path / ".storage",
+        KEYMASTER_BASELINE,
+        native_empty_text=True,
+        real_keymaster_runtime=True,
+        empty_registry=True,
+        native_controls=True,
+    )
+    entry = previous.config_entry
+    hass.config_entries.async_update_entry(
+        entry,
+        data={
+            **mock_config_entry.data,
+            **entry.data,
+            "timezone": "UTC",
+            "honor_event_times": True,
+            "code_generation": "date_based",
+            "should_update_code": False,
+            **mock_config_entry.options,
+        },
+    )
+    km_entry = hass.config_entries.async_get_entry(_KM_ENTRY_ID)
+    hass.config_entries.async_update_entry(
+        km_entry, data={**km_entry.data, "lockname": "Consumer Door"}
+    )
+    stop_keymaster_lifecycle(hass, _RC_ENTRY_ID)
+    coordinator = RentalControlCoordinator(hass, entry)
+    hass.data[DOMAIN][_RC_ENTRY_ID]["coordinator"] = coordinator
+    start_keymaster_lifecycle(hass, entry, coordinator)
+    runtime = hass.data[KEYMASTER_TEXT_FIXTURE]
+    slot = runtime.lock.code_slots[_SLOT]
+    slot.lock_in_use = False
+    slot.pin_unreadable = False
+    runtime.coordinator.async_set_updated_data({})
+    runtime.lock.provider.async_set_usercode = AsyncMock(return_value=True)
+    runtime.lock.provider.async_get_usercodes = AsyncMock(return_value=[])
+    runtime.lock.provider.async_validate_pin = AsyncMock(return_value=True)
+    pin_writes: list[tuple[str, str | None, str | None]] = []
+    reject_write = False
+
+    async def handle(call) -> None:
+        """Dispatch to the packaged Keymaster entities."""
+        entity = runtime.entities[call.data["entity_id"]]
+        if entity.entity_id == entity_ids[f"text.code_slots:{_SLOT}.pin"] and (
+            call.data["value"] == preferred
+        ):
+            pin_writes.append(
+                (call.data["value"], slot.pin, coordinator.get_slot_code(identity))
+            )
+            if reject_write:
+                raise HomeAssistantError("Synthetic PIN write refused")
+        if call.domain in {"text", "datetime"}:
+            await entity.async_set_value(
+                call.data["value"] if call.domain == "text" else call.data["datetime"]
+            )
+        else:
+            await getattr(entity, f"async_{call.service}")()
+
+    for domain, service in (
+        ("text", "set_value"),
+        ("datetime", "set_value"),
+        ("switch", "turn_on"),
+        ("switch", "turn_off"),
+    ):
+        hass.services.async_register(domain, service, handle)
+
+    start = datetime.now(UTC).replace(microsecond=0) + timedelta(days=14)
+    preferred = "8765"
+    calendar = [
+        CalendarEvent(
+            start=start,
+            end=start + timedelta(days=3),
+            summary="Reserved: Synthetic Guest",
+            uid="synthetic-reissue",
+            description=f"Phone Number (Last 4 Digits): {preferred}",
+        )
+    ]
+
+    monkeypatch.setattr(
+        coordinator, "_async_fetch_calendar", AsyncMock(return_value=calendar)
+    )
+    monkeypatch.setattr(coordinator, "async_request_refresh", coordinator.async_refresh)
+    register_force_reissue_service(hass)
+    try:
+        await hass.async_block_till_done()
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert coordinator.latest_plan is not None, caplog.text
+        identity = next(iter(coordinator.latest_plan.selected))
+        old_code = slot.pin
+        assert old_code and old_code != preferred
+        assert coordinator.get_slot_code(identity) == old_code
+        assert store.loaded_result.data["pending_fences"]
+        allocator = hass.data[DOMAIN][ALLOCATOR]
+        assert allocator._registry.code_for_identity(identity) == old_code
+
+        hass.config_entries.async_update_entry(
+            entry, data={**entry.data, "code_generation": "last_four"}
+        )
+        await coordinator.update_config(entry.data)
+        reservation = coordinator._latest_res_by_key[identity]
+        assert reservation.code_provenance == "manual_observed"
+        assert coordinator.get_slot_code(identity) == slot.pin == old_code
+        assert not pin_writes
+
+        sensor = "sensor.synthetic_reissue"
+        hass.states.async_set(
+            sensor,
+            "Synthetic Guest",
+            {
+                "slot_name": reservation.slot_name,
+                "start": reservation.start.isoformat(),
+                "end": reservation.end.isoformat(),
+                "slot_number": _SLOT,
+            },
+        )
+        if first_attempt == "refuse":
+            resolve_fences = registry_snapshot.resolve_released_owner_fences
+
+            def drop_replacement_fence(before, after, **kwargs) -> None:
+                """Exercise the real validator with missing replacement proof."""
+                resolve_fences(before, after, **kwargs)
+                old_refs = ledger_allocation_references(before, _RC_ENTRY_ID, identity)
+                new_refs = ledger_allocation_references(after, _RC_ENTRY_ID, identity)
+                if new_refs is not None and old_refs != new_refs:
+                    after["pending_fences"] = [
+                        fence
+                        for fence in after["pending_fences"]
+                        if fence["owner_ref"] != new_refs[0]
+                    ]
+
+            monkeypatch.setattr(
+                registry_snapshot,
+                "resolve_released_owner_fences",
+                drop_replacement_fence,
+            )
+        reject_write = first_attempt == "commit"
+        before = store.loaded_result
+
+        async def service_call() -> dict[str, Any]:
+            """Invoke the registered service and return its actual HA response."""
+            result = await hass.services.async_call(
+                DOMAIN,
+                SERVICE_FORCE_REISSUE,
+                {"entity_id": sensor},
+                blocking=True,
+                return_response=True,
+            )
+            assert result is not None
+            return dict(result)
+
+        if first_attempt == "busy":
+            async with async_keymaster_slot_operation(hass, _KM_ENTRY_ID, _SLOT):
+                result = await asyncio.create_task(service_call())
+            assert result["status"] == "accepted"
+            assert result["replaced_disposition"] == "accepted"
+            assert result["replacement_code_ref"] is None
+            assert reissue.pending_reissues(coordinator)[identity].suppress_pending
+            assert allocator._registry.code_for_identity(identity) == old_code
+            assert coordinator.get_slot_code(identity) == slot.pin == old_code
+            assert not pin_writes
+            await coordinator.async_refresh()
+            assert coordinator.get_slot_code(identity) == slot.pin == preferred
+            assert pin_writes == [(preferred, old_code, old_code)]
+            return
+
+        result = await service_call()
+        assert result is not None
+        if first_attempt == "refuse":
+            assert result == {
+                "status": "refused",
+                "reason": "protective_unknown",
+                "dry_run": False,
+            }
+            assert "snapshot_transition_invalid" in caplog.text
+            assert store.loaded_result == before
+            assert allocator._registry.code_for_identity(identity) == old_code
+            assert coordinator.get_slot_code(identity) == slot.pin == old_code
+            assert not pin_writes
+            assert not reissue.pending_reissues(coordinator)
+            assert not reissue.completed_reissues(coordinator)
+            return
+
+        assert result["status"] == "accepted", result
+        assert result["origin"] == "preferred", result
+        assert result["replaced_disposition"] == "held_pending_release"
+        assert allocator._registry.code_for_identity(identity) == preferred
+        hold_key = forced_release_hold_key(identity, _RC_ENTRY_ID, _KM_ENTRY_ID, _SLOT)
+        assert allocator._registry.code_for_identity(hold_key) == old_code
+        assert coordinator.get_slot_code(identity) == slot.pin == old_code
+        assert pin_writes == [(preferred, old_code, old_code)]
+
+        reject_write = False
+        await coordinator.async_refresh()
+        assert coordinator.latest_plan.selected == {identity: _SLOT}
+        assert coordinator.get_slot_code(identity) == slot.pin == preferred
+        assert pin_writes == [(preferred, old_code, old_code)] * 2
+        assert allocator._registry.code_for_identity(hold_key) == old_code
+        await coordinator.async_refresh()
+        assert allocator._registry.code_for_identity(hold_key) is None
+        assert (
+            reissue.completed_reissues(coordinator)[identity].disposition == "released"
+        )
+    finally:
+        stop_keymaster_lifecycle(hass, _RC_ENTRY_ID)
+        await coordinator.async_shutdown()
         await runtime.manager.async_shutdown()
 
 

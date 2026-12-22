@@ -8,8 +8,10 @@ from datetime import UTC
 from datetime import datetime
 import logging
 from typing import TYPE_CHECKING
+from typing import Any
 
 from . import reissue_state
+from .association_references import ledger_allocation_references
 from .models import AdoptionRequest
 from .models import AllocationOwner
 from .models import AllocationRecord
@@ -18,6 +20,7 @@ from .models import CycleRequest
 from .models import ForcedReissueDirective
 from .models import ForcedReleaseExemption
 from .models import ReissueOutcome
+from .registry import AllocationRegistry
 from .registry import conflict_slots
 from .registry import is_observed_alias
 from .reissue_holds import forced_hold_matches_slot as forced_hold_matches_slot
@@ -32,12 +35,6 @@ if TYPE_CHECKING:
 
 StagedReissue = reissue_state.StagedReissue
 _LOGGER = logging.getLogger(__name__)
-_FAILURE_REASONS = {
-    "exhausted",
-    "adoption_pending",
-    "unaccounted_slots",
-    "recovery_fail_closed",
-}
 
 
 def apply_forced_reissues(
@@ -88,6 +85,65 @@ def fail_closed_forced_reissues(request: CycleRequest) -> list[ReissueOutcome]:
     ]
 
 
+def append_rotation_fences(
+    before: AllocationRegistry,
+    candidate: AllocationRegistry,
+    outcomes: tuple[ReissueOutcome, ...],
+    data: dict[str, Any],
+    transaction_id: str,
+    generation: int,
+) -> None:
+    """Fence both sides of a protected rotation in its ledger transaction."""
+    from ..keymaster_operation_fences import FenceTarget
+    from ..keymaster_operation_fences import append_operation_fence
+
+    for outcome in outcomes:
+        identity = outcome.identity_key
+        lockname = outcome.lockname
+        slot = outcome.slot
+        if (
+            outcome.disposition != "held_pending_release"
+            or identity is None
+            or lockname is None
+            or slot is None
+            or outcome.replacement_code_ref is None
+        ):
+            continue
+        prior = before.record_for_identity(identity)
+        replacement = candidate.record_for_identity(identity)
+        hold_key = forced_release_hold_key(identity, outcome.entry_id, lockname, slot)
+        hold = candidate.record_for_identity(hold_key)
+        if (
+            prior is None
+            or prior.code_ref != outcome.replaced_code_ref
+            or replacement is None
+            or replacement.code_ref == prior.code_ref
+            or replacement.code_ref != outcome.replacement_code_ref
+            or hold is None
+            or hold.code_ref != prior.code_ref
+        ):
+            continue
+        for key, record in ((identity, replacement), (hold_key, hold)):
+            owner = reissue_state.owner_for_identity(record, key)
+            refs = ledger_allocation_references(data, outcome.entry_id, key)
+            if (
+                owner is None
+                or (owner.entry_id, owner.lockname, owner.slot)
+                != (outcome.entry_id, lockname, slot)
+                or refs is None
+                or refs[2] != slot
+            ):
+                raise ValueError("rotation_owner_changed")
+            append_operation_fence(
+                data,
+                FenceTarget(
+                    lockname, slot, outcome.entry_id, refs[0], refs[1], "allocation"
+                ),
+                transaction_id,
+                generation,
+            )
+
+
 def finalize_forced_reissue_outcomes(
     allocator: DoorCodeAllocator,
     outcomes: list[ReissueOutcome],
@@ -107,8 +163,12 @@ def finalize_forced_reissue_outcomes(
             continue
         replacement_ref = allocator.code_ref(result.code) if result.code else None
         if result.code is not None:
+            from .registry_mutation import log_after_commit
+
             reissue_state.discard_removed_records(allocator, stage)
-            _LOGGER.info(
+            log_after_commit(
+                allocator,
+                _LOGGER,
                 "Forced re-issue replacement recorded for slot=%s origin=%s",
                 outcome.slot,
                 result.origin,
@@ -131,12 +191,10 @@ def finalize_forced_reissue_outcomes(
 
 def rollback_blocked_reissues(
     allocator: DoorCodeAllocator,
-    request: CycleRequest,
     staged: list[StagedReissue],
     allocated: dict[str, AllocationResult],
 ) -> list[ReissueOutcome]:
     """Restore staged owners whose target did not receive a replacement."""
-    allocation_keys = {allocation.identity_key for allocation in request.allocations}
     rolled_back: list[ReissueOutcome] = []
     for stage in staged:
         if stage.allocation_identity_key is None:
@@ -144,12 +202,9 @@ def rollback_blocked_reissues(
         result = allocated.get(stage.allocation_identity_key)
         if result is not None and result.code is not None:
             continue
-        reason = result.reason if result is not None else "no_allocation_request"
-        if (
-            reason not in _FAILURE_REASONS
-            and stage.allocation_identity_key in allocation_keys
-        ):
-            continue
+        reason = (
+            result.reason if result is not None else None
+        ) or "no_allocation_request"
         reissue_state.restore_staged_owner(allocator, stage)
         restored = allocator._registry.record_for_identity(
             stage.allocation_identity_key

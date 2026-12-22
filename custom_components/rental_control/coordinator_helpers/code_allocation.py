@@ -74,6 +74,10 @@ async def async_resolve_codes(
     )
     _annotate_owners(request, allocator)
     _record_cycle_outcome(request, observation, allocator, result)
+    if getattr(result, "blocked_detail", None) == "slot_operation_busy":
+        # No state was committed. Re-read the same target on the next refresh
+        # rather than consuming its directive while another slot write runs.
+        return CodeResolutionResult(observation)
     return CodeResolutionResult(
         observation, getattr(result, "reissues", ()), consumed_target_keys
     )

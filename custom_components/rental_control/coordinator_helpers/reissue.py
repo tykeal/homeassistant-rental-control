@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from enum import StrEnum
 from typing import TYPE_CHECKING
 from typing import Any
 
@@ -42,13 +41,6 @@ class AdoptionRequests(list[AdoptionRequest]):
         self.observed_reservations: list[AdoptionRequest] = []
 
 
-class ReissuePhase(StrEnum):
-    """Track the in-memory lifecycle of one forced re-issue request."""
-
-    ACCEPTED = "accepted"
-    ISSUED = "issued"
-
-
 @dataclass(slots=True)
 class PendingReissue:
     """Transient state between an accepted call and its consuming cycle."""
@@ -58,12 +50,10 @@ class PendingReissue:
     lockname: str | None
     slot: int | None
     suppress_pending: bool = True
-    phase: ReissuePhase = ReissuePhase.ACCEPTED
     replaced_code_ref: str | None = None
-    replacement_code_ref: str | None = None
     requested_at: str | None = None
     invoker: str | None = None
-    terminal_reason: str | None = None
+    outcome: ReissueOutcome | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -257,10 +247,6 @@ def remove_pending_ghost_targets(
 def consume_cycle_result(coordinator: Any, result: CodeResolutionResult) -> None:
     """Advance pending state after the cycle that consumed suppression."""
     pending = pending_reissues(coordinator)
-    for key in result.consumed_target_keys:
-        pending_item = pending.get(key)
-        if pending_item is not None:
-            pending_item.suppress_pending = False
     for outcome in result.reissues:
         key = target_key(outcome.identity_key, outcome.lockname, outcome.slot)
         pending_item = pending.get(key)
@@ -270,14 +256,30 @@ def consume_cycle_result(coordinator: Any, result: CodeResolutionResult) -> None
             )
         if pending_item is None:
             continue
-        pending_item.replaced_code_ref = outcome.replaced_code_ref
-        pending_item.replacement_code_ref = outcome.replacement_code_ref
-        pending_item.terminal_reason = outcome.retention_reason
+        pending_item.outcome = outcome
+        pending_item.suppress_pending = False
         if outcome.disposition == "held_pending_release":
-            pending_item.phase = ReissuePhase.ISSUED
             continue
-        _remember_completed(coordinator, key, outcome)
+        if outcome.disposition == "released":
+            _remember_completed(coordinator, key, outcome)
         pending.pop(key, None)
+    for key in result.consumed_target_keys:
+        pending_item = pending.get(key)
+        if pending_item is not None and pending_item.suppress_pending:
+            # The directive reached a cycle that could not resolve it, for
+            # example because the shared allocator disappeared after preview.
+            pending_item.outcome = ReissueOutcome(
+                coordinator._entry_id,
+                pending_item.identity_key,
+                pending_item.lockname,
+                pending_item.slot,
+                pending_item.replaced_code_ref,
+                None,
+                None,
+                "failed",
+                "protective_unknown",
+            )
+            pending.pop(key)
 
 
 def _pending_slot_match(
