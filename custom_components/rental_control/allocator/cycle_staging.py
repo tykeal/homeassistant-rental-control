@@ -1,13 +1,13 @@
 # SPDX-FileCopyrightText: 2026 Andrew Grimberg <tykeal@bardicgrove.org>
 # SPDX-License-Identifier: Apache-2.0
-"""Stage protected cycles so a refused owner release never withholds the rest.
+"""Stage protected cycles so a refused owner transition need not withhold the rest.
 
 The protected commit re-runs the release guard on every staged owner
 removal and refuses the whole snapshot if any one fails. A stale owner the
 guard will not release would then also discard the cycle's adoptions and
 issuance on every refresh (#1054). The cycle is therefore re-staged with
-each refused owner retained, so everything else commits and the refused
-owners are retried on later refreshes.
+each refused owner retained during sweep and unresolved same-code adoption
+moves deferred (#1059), so the remaining changes can commit.
 """
 
 from __future__ import annotations
@@ -58,8 +58,8 @@ def stage_protected_cycle(
 ) -> StagedCycle:
     """Stage a cycle, re-staging it with each refused owner release retained.
 
-    Refusals left ``unresolved`` are removals that retaining owners in the
-    sweep could not avoid; the commit is then expected to refuse it.
+    Refusals left ``unresolved`` are transitions the restaging could not
+    avoid; the commit is then expected to refuse it.
     """
     observations = [request.observation]
     options: dict[str, Any] = {

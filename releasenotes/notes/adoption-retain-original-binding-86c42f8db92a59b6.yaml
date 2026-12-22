@@ -1,0 +1,8 @@
+---
+fixes:
+  - |
+    A Keymaster adoption that cannot verify a booking's previous slot
+    binding no longer prevents the entry from adopting other slots and
+    issuing unrelated door codes. The unresolved booking keeps its
+    previous binding and the observed code remains reserved until a
+    later refresh can establish the necessary evidence.

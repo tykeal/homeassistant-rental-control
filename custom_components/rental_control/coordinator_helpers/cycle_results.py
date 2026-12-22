@@ -105,10 +105,10 @@ def withhold_codes(reservations: list[Reservation]) -> None:
 def clear_unresolved(reservations: list[Reservation], result: CycleResult) -> None:
     """Hold codeless every reservation the cycle neither adopted nor issued."""
     for reservation in reservations:
-        if reservation.identity_key in result.adopted or (
-            reservation.identity_key in result.allocated
-            and result.allocated[reservation.identity_key].code is not None
-        ):
+        resolved = result.adopted.get(reservation.identity_key) or result.allocated.get(
+            reservation.identity_key
+        )
+        if resolved is not None and resolved.code is not None:
             continue
         reservation.slot_code = None
         reservation.code_source = "unallocated"

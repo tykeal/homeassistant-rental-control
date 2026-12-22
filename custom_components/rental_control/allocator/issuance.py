@@ -145,7 +145,12 @@ def _apply_adoptions(
             adoption_request, request
         ):
             continue
-        adopted[adoption_request.identity_key] = allocator._adopt_unlocked(
+        deferred = adoption.defer_adoption_move(
+            allocator,
+            adoption_request,
+            request.refused_releases.get(adoption_request.identity_key),
+        )
+        adopted[adoption_request.identity_key] = deferred or allocator._adopt_unlocked(
             adoption_request
         )
     return adopted

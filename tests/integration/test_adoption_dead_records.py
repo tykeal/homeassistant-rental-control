@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 import logging
 from pathlib import Path
 from types import SimpleNamespace
@@ -65,12 +66,17 @@ PRESENT = {7: "7777", 8: "8888", 9: "9999", 10: "2222"}
 
 
 async def _allocator(
-    hass: Any, storage: Path, monkeypatch: pytest.MonkeyPatch
+    hass: Any,
+    storage: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    owner_rows: dict[str, list[tuple[str, str, int, bool]]] | None = None,
 ) -> tuple[DoorCodeAllocator, ProtectedRegistryStore]:
     """Build an acknowledged protected store holding the stale records."""
+    owner_rows = OWNERS if owner_rows is None else owner_rows
     lock = asyncio.Lock()
     registry = AllocationRegistry(code_ref_salt="issue-1054")
-    for code, owners in OWNERS.items():
+    for code, owners in owner_rows.items():
         for entry_id, identity, slot, _fenced in owners:
             registry.add_owner(
                 code,
@@ -101,7 +107,7 @@ async def _allocator(
         "pending_config": [],
     }
     for index, (entry_id, identity, slot, fenced) in enumerate(
-        owner for owners in OWNERS.values() for owner in owners
+        owner for owners in owner_rows.values() for owner in owners
     ):
         if not fenced:
             continue
@@ -242,6 +248,65 @@ async def test_refused_release_still_commits_adoption(
 
     assert retry.blocked_reason is None
     assert "6002" not in _owners(allocator)
+
+
+async def test_refused_adoption_move_preserves_binding_and_commits_other_codes(
+    hass: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two sibling fences leave a booking's old lifecycle evidence ambiguous."""
+    alias = f"returning:observed:{ENTRY_A}:{LOCK}:9"
+    allocator, store = await _allocator(
+        hass,
+        tmp_path / ".storage",
+        monkeypatch,
+        owner_rows={
+            "7777": [(ENTRY_A, "guest-7", 7, True)],
+            "7001": [(ENTRY_A, "old-7", 7, True)],
+            "9999": [
+                (ENTRY_A, "returning", 7, False),
+                (ENTRY_A, alias, 9, False),
+                (ENTRY_A, "guest-previous", 9, False),
+            ],
+        },
+    )
+    request = _cycle({7: "7777", 8: "8888", 9: "9999", 10: "2222"})
+    moved = replace(request.adoptions[2], identity_key="returning")
+    request = replace(
+        request,
+        adoptions=[*request.adoptions[:2], moved, request.adoptions[3]],
+        allocations=[
+            *request.allocations,
+            AllocationRequest(ENTRY_A, "returning", "4444", 4, lockname=LOCK, slot=9),
+        ],
+        # The former booking is no longer listed, but its code is still in slot 9.
+        active_keys={"guest-7", "guest-8", "returning", "guest-10", "guest-new"},
+    )
+    assert store.loaded_result is not None and store.loaded_result.data is not None
+    initial_fences = list(store.loaded_result.data["pending_fences"])
+
+    result = await allocator.async_resolve_cycle(request)
+
+    assert result.blocked_detail is None
+    assert ENTRY_A not in allocator._pending_adoption
+    assert result.allocated["guest-new"].code == "5555"
+    assert result.adopted["guest-8"].code == "8888"
+    assert result.adopted["returning"].code is None
+    assert result.adopted["returning"].reason == "unverifiable_original_keymaster"
+    assert "returning" not in result.allocated
+    assert {
+        (owner.identity_key, owner.slot, owner.lock_observed)
+        for owner in allocator._registry.records["9999"].owners
+    } == {
+        ("returning", 7, False),
+        (alias, 9, False),
+        ("guest-previous", 9, True),
+    }
+    assert store.loaded_result is not None and store.loaded_result.data is not None
+    assert store.loaded_result.data["pending_fences"] == initial_fences
+    assert (
+        store.loaded_result.data["ledger"]["records"]
+        == (serialize_registry_ledger(allocator._registry)["records"])
+    )
 
 
 async def test_failed_commit_names_cause_and_logs_no_adoption(
