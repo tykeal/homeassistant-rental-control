@@ -145,7 +145,7 @@ async def _handle_force_reissue_call(
             return _refusal("protective_unknown", request.dry_run)
         repeat = _repeat_outcome(coordinator, allocator, target)
         if repeat is not None:
-            return _accepted_response(target, request.force, repeat)
+            return _reissue_response(target, request.force, repeat)
         _preview_request, preview = await reissue_preview.preview_request_and_result(
             allocator, coordinator, target
         )
@@ -158,12 +158,16 @@ async def _handle_force_reissue_call(
         ):
             return _refusal("no_existing_allocation", request.dry_run)
         pending = _record_pending_reissue(coordinator, target, preview, call)
-    _log_acceptance(target, request, preview, call)
+    _log_request(target, request, preview, call)
     await coordinator.async_request_refresh()
-    outcome = coordinator_reissue.completed_reissues(coordinator).get(target.target_key)
-    if outcome is None:
-        outcome = _pending_outcome(target, pending)
-    return _accepted_response(target, request.force, outcome)
+    if pending.outcome is None and not coordinator_code_publication_allowed(
+        coordinator
+    ):
+        requests = coordinator_reissue.pending_reissues(coordinator)
+        if requests.get(target.target_key) is pending:
+            requests.pop(target.target_key)
+        return _refusal("protective_unknown", request.dry_run)
+    return _reissue_response(target, request.force, _pending_outcome(target, pending))
 
 
 def _record_pending_reissue(
@@ -186,15 +190,15 @@ def _record_pending_reissue(
     return pending
 
 
-def _log_acceptance(
+def _log_request(
     target: coordinator_reissue.ReissueTarget,
     request: ReissueRequest,
     preview: ReissuePreview,
     call: ServiceCall,
 ) -> None:
-    """Log an accepted invocation using masked code refs only."""
+    """Audit the queued request using masked code refs only."""
     _LOGGER.info(
-        "Accepted forced re-issue entry=%s target=%s force=%s dry_run=%s "
+        "Queued forced re-issue entry=%s target=%s force=%s dry_run=%s "
         "replaced_code_ref=%s user_id=%s origin=%s",
         target.entry_id,
         _target_label(target),
@@ -210,17 +214,17 @@ def _pending_outcome(
     target: coordinator_reissue.ReissueTarget,
     pending: coordinator_reissue.PendingReissue,
 ) -> ReissueOutcome:
-    """Build a response outcome from still-pending in-memory state."""
-    return ReissueOutcome(
+    """Return the request's latest outcome, or report genuinely queued work."""
+    return pending.outcome or ReissueOutcome(
         target.entry_id,
         target.identity_key,
         target.lockname,
         target.slot,
         pending.replaced_code_ref,
-        pending.replacement_code_ref,
+        None,
         None,
         "accepted",
-        pending.terminal_reason,
+        None,
     )
 
 
@@ -284,17 +288,7 @@ def _repeat_outcome(
     """Return an idempotent prior outcome for a repeated invocation."""
     pending = coordinator_reissue.pending_reissues(coordinator).get(target.target_key)
     if pending is not None:
-        return ReissueOutcome(
-            target.entry_id,
-            target.identity_key,
-            target.lockname,
-            target.slot,
-            pending.replaced_code_ref,
-            pending.replacement_code_ref,
-            None,
-            pending.phase.value,
-            pending.terminal_reason,
-        )
+        return _pending_outcome(target, pending)
     completed = coordinator_reissue.completed_reissues(coordinator).get(
         target.target_key
     )
@@ -347,12 +341,16 @@ def _coordinator_for_target(
     return entry_data.get(COORDINATOR)
 
 
-def _accepted_response(
+def _reissue_response(
     target: coordinator_reissue.ReissueTarget,
     forced: bool,
     outcome: ReissueOutcome,
 ) -> dict[str, Any]:
-    """Build a non-dry-run response with masked code references only."""
+    """Report a known refusal, or return an accepted outcome without PINs."""
+    if outcome.disposition == "failed":
+        return _refusal(outcome.retention_reason or "protective_unknown", False)
+    if outcome.disposition == "no_existing_allocation":
+        return _refusal("no_existing_allocation", False)
     return {
         "status": "accepted",
         "dry_run": False,

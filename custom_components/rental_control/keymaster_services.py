@@ -33,6 +33,7 @@ from .keymaster_service_helpers import force_clear_name as _force_clear_name
 from .keymaster_service_helpers import (
     operation_failure_result as _operation_failure_result,
 )
+from .keymaster_service_helpers import set_success_result as _set_success_result
 from .keymaster_service_helpers import (
     state_has_non_string_value as _state_has_non_string_value,  # noqa: F401
 )
@@ -153,14 +154,7 @@ async def _confirm_set_result(
         intent=intent,
     ):
         return OperationResult(kind="set", slot=slot, unconfirmed=True)
-    was_escalated = coordinator.event_overrides._escalated.get(slot, False)
-    coordinator.event_overrides.record_retry_success(slot)
-    if was_escalated:
-        deps.dismiss_notification(
-            coordinator.hass,
-            notification_id=f"rental_control_slot_{slot}_failure",
-        )
-    return OperationResult(kind="set", slot=slot, confirmed=True)
+    return _set_success_result(coordinator, slot, deps)
 
 
 async def _async_fire_clear_code_locked(

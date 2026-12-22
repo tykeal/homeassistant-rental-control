@@ -63,10 +63,13 @@ class _WaitContext:
     timeout: float
 
 
-def state_matches_expected_name(hass: HomeAssistant, entity_id: str, name: str) -> bool:
-    """Return whether the entity state currently matches the expected name."""
+def state_matches_expected(hass: HomeAssistant, entity_id: str, value: str) -> bool:
+    """Return whether the entity currently reports the expected value."""
     state = hass.states.get(entity_id)
-    return state is not None and isinstance(state.state, str) and state.state == name
+    return state is not None and isinstance(state.state, str) and state.state == value
+
+
+state_matches_expected_name = state_matches_expected
 
 
 def state_has_non_string_value(hass: HomeAssistant, entity_id: str) -> bool:
@@ -75,19 +78,19 @@ def state_has_non_string_value(hass: HomeAssistant, entity_id: str) -> bool:
     return state is not None and not isinstance(state.state, str)
 
 
-async def async_wait_for_expected_name(
+async def async_wait_for_expected_state(
     hass: HomeAssistant,
     entity_id: str,
-    name: str,
+    value: str,
     timeout: float,
     deps: KeymasterServiceDeps,
     *,
     intent=None,
 ) -> bool:
-    """Wait briefly for one name entity to match the expected slot name."""
+    """Wait briefly for one entity to report the expected state."""
     if intent is not None and not await intent.async_is_current():
         return False
-    if state_matches_expected_name(hass, entity_id, name):
+    if state_matches_expected(hass, entity_id, value):
         return intent is None or await intent.async_is_current()
     if state_has_non_string_value(hass, entity_id):
         return False
@@ -95,9 +98,9 @@ async def async_wait_for_expected_name(
 
     @callback
     def _handle_state_change(event: Event[EventStateChangedData]) -> None:
-        """Set the wait flag when the target entity reaches the expected name."""
+        """Set the wait flag when the target entity reaches the expected value."""
         new_state = event.data.get("new_state")
-        if new_state is not None and new_state.state == name:
+        if new_state is not None and new_state.state == value:
             matched_event.set()
 
     did_match = await _wait_for_match(
@@ -105,7 +108,7 @@ async def async_wait_for_expected_name(
             hass,
             [entity_id],
             _handle_state_change,
-            lambda: state_matches_expected_name(hass, entity_id, name),
+            lambda: state_matches_expected(hass, entity_id, value),
             lambda: state_has_non_string_value(hass, entity_id),
             matched_event.wait,
             timeout,
@@ -113,6 +116,9 @@ async def async_wait_for_expected_name(
         deps,
     )
     return did_match and (intent is None or await intent.async_is_current())
+
+
+async_wait_for_expected_name = async_wait_for_expected_state
 
 
 def state_matches_expected_datetime(
@@ -218,6 +224,20 @@ def operation_failure_result(
         failed=True,
         error="service_operation_failed",
     )
+
+
+def set_success_result(
+    coordinator, slot: int, deps: KeymasterServiceDeps
+) -> OperationResult:
+    """Reset SET retries and dismiss a prior lock failure after confirmation."""
+    was_escalated = coordinator.event_overrides._escalated.get(slot, False)
+    coordinator.event_overrides.record_retry_success(slot)
+    if was_escalated:
+        deps.dismiss_notification(
+            coordinator.hass,
+            notification_id=f"rental_control_slot_{slot}_failure",
+        )
+    return OperationResult(kind="set", slot=slot, confirmed=True)
 
 
 async def run_gathered(coro: list[Coroutine], deps: KeymasterServiceDeps) -> None:

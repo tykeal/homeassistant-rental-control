@@ -191,12 +191,18 @@ reservation has already checked in, because rotating the code revokes a
 credential the guest may be holding. Use `dry_run` to preview the replacement
 code without changing locks, sensors, or the shared registry.
 
-For lock-backed entries, the reservation sensor continues to publish the last
-confirmed lock code until the physical slot reports the replacement write. If
-Home Assistant restarts after accepting a request but before the next refresh
-consumes it, the in-memory request lapses; invoke the service again.
-Any already-created replaced-code hold remains in the registry, and each
-refresh retries it until the allocator can safely release it.
+An `accepted` response means Rental Control queued the request or committed
+the replacement; it does not confirm a Keymaster write. If the refresh already
+refused the request, the response is `refused` with a reason.
+
+For a verified Keymaster booking, Rental Control replaces the PIN in the same
+slot without first clearing it. Rental Control restores and confirms the
+booking's buffered date limits before enabling the slot or writing the new
+PIN. The sensor continues to publish the last confirmed code until Keymaster
+reports the replacement. If Home Assistant restarts before the allocator
+processes a queued request, invoke the service again. Once the registry commits
+a replacement, it retains the old code on a hold until a lock read shows the
+slot no longer uses it.
 
 ### Unreadable Lock Slots
 

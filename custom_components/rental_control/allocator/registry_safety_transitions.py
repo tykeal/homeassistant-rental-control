@@ -13,6 +13,7 @@ from .registry_association_transitions import validate_association_history
 from .registry_lock_link_rules import authorized_lock_link_entries
 from .registry_owner_release_proofs import release_is_proven as _release_is_proven
 from .registry_owner_release_proofs import serialized_owners as _serialized_owners
+from .registry_rotation_transitions import fenced_rotations
 from .registry_safety_models import validate_snapshot_structure
 
 
@@ -89,11 +90,13 @@ def unproven_owner_releases(
         for reference, (record, owner) in prior_owners.items()
         if reference not in target_owners
     ]
+    rotations = fenced_rotations(prior_data, target_data, prior_owners, target_owners)
     unproven = tuple(
         sorted(
             reference[:8]
             for reference, record, owner in released
-            if not _release_is_proven(
+            if reference not in rotations.retained_aliases
+            and not _release_is_proven(
                 prior_data, target_data, reference, (record, owner), target_owners
             )
         )
@@ -256,6 +259,7 @@ def _validate_ledger_transition(
         return False
 
     lock_link_entries: frozenset[str] | None = None
+    rotations = fenced_rotations(prior_data, target_data, prior_owners, target_owners)
 
     # Existing owner references retain their immutable provenance. Runtime
     # observation timestamps and observed-state flags may be refreshed.
@@ -279,7 +283,7 @@ def _validate_ledger_transition(
             lock_link_entries = authorized_lock_link_entries(prior_data, target_data)
         if prior_owner["entry_id"] in lock_link_entries:
             continue
-        if not _release_is_proven(
+        if reference not in rotations.retained_aliases and not _release_is_proven(
             prior_data,
             target_data,
             reference,
@@ -301,9 +305,12 @@ def _validate_ledger_transition(
         )
         if replacement_reference is not None:
             target_record, target_owner = target_owners[replacement_reference]
-            if any(
-                target_owner[key] != prior_owner[key]
-                for key in ("entry_id", "identity_key", "origin", "first_seen")
+            if (
+                any(
+                    target_owner[key] != prior_owner[key]
+                    for key in ("entry_id", "identity_key", "origin", "first_seen")
+                )
+                and reference not in rotations.replaced_bookings
             ):
                 return False
             if not any(

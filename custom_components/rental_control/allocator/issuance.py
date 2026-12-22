@@ -219,6 +219,16 @@ async def _resolve_protected_cycle(
             baseline,
             staging.staged,
             authorize_owner_transition=staging.authorizer,
+            safety_transition=lambda candidate, data, transaction_id, generation: (
+                reissue.append_rotation_fences(
+                    baseline,
+                    candidate,
+                    staging.result.reissues,
+                    data,
+                    transaction_id,
+                    generation,
+                )
+            ),
             event_loop_preflight=lambda: (
                 lockless_preflight(allocator, request.observation.entry_id)
                 if request.observation.lockname is None
@@ -275,9 +285,7 @@ def _resolve_cycle_unlocked(
         staged_reissues=staged_reissues,
         issuance_allowed=not unaccounted,
     )
-    rollbacks = reissue.rollback_blocked_reissues(
-        allocator, request, staged_reissues, allocated
-    )
+    rollbacks = reissue.rollback_blocked_reissues(allocator, staged_reissues, allocated)
     if rollbacks:
         reissue_outcomes = reissue.replace_rolled_back(reissue_outcomes, rollbacks)
     reissue_outcomes = reissue.finalize_forced_reissue_outcomes(
