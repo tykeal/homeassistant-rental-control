@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Andrew Grimberg <tykeal@bardicgrove.org>
 # SPDX-License-Identifier: Apache-2.0
-"""Observed-slot accounting for shared allocator refresh cycles."""
+"""Observation validation and slot accounting for allocator refresh cycles."""
 
 from __future__ import annotations
 
@@ -10,12 +10,32 @@ from . import adoption_notices
 from . import lock_holds
 from . import recovery
 from .adoption_barriers import barrier_allows_adoption
+from .models import AdoptionRequest
+from .models import AllocationRequest
 from .models import CycleObservation
 from .models import CycleRequest
 from .models import ObservedLock
 
 if TYPE_CHECKING:
     from .allocator import DoorCodeAllocator
+
+
+def request_matches_observation(request: CycleRequest) -> bool:
+    """Prevent a cycle from authorizing owners of a different observed lock."""
+    items: list[AdoptionRequest | AllocationRequest] = [
+        *request.adoptions,
+        *request.observed_reservations,
+        *request.allocations,
+    ]
+    return all(
+        item.entry_id == request.observation.entry_id
+        and item.lockname == request.observation.lockname
+        for item in items
+    ) and all(
+        directive.entry_id == request.observation.entry_id
+        and directive.lockname == request.observation.lockname
+        for directive in request.forced_reissues
+    )
 
 
 def account_for_observation(
