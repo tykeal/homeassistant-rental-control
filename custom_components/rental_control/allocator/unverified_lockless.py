@@ -29,6 +29,7 @@ from typing import Any
 from . import entry_info
 from . import protection_gate
 from . import recovery
+from .issuance_observation import request_matches_observation
 from .models import CycleRequest
 from .models import CycleResult
 from .models import ReleaseReport
@@ -142,14 +143,13 @@ async def async_resolve_unverified_lockless_cycle(
     allocator: DoorCodeAllocator, request: CycleRequest
 ) -> CycleResult:
     """Resolve a lockless cycle without committing to the unverified registry."""
-    from .issuance import _request_matches_observation
     from .issuance import _resolve_cycle_unlocked
 
     entry_id = request.observation.entry_id
     if (
         _protection_state(allocator)[0] != _UNVERIFIED
         or request.observation.lockname is not None
-        or not _request_matches_observation(request)
+        or not request_matches_observation(request)
         or lockless_preflight(allocator, entry_id) is not None
     ):
         return protection_gate.protective_unknown_cycle_result(request)

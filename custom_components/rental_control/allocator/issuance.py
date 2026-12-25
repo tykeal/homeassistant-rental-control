@@ -23,6 +23,7 @@ from .barrier_repairs import sync_barrier_repairs
 from .candidates import candidate_codes
 from .issuance_observation import account_for_observation as _account_for_observation
 from .issuance_observation import claimed_slots as claimed_slots
+from .issuance_observation import request_matches_observation
 from .issuance_observation import unaccounted_slots as unaccounted_slots
 from .models import AdoptionRequest
 from .models import AllocationOrigin
@@ -188,11 +189,11 @@ async def _resolve_protected_cycle(
     from ..keymaster_operations import async_refence_observed_legacy_owners
 
     withheld = protection_gate.protective_unknown_cycle_result
-    if not _request_matches_observation(request):
+    if not request_matches_observation(request):
         return withheld(request, "request_not_current")
     await async_refence_observed_legacy_owners(allocator.hass, request.observation)
     async with allocator._mutation_lock:
-        if not _request_matches_observation(request):
+        if not request_matches_observation(request):
             return withheld(request, "request_not_current")
         if request.observation.lockname is None:
             if (
@@ -239,24 +240,6 @@ async def _resolve_protected_cycle(
         if committed.state is not ProtectionLoadState.VALID_V2:
             return withheld(request, staging.failure_detail(committed))
         return staging.result
-
-
-def _request_matches_observation(request: CycleRequest) -> bool:
-    """Prevent a cycle from authorizing owners of a different observed lock."""
-    items: list[AdoptionRequest | AllocationRequest] = [
-        *request.adoptions,
-        *request.observed_reservations,
-        *request.allocations,
-    ]
-    return all(
-        item.entry_id == request.observation.entry_id
-        and item.lockname == request.observation.lockname
-        for item in items
-    ) and all(
-        directive.entry_id == request.observation.entry_id
-        and directive.lockname == request.observation.lockname
-        for directive in request.forced_reissues
-    )
 
 
 def _resolve_cycle_unlocked(
