@@ -61,6 +61,41 @@ and sensors for managing rental properties.
   events existed before, it tolerates up to 2 consecutive empty
   responses before allowing the event list to clear
 
+#### Booking-Feed Freshness
+
+The dedicated **Feed freshness** diagnostic sensor exposes feed-health state
+separate from the calendar entity's `on`/`off` occupancy state. The sensor state
+is the UTC ISO 8601 timestamp of the last successful fetch and parse, or
+`unknown` before the first success.
+
+| Attribute | Meaning |
+| --------- | ------- |
+| `feed_fetch_failed` | Whether the latest fetch or parse attempt failed. |
+| `feed_using_cached_calendar` | Whether the published event list retains data from a previous fetch, including empty-feed tolerance. |
+
+The calendar entity remains unchanged and does not expose these diagnostics.
+
+A failed fetch does not advance the successful-fetch timestamp. When cached
+data exists, the calendar can remain available while reporting a fetch failure.
+An empty cached event list still counts as cached data.
+
+A successful empty feed advances the timestamp even when miss tolerance keeps
+older events. In that case `feed_fetch_failed` is `false`, but
+`feed_using_cached_calendar` is `true`. Once the tolerance expires, the
+integration accepts the empty feed and clears the cache flag. A successful
+nonempty feed clears both flags.
+
+These values reset when the coordinator loads: the timestamp starts as `unknown`
+and both flags start as `false`: the coordinator has not attempted a fetch or
+served cached data. **False flags alone do not establish freshness.** Automations
+must also require an available calendar and a recent, known timestamp before
+relying on the feed. Choose an age threshold suitable for the configured
+refresh interval and the downstream action.
+
+The diagnostics do not change cache retention, booking reconciliation or lock
+allocation. They describe feed fetches, not successful completion of every
+downstream operation, and contain no booking details or feed URLs.
+
 ### Entities Created
 
 For a calendar named **My Calendar** the integration creates the following

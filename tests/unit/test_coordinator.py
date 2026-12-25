@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime
 from datetime import timedelta
+from datetime import timezone
 from typing import TYPE_CHECKING
 from typing import Any
 from unittest.mock import AsyncMock
@@ -57,6 +58,9 @@ async def test_coordinator_initialization(
     assert coordinator.config_entry == mock_config_entry
     assert coordinator._name == "Test Rental"
     assert coordinator.url == "https://example.com/calendar.ics"
+    assert coordinator.feed_last_successful_fetch is None
+    assert coordinator.feed_fetch_failed is False
+    assert coordinator.feed_using_cached_calendar is False
 
 
 async def test_observed_slot_lookup_does_not_use_arbitrary_prefix_match(
@@ -2062,6 +2066,7 @@ class TestRefreshCalendarMissCounter:
 
         with (
             aioresponses() as mock_session,
+            patch.object(dt_util, "utcnow", return_value=FROZEN_TIME),
             patch.object(dt_util, "now", return_value=FROZEN_TIME),
             patch.object(
                 dt_util, "start_of_local_day", return_value=FROZEN_START_OF_DAY
@@ -2086,6 +2091,7 @@ class TestRefreshCalendarMissCounter:
 
         with (
             aioresponses() as mock_session,
+            patch.object(dt_util, "utcnow", return_value=future),
             patch.object(dt_util, "now", return_value=future),
             patch.object(
                 dt_util,
@@ -2101,6 +2107,69 @@ class TestRefreshCalendarMissCounter:
 
         assert coordinator.num_misses == 1
         assert len(result) == len(previous_data)
+        assert coordinator.feed_last_successful_fetch == future
+        assert coordinator.feed_fetch_failed is False
+        assert coordinator.feed_using_cached_calendar is True
+
+    async def test_freshness_waits_for_calendar_storage(
+        self,
+        hass: HomeAssistant,
+        mock_config_entry: MockConfigEntry,
+    ) -> None:
+        """Do not publish freshness before calendar reconciliation and storage."""
+        mock_config_entry.add_to_hass(hass)
+
+        with (
+            aioresponses() as mock_session,
+            patch.object(dt_util, "utcnow", return_value=FROZEN_TIME),
+            patch.object(dt_util, "now", return_value=FROZEN_TIME),
+            patch.object(
+                dt_util,
+                "start_of_local_day",
+                return_value=FROZEN_START_OF_DAY,
+            ),
+        ):
+            mock_session.get(
+                mock_config_entry.data["url"],
+                body=_future_ics(),
+            )
+            coordinator = RentalControlCoordinator(hass, mock_config_entry)
+            coordinator.data = await coordinator._async_update_data()
+
+        old_fetched = datetime(2025, 1, 1, tzinfo=timezone.utc)
+        coordinator.feed_last_successful_fetch = old_fetched
+        coordinator.feed_fetch_failed = False
+        coordinator.feed_using_cached_calendar = False
+
+        save_entered = asyncio.Event()
+        allow_save = asyncio.Event()
+
+        async def paused_save() -> None:
+            save_entered.set()
+            await allow_save.wait()
+
+        future = FROZEN_TIME + timedelta(minutes=1)
+        with (
+            patch.object(dt_util, "utcnow", return_value=future),
+            patch.object(dt_util, "now", return_value=future),
+            patch.object(
+                coordinator, "_async_fetch_calendar", new=AsyncMock(return_value=[])
+            ),
+            patch.object(coordinator, "async_save_slot_store", new=paused_save),
+        ):
+            refresh = asyncio.create_task(coordinator._async_update_data())
+            await save_entered.wait()
+
+            assert coordinator.feed_last_successful_fetch == old_fetched
+            assert coordinator.feed_fetch_failed is False
+            assert coordinator.feed_using_cached_calendar is False
+
+            allow_save.set()
+            await refresh
+
+        assert coordinator.feed_last_successful_fetch == future
+        assert coordinator.feed_fetch_failed is False
+        assert coordinator.feed_using_cached_calendar is True
 
     async def test_miss_counter_resets_on_successful_refresh(
         self,
@@ -2112,6 +2181,7 @@ class TestRefreshCalendarMissCounter:
 
         with (
             aioresponses() as mock_session,
+            patch.object(dt_util, "utcnow", return_value=FROZEN_TIME),
             patch.object(dt_util, "now", return_value=FROZEN_TIME),
             patch.object(
                 dt_util, "start_of_local_day", return_value=FROZEN_START_OF_DAY
@@ -2123,10 +2193,53 @@ class TestRefreshCalendarMissCounter:
             )
             coordinator = RentalControlCoordinator(hass, mock_config_entry)
             coordinator.num_misses = 1
+            coordinator.feed_fetch_failed = True
+            coordinator.feed_using_cached_calendar = True
             result = await coordinator._async_update_data()
 
         assert coordinator.num_misses == 0
         assert len(result) > 0
+        assert coordinator.feed_last_successful_fetch == FROZEN_TIME
+        assert coordinator.feed_fetch_failed is False
+        assert coordinator.feed_using_cached_calendar is False
+
+    @pytest.mark.parametrize("had_events", [False, True])
+    async def test_empty_feed_is_fresh_without_retention(
+        self,
+        hass: HomeAssistant,
+        mock_config_entry: MockConfigEntry,
+        had_events: bool,
+    ) -> None:
+        """Accept empty fresh data initially or once miss tolerance expires."""
+        mock_config_entry.add_to_hass(hass)
+        coordinator = RentalControlCoordinator(hass, mock_config_entry)
+        if had_events:
+            coordinator.data = [
+                CalendarEvent(
+                    start=FROZEN_TIME,
+                    end=FROZEN_TIME + timedelta(days=1),
+                    summary="Previous booking",
+                )
+            ]
+            coordinator.num_misses = coordinator.max_misses
+        coordinator.feed_fetch_failed = True
+        coordinator.feed_using_cached_calendar = True
+
+        with (
+            aioresponses() as mock_session,
+            patch.object(dt_util, "utcnow", return_value=FROZEN_TIME),
+        ):
+            mock_session.get(
+                mock_config_entry.data["url"],
+                body="BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\nEND:VCALENDAR\r\n",
+            )
+            result = await coordinator._async_update_data()
+
+        assert result == []
+        assert coordinator.num_misses == 0
+        assert coordinator.feed_last_successful_fetch == FROZEN_TIME
+        assert coordinator.feed_fetch_failed is False
+        assert coordinator.feed_using_cached_calendar is False
 
 
 class TestRefreshCalendarClientError:
@@ -2220,6 +2333,7 @@ class TestFetchFailureCachedDataFallback:
         """Verify aiohttp.ClientError returns cached data."""
         coordinator = await self._setup_coordinator_with_cache(hass, mock_config_entry)
         cached_count = len(coordinator.data)
+        fetched = coordinator.feed_last_successful_fetch
 
         with aioresponses() as mock_session:
             mock_session.get(
@@ -2229,6 +2343,9 @@ class TestFetchFailureCachedDataFallback:
             result = await coordinator._async_update_data()
 
         assert len(result) == cached_count
+        assert coordinator.feed_last_successful_fetch == fetched
+        assert coordinator.feed_fetch_failed is True
+        assert coordinator.feed_using_cached_calendar is True
 
     async def test_http_error_returns_cached_data(
         self,
@@ -2256,6 +2373,7 @@ class TestFetchFailureCachedDataFallback:
         """Verify malformed ICS returns cached data."""
         coordinator = await self._setup_coordinator_with_cache(hass, mock_config_entry)
         cached_count = len(coordinator.data)
+        fetched = coordinator.feed_last_successful_fetch
 
         with (
             aioresponses() as mock_session,
@@ -2271,6 +2389,9 @@ class TestFetchFailureCachedDataFallback:
             result = await coordinator._async_update_data()
 
         assert len(result) == cached_count
+        assert coordinator.feed_last_successful_fetch == fetched
+        assert coordinator.feed_fetch_failed is True
+        assert coordinator.feed_using_cached_calendar is True
 
     async def test_timeout_returns_cached_data(
         self,
@@ -2307,6 +2428,10 @@ class TestFetchFailureCachedDataFallback:
             with pytest.raises(UpdateFailed):
                 await coordinator._async_update_data()
 
+        assert coordinator.feed_last_successful_fetch is None
+        assert coordinator.feed_fetch_failed is True
+        assert coordinator.feed_using_cached_calendar is False
+
     async def test_empty_cache_returns_empty_list(
         self,
         hass: HomeAssistant,
@@ -2331,6 +2456,9 @@ class TestFetchFailureCachedDataFallback:
             result = await coordinator._async_update_data()
 
         assert result == []
+        assert coordinator.feed_last_successful_fetch is None
+        assert coordinator.feed_fetch_failed is True
+        assert coordinator.feed_using_cached_calendar is True
 
 
 # ---------------------------------------------------------------------------
