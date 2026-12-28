@@ -79,8 +79,8 @@ data:
 Use the current event's UID, Airbnb confirmation code or Booking ID.
 The action checks the reference so a stale dashboard cannot rename the
 next stay. Pass an empty string for `guest_name` to clear the override.
-Names stay with their reservation as sensors reorder, survive restarts and
-are removed when the reservation leaves the accepted calendar feed.
+Names stay with their reservation as sensors reorder and survive restarts.
+Rental Control clears each name when its reservation leaves the calendar feed.
 Changing the display name does not change the calendar or lock settings.
 Anyone with access to the sensor or its history may see the name.
 

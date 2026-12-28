@@ -150,10 +150,7 @@ async def _async_prepare_coordinator(
     hass: HomeAssistant, config_entry: ConfigEntry
 ) -> RentalControlCoordinator:
     """Build a coordinator with its slot store and Keymaster state loaded."""
-    coordinator = RentalControlCoordinator(
-        hass=hass,
-        config_entry=config_entry,
-    )
+    coordinator = RentalControlCoordinator(hass=hass, config_entry=config_entry)
 
     # Load Store before Keymaster bootstrap (ordering fix for #597)
     await coordinator.async_load_slot_store()
@@ -165,8 +162,7 @@ async def _async_prepare_coordinator(
     if persisted and coordinator.event_overrides is not None:
         coordinator.event_overrides.load_persisted_mappings(persisted)
 
-    # Bootstrap Keymaster slot overrides from current HA state before
-    # first refresh so overrides are checked against the initial data
+    # Load Keymaster overrides before checking the first calendar response.
     await coordinator.async_setup_keymaster_overrides()
     return coordinator
 
