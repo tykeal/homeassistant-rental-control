@@ -12,12 +12,14 @@ from typing import cast
 
 from homeassistant.core import HomeAssistant
 from homeassistant.core import callback
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from ..const import ICON
 from ..const import NAME
+from ..guest_names import reservation_key
 from ..keymaster_runtime import coordinator_code_publication_allowed
 from ..reconciliation import make_reservation_fingerprint
 from ..util import gen_uuid
@@ -73,6 +75,7 @@ class RentalControlCalSensor(CoordinatorEntity["RentalControlCoordinator"]):
         )
         self._parsed_attributes: dict[str, str] = {}
         self._event_number = event_number
+        self._guest_key: str | None = None
         self._hass = hass
         self._state = summary
         self._unique_id = gen_uuid(
@@ -149,6 +152,14 @@ class RentalControlCalSensor(CoordinatorEntity["RentalControlCoordinator"]):
     def extra_state_attributes(self) -> dict:
         """Return the attributes of the event."""
         attrib = {**self._event_attributes, **self._parsed_attributes}
+        names = getattr(self.coordinator, "guest_names", None)
+        if self._event_attributes["start"] is None:
+            attrib["guest_name"] = None
+        else:
+            manual = names.lookup(self._guest_key) if names is not None else None
+            attrib["guest_name"] = (
+                manual or attrib.get("guest_name") or self._event_attributes["summary"]
+            )
         # Cached attributes survive failed refreshes; apply the same gate a
         # fresh render would so a withheld code is never republished.
         if attrib.get("slot_code") is not None and not (
@@ -156,6 +167,17 @@ class RentalControlCalSensor(CoordinatorEntity["RentalControlCoordinator"]):
         ):
             attrib["slot_code"] = None
         return attrib
+
+    async def async_set_guest_name(
+        self, reservation_code: str, guest_name: str
+    ) -> None:
+        """Assign or clear a display name for the targeted reservation."""
+        event = render_state.select_event(self.coordinator.data, self._event_number)
+        names = getattr(self.coordinator, "guest_names", None)
+        if event is None or names is None or reservation_key(event) != self._guest_key:
+            raise ServiceValidationError("Select a current reservation sensor.")
+        await names.async_set(event, reservation_code, guest_name)
+        self.async_write_ha_state()
 
     @property
     def icon(self) -> str:
@@ -189,6 +211,7 @@ class RentalControlCalSensor(CoordinatorEntity["RentalControlCoordinator"]):
 
     def _handle_no_reservation_update(self) -> None:
         """Apply the legacy no-reservation render result."""
+        self._guest_key = None
         _LOGGER.debug(
             "No events available for calendar sensor %d",
             self._event_number,
@@ -199,6 +222,7 @@ class RentalControlCalSensor(CoordinatorEntity["RentalControlCoordinator"]):
 
     def _handle_event_update(self, event: Any) -> None:
         """Apply the render result for a selected calendar event."""
+        self._guest_key = reservation_key(event)
         _LOGGER.debug(
             "Updating calendar sensor %d with reservation data",
             self._event_number,

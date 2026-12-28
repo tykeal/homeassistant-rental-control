@@ -58,6 +58,8 @@ from .coordinator_helpers.lock_link import async_rebind_slot_cache
 from .coordinator_helpers.lock_link import async_reconcile_lock_link
 from .coordinator_helpers.slot_exclusions import dismiss_excluded_slots
 from .coordinator_helpers.unreadable_slots import dismiss_unreadable_slots
+from .guest_names import GuestNames
+from .guest_names import guest_name_store
 from .keymaster_feedback_listener import async_start_listener as async_start_listener
 from .keymaster_feedback_listener import (
     lifecycle_listener_callback as _lifecycle_listener_callback,
@@ -155,6 +157,7 @@ async def _async_prepare_coordinator(
 
     # Load Store before Keymaster bootstrap (ordering fix for #597)
     await coordinator.async_load_slot_store()
+    coordinator.guest_names = GuestNames(hass, config_entry.entry_id)
 
     # Inject cache-only mappings. Physical Keymaster state is re-read during
     # every coordinator refresh, so missing cache never triggers adoption.
@@ -280,6 +283,7 @@ async def async_remove_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> 
     """Handle permanent removal of a Rental Control entry."""
     from .sensors.checkin.checkout_expiry_retry import dismiss_early_expiry_notice
 
+    await guest_name_store(hass, config_entry.entry_id).async_remove()
     dismiss_early_expiry_notice(hass, config_entry.entry_id)
     unregister_keymaster_version_tracking(hass, config_entry.entry_id)
     dismiss_unreadable_slots(hass, config_entry.entry_id)

@@ -8,6 +8,7 @@ import asyncio
 import functools
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 from homeassistant.exceptions import ConfigEntryNotReady
 import pytest
@@ -256,6 +257,12 @@ async def test_remove_entry_skips_missing_allocator(
 ) -> None:
     """Removing an uninitialized entry does not create the allocator."""
     hass = FakeHass()
+    remove_names = AsyncMock()
+    monkeypatch.setattr(
+        integration,
+        "guest_name_store",
+        lambda _hass, entry_id: SimpleNamespace(async_remove=remove_names),
+    )
     dismissed_entries: list[str] = []
     monkeypatch.setattr(
         checkout_expiry_retry,
@@ -278,6 +285,7 @@ async def test_remove_entry_skips_missing_allocator(
     assert hass.data == {}
     assert FakeAllocator.load_count == 0
     assert dismissed_entries == ["entry-missing"]
+    remove_names.assert_awaited_once_with()
 
 
 async def test_setup_failure_keeps_data_when_unload_fails(

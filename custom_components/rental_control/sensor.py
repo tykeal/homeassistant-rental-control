@@ -92,5 +92,13 @@ async def async_setup_entry(
         {probatio.Required("state"): cv.string},
         "async_set_state",
     )
+    platform.async_register_entity_service(
+        "set_guest_name",
+        {
+            probatio.Required("reservation_code"): cv.string,
+            probatio.Required("guest_name"): cv.string,
+        },
+        "async_set_guest_name",
+    )
 
     return True

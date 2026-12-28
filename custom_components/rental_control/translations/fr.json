@@ -302,6 +302,20 @@
     }
   },
   "services": {
+    "set_guest_name": {
+      "name": "Définir le nom du voyageur",
+      "description": "Modifie le nom affiché par le capteur de réservation sélectionné.",
+      "fields": {
+        "reservation_code": {
+          "name": "Référence de réservation",
+          "description": "UID de l’événement, code de confirmation Airbnb ou identifiant de réservation."
+        },
+        "guest_name": {
+          "name": "Nom du voyageur",
+          "description": "Laissez ce champ vide pour rétablir le nom du calendrier."
+        }
+      }
+    },
     "checkout": {
       "name": "Départ",
       "description": "Enregistrer manuellement le départ du client actuel.",

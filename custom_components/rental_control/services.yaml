@@ -1,6 +1,21 @@
 # SPDX-FileCopyrightText: 2026 Andrew Grimberg <tykeal@bardicgrove.org>
 # SPDX-License-Identifier: Apache-2.0
 
+set_guest_name:
+  target:
+    entity:
+      integration: rental_control
+      domain: sensor
+  fields:
+    reservation_code:
+      required: true
+      selector:
+        text:
+    guest_name:
+      required: true
+      selector:
+        text:
+
 checkout:
   target:
     entity:

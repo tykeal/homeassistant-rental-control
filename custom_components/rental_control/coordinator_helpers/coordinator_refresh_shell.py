@@ -25,6 +25,7 @@ import x_wr_timezone
 from ..allocator.associations import AssociationMode
 from ..allocator.associations import AssociationTuple
 from ..const import REQUEST_TIMEOUT
+from ..guest_names import GuestNames
 from ..keymaster_runtime import coordinator_keymaster_runtime_enabled
 from ..keymaster_runtime import lockless_allocation_allowed
 from . import calendar_parsing
@@ -50,6 +51,8 @@ def _verified_link(coordinator: Any) -> bool:
 
 class CoordinatorRefreshMixin(CoordinatorAllocationMixin):
     """Provide extracted coordinator shell behavior."""
+
+    guest_names: GuestNames | None = None
 
     async def _async_get_events_impl(
         self, hass: HomeAssistant, start_date: datetime, end_date: datetime
@@ -181,6 +184,9 @@ class CoordinatorRefreshMixin(CoordinatorAllocationMixin):
         await self.async_save_slot_store()
 
         self._refresh_child_locks()
+
+        if is_fresh_data and self.guest_names is not None:
+            await self.guest_names.async_sync(new_calendar)
 
         return new_calendar
 

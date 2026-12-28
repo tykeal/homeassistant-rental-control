@@ -61,6 +61,29 @@ and sensors for managing rental properties.
   events existed before, it tolerates up to 2 consecutive empty
   responses before allowing the event list to clear
 
+### Guest names for reservations
+
+Use the `guest_name` attribute of an event sensor for a welcome screen.
+It shows the name you entered, the feed's `Guest Name` field, or the event
+summary, in that order. A sensor without a reservation reports no name.
+
+```yaml
+action: rental_control.set_guest_name
+target:
+  entity_id: sensor.my_calendar_rental_control_event_0
+data:
+  reservation_code: "HM2D3NNRJW"
+  guest_name: "Alex"
+```
+
+Use the current event's UID, Airbnb confirmation code or Booking ID.
+The action checks the reference so a stale dashboard cannot rename the
+next stay. Pass an empty string for `guest_name` to clear the override.
+Names stay with their reservation as sensors reorder, survive restarts and
+are removed when the reservation leaves the accepted calendar feed.
+Changing the display name does not change the calendar or lock settings.
+Anyone with access to the sensor or its history may see the name.
+
 ### Entities Created
 
 For a calendar named **My Calendar** the integration creates the following

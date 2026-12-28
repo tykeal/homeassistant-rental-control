@@ -1,0 +1,6 @@
+---
+features:
+  - |
+    Set a guest display name with `rental_control.set_guest_name`.
+    The `guest_name` attribute follows the reservation across event
+    sensors. Clear the name to use the calendar's own details again.
