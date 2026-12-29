@@ -62,7 +62,7 @@ class AllocatorLifecycleMixin(ABC):
     _pending_adoption_slots: dict[str, frozenset[int]]
     _readoption_barriers: dict[str, str]
     _adopted_locks: dict[str, ObservedLock]
-    _read_pending_locks: dict[str, tuple[ObservedLock, frozenset[str], frozenset[int]]]
+    _read_locks: dict[str, tuple[ObservedLock, frozenset[str], frozenset[int]]]
     _gate_deadline: float
     _gate_warning_sent: bool
     _reported_identity_mismatches: set[tuple[str, str, str]]
@@ -237,6 +237,7 @@ class AllocatorLifecycleMixin(ABC):
         self._pending_adoption.discard(entry_id)
         self._pending_adoption_slots.pop(entry_id, None)
         self._adopted_locks.pop(entry_id, None)
+        self._read_locks.pop(entry_id, None)
         lock_holds.forget_entry(self, entry_id)
         unverified_lockless.forget_removed_entry(self, entry_id)
         adoption_notices.finish_gate_change(self)
@@ -249,6 +250,7 @@ class AllocatorLifecycleMixin(ABC):
         self._pending_adoption_slots.pop(entry_id, None)
         self._readoption_barriers.pop(entry_id, None)
         self._adopted_locks.pop(entry_id, None)
+        self._read_locks.pop(entry_id, None)
         lock_holds.forget_entry(self, entry_id)
         adoption_notices.finish_gate_change(self)
         released = []

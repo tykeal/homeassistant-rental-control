@@ -18,17 +18,6 @@ from custom_components.rental_control.coordinator_helpers import slot_exclusions
 _DEAD_SLOT = 11
 
 
-def _capture(seen: list[frozenset[int]]) -> Any:
-    """Return an adoption-check stand-in recording the excluded set."""
-
-    def _adoption_complete(*_args: Any, excluded: frozenset[int] = frozenset()) -> bool:
-        """Record the excluded set the preview forwarded."""
-        seen.append(excluded)
-        return True
-
-    return _adoption_complete
-
-
 @pytest.fixture(autouse=True)
 def _isolate_preview(monkeypatch: pytest.MonkeyPatch) -> None:
     """Replace the coordinator-facing collaborators with inert stubs."""
@@ -48,9 +37,6 @@ def _isolate_preview(monkeypatch: pytest.MonkeyPatch) -> None:
             observed_codes={},
             unreadable_slots=frozenset({_DEAD_SLOT}),
         ),
-    )
-    monkeypatch.setattr(
-        reissue_preview, "_adoption_would_complete", lambda *_a, **_k: True
     )
 
 
@@ -147,48 +133,6 @@ async def test_preview_never_revalidates_or_notifies(
     assert calls == []
 
 
-async def test_preview_forwards_exclusions_to_the_adoption_check(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The fourth call site forwards the set instead of its empty default."""
-    monkeypatch.undo()
-    seen: list[frozenset[int]] = []
-    monkeypatch.setattr(
-        reissue_preview,
-        "observe_managed_slots_without_mutation",
-        lambda _c: [],
-    )
-    monkeypatch.setattr(
-        reissue_preview, "build_preview_request", lambda *_a, **_k: "request"
-    )
-    monkeypatch.setattr(
-        reissue_preview.cycle_requests,
-        "build_cycle_observation",
-        lambda entry_id, lockname, _slots: CycleObservation(
-            entry_id=entry_id,
-            lockname=lockname,
-            managed_slots=frozenset({10, _DEAD_SLOT}),
-            observed_codes={},
-            unreadable_slots=frozenset({_DEAD_SLOT}),
-        ),
-    )
-    monkeypatch.setattr(
-        reissue_preview.cycle_requests, "build_adoption_requests", lambda *_a: []
-    )
-    monkeypatch.setattr(reissue_preview, "preview_reservations", lambda *_a: [])
-    monkeypatch.setattr(
-        reissue_preview.adoption_gate,
-        "is_complete",
-        _capture(seen),
-    )
-
-    await reissue_preview.preview_request_and_result(
-        _allocator(), _coordinator([{"slot": _DEAD_SLOT}]), _target()
-    )
-
-    assert seen == [frozenset({_DEAD_SLOT})]
-
-
 @pytest.mark.parametrize(
     ("pending", "lost", "expected_reason"),
     (
@@ -229,20 +173,3 @@ async def test_preview_fails_closed_when_current_observation_is_unaccounted(
     )
 
     assert preview.reason == "unaccounted_slots"
-
-
-async def test_preview_rejects_an_incomplete_adoption_readiness_result(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A read-only preview still requires the live adoption checks to pass."""
-    monkeypatch.setattr(
-        reissue_preview, "_adoption_would_complete", lambda *_a, **_k: False
-    )
-    allocator = _allocator()
-    _, preview = await reissue_preview.preview_request_and_result(
-        allocator,
-        _coordinator([{"slot": _DEAD_SLOT}]),
-        _target(),
-    )
-
-    assert preview.reason == "adoption_pending"

@@ -310,10 +310,8 @@ def adoption_blocks(allocator: DoorCodeAllocator, entry_id: str) -> bool:
     that has not been read in full since its entry was registered may
     hold any code, so it withholds issuance for every entry. Once a
     cycle has read every managed slot it does not exclude, the codes it
-    holds are known, and an entry still pending only because one of
-    them matches no reservation withholds issuance for itself alone;
-    ``pending_lock_codes`` keeps those codes from being issued to
-    anyone else (#846). The read is bound to the lock and slot range it
+    holds are known, and ``unrecorded_lock_codes`` keeps any of them that
+    match no reservation from being issued to anyone (#846). The read is bound to the lock and slot range it
     covered, as adoption is (#856): an options change that moves the
     entry to another lock or widens its range makes it unread again.
     A lost registry keeps the gate global.
@@ -334,12 +332,17 @@ def adoption_blocks(allocator: DoorCodeAllocator, entry_id: str) -> bool:
     return bool(unobserved_lock_siblings(allocator, entry_id))
 
 
-def pending_lock_codes(allocator: DoorCodeAllocator) -> frozenset[str]:
-    """Return codes read from pending locks that the registry does not hold."""
+def unrecorded_lock_codes(allocator: DoorCodeAllocator) -> frozenset[str]:
+    """Return codes read from any lock that the registry does not hold.
+
+    A readable code that matches no reservation is cleared by the plan,
+    and until a complete read shows it gone it stays reserved here, for
+    every entry, instead of withholding issuance (#846).
+    """
     records = allocator._registry.records
     return frozenset(
         code
-        for entry_id in allocator._pending_adoption
+        for entry_id in list(getattr(allocator, "_read_locks", {}))
         for code in read_lock_codes(allocator, entry_id) or ()
         if code not in records
     )
@@ -350,7 +353,7 @@ def read_lock_codes(
 ) -> frozenset[str] | None:
     """Return the codes read in full from an entry's current lock, if any."""
     read: Mapping[str, tuple[ObservedLock, frozenset[str], frozenset[int]]] = getattr(
-        allocator, "_read_pending_locks", {}
+        allocator, "_read_locks", {}
     )
     if entry_id not in read:
         return None
@@ -419,7 +422,7 @@ __all__ = [
     "keeps_gate_closed",
     "origin_proven",
     "needs_readoption",
-    "pending_lock_codes",
+    "unrecorded_lock_codes",
     "read_lock_codes",
     "rebuilt_registry_trusted",
     "reopen_adoption",

@@ -164,13 +164,7 @@ def _gated_cycle_request(
         request.reservations,
         request.suppression,
     )
-    gate_status = adoption_gate.evaluate(
-        observation,
-        adoptions,
-        request.managed_slots,
-        request.suppression,
-        excluded=request.excluded_slots,
-    )
+    gate_status = adoption_gate.evaluate(observation, excluded=request.excluded_slots)
     adoption_gate.report(entry_id, _lock_label(request), gate_status)
     allocations = (
         cycle_requests.build_allocation_requests(

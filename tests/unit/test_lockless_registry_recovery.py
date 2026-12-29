@@ -512,9 +512,9 @@ async def test_an_incomplete_cycle_withdraws_adopted_standing() -> None:
     """A lock-backed entry stops counting as observed once a cycle fails.
 
     Adoption proves the registry has seen what the lock holds, and that
-    proof lapses the moment a later cycle finds a code it cannot
-    account for. Leaving the entry marked as observed would let a
-    lockless cycle issue that very code and clear the recovery flags.
+    proof lapses the moment a later cycle finds a slot it cannot read.
+    Leaving the entry marked as observed would let a lockless cycle
+    issue a code hidden there and clear the recovery flags.
     """
     allocator = _allocator("entry-lock")
     await _cycle(
@@ -533,7 +533,7 @@ async def test_an_incomplete_cycle_withdraws_adopted_standing() -> None:
         [],
         entry_id="entry-lock",
         lockname="front",
-        managed_slots=[_slot(2, "8888")],
+        managed_slots=[ManagedSlot(slot=2, managed=True, status=SlotStatus.UNKNOWN)],
     )
 
     assert "entry-lock" not in allocator._adopted_locks

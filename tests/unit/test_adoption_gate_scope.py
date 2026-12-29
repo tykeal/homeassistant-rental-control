@@ -3,10 +3,11 @@
 """Scope of the adoption gate across entries (#846).
 
 Every entry shares one door code space, so a lock whose codes are not
-known yet must withhold issuance from every entry. A pending lock whose
-every slot has been read is different: its codes are known, so it only
-withholds issuance from its own entry, and no other entry may receive
-one of the codes read from it.
+known yet must withhold issuance from every entry. A lock whose every
+slot has been read is different: its codes are known, so it withholds
+nothing, and no entry may receive one of the codes read from it that
+the registry does not hold. A code matching no reservation never holds
+adoption open (#1050); the plan clears it.
 """
 
 from __future__ import annotations
@@ -20,6 +21,9 @@ from typing import cast
 import pytest
 
 from custom_components.rental_control.allocator import lock_holds
+from custom_components.rental_control.allocator.adoption_barriers import (
+    hold_for_adoption,
+)
 from custom_components.rental_control.allocator.allocator import DoorCodeAllocator
 from custom_components.rental_control.allocator.allocator_protocol import AllocatorState
 from custom_components.rental_control.allocator.associations import AssociationMode
@@ -57,9 +61,15 @@ _UNMATCHED = "1234"
 
 
 async def _read_unmatched_lock(
-    allocator: DoorCodeAllocator, *, unreadable: bool = False
+    allocator: DoorCodeAllocator, *, unreadable: bool = False, pending: bool = True
 ) -> None:
-    """Cycle the lock entry with a code that matches no reservation."""
+    """Cycle the lock entry with a code that matches no reservation.
+
+    ``pending`` keeps the entry awaiting adoption through the read, as an
+    unmet readoption barrier on the lock it moved from does.
+    """
+    if pending:
+        hold_for_adoption(allocator, "entry-lock", "old-front")
     slots = [_slot(1, _UNMATCHED)]
     if unreadable:
         slots.append(ManagedSlot(slot=2, managed=True, status=SlotStatus.UNKNOWN))
@@ -68,8 +78,22 @@ async def _read_unmatched_lock(
     )
 
 
+async def test_unmatched_code_completes_adoption_and_blocks_nobody() -> None:
+    """A stale code matching no reservation withholds no entry's codes."""
+    allocator = _allocator("entry-lock")
+    await _read_unmatched_lock(allocator, pending=False)
+
+    assert allocator._pending_adoption == set()
+    assert allocator._adopted_locks["entry-lock"].lockname == "front"
+
+    reservations = [_reservation(code=_UNMATCHED, published=False)]
+    await _cycle(allocator, reservations, entry_id="entry-free")
+
+    assert reservations[0].slot_code not in (None, _UNMATCHED)
+
+
 async def test_read_pending_lock_does_not_block_other_entries() -> None:
-    """A lock read in full withholds issuance only for its own entry."""
+    """A pending lock read in full withholds no other entry's codes."""
     allocator = _allocator("entry-lock")
     await _read_unmatched_lock(allocator)
 

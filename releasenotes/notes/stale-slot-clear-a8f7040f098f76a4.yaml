@@ -1,0 +1,16 @@
+---
+fixes:
+  - |
+    A managed slot that holds a code but has no current reservation is now
+    cleared reliably. When Keymaster's reset left the PIN in place, because
+    Keymaster re-imported the code the lock still reported, the slot stayed
+    stuck with a blank name and a PIN, and Rental Control repeated the same
+    reset forever. Rental Control now clears the leftover PIN directly and
+    keeps retrying until the slot reads empty.
+  - |
+    A stale managed slot no longer keeps an entry "waiting to read codes" or
+    withholds door codes. Previously one readable slot holding a code that
+    matched no reservation withheld issuance for its entry and, after a
+    restart, for every other entry sharing the lock. Only unreadable slots
+    now withhold issuance. A stale code stays reserved, so no guest receives
+    it, until a later read shows the slot cleared.

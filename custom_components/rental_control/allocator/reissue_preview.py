@@ -8,7 +8,6 @@ from copy import deepcopy
 from dataclasses import replace
 from typing import Any
 
-from ..coordinator_helpers import adoption_gate
 from ..coordinator_helpers import cycle_requests
 from ..coordinator_helpers import keymaster_observation
 from ..coordinator_helpers import physical_remap
@@ -40,7 +39,7 @@ def preview_reissue(allocator: Any, request: ReissuePreviewRequest) -> ReissuePr
         request.preferred_code,
         request.code_length,
         request.identity_key,
-        exclude=frozenset(replaced_codes) | recovery.pending_lock_codes(allocator),
+        exclude=frozenset(replaced_codes) | recovery.unrecorded_lock_codes(allocator),
     )
     if code is None or origin is None:
         return ReissuePreview(reason="exhausted", replaced_code_ref=replaced_ref)
@@ -119,10 +118,6 @@ async def preview_request_and_result(
         return request, ReissuePreview(reason="unaccounted_slots")
     if issuance.unaccounted_slots(allocator, observation, excluded=excluded):
         return request, ReissuePreview(reason="unaccounted_slots")
-    if not _adoption_would_complete(
-        coordinator, target, observed_slots, observation, excluded=excluded
-    ):
-        return request, ReissuePreview(reason="adoption_pending")
     return request, await allocator.async_preview_reissue(request)
 
 
@@ -156,37 +151,6 @@ def build_preview_request(
         lockname=target.lockname,
         slot=target.slot,
         observed_code=observed_code,
-    )
-
-
-def _adoption_would_complete(
-    coordinator: Any,
-    target: coordinator_reissue.ReissueTarget,
-    observed_slots: list[Any],
-    observation: Any,
-    *,
-    excluded: frozenset[int] = frozenset(),
-) -> bool:
-    """Return whether preview state would pass the cycle adoption gate."""
-    if target.lockname is None:
-        return True
-    suppression = coordinator_reissue.ReissueSuppression(
-        frozenset({target.identity_key}) if target.identity_key else frozenset(),
-        frozenset({target.slot})
-        if target.identity_key is None and target.slot
-        else frozenset(),
-    )
-    reservations = preview_reservations(coordinator, target, observed_slots)
-    adoptions = cycle_requests.build_adoption_requests(
-        target.entry_id,
-        target.lockname,
-        coordinator.code_length,
-        observed_slots,
-        reservations,
-        suppression,
-    )
-    return adoption_gate.is_complete(
-        observation, adoptions, observed_slots, suppression, excluded=excluded
     )
 
 

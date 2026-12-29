@@ -196,7 +196,6 @@ def build_adoption_requests(
         if reservation.identity_key in suppression.identity_keys or (
             slot.slot in suppression.slots and reservation.protected_active
         ):
-            requests.suppressed_slots.add(slot.slot)
             _reserve_observed_code(requests, entry_id, lockname, reservation, slot)
             continue
         if reservation.code_rotation_pending:
@@ -205,7 +204,6 @@ def build_adoption_requests(
                 "code must rotate for the updated booking window",
                 slot.slot,
             )
-            requests.suppressed_slots.add(slot.slot)
             _reserve_observed_code(requests, entry_id, lockname, reservation, slot)
             continue
         if not slot.actual_code.isdecimal() or len(slot.actual_code) != code_length:
@@ -214,7 +212,6 @@ def build_adoption_requests(
                 "does not match the configured code length",
                 slot.slot,
             )
-            requests.suppressed_slots.add(slot.slot)
             _reserve_observed_code(requests, entry_id, lockname, reservation, slot)
             continue
         requests.append(

@@ -89,27 +89,31 @@ def record_adoption(
             allocator._gate_deadline = 0.0
             allocator._gate_warning_sent = False
         adoption_notices.reconcile(allocator)
-    track_read_pending_lock(allocator, request)
+    track_read_lock(allocator, request)
 
 
-def track_read_pending_lock(
-    allocator: DoorCodeAllocator, request: CycleRequest
-) -> None:
-    """Remember codes from a complete read while its lock awaits adoption."""
+def track_read_lock(allocator: DoorCodeAllocator, request: CycleRequest) -> None:
+    """Remember the codes from an entry's latest complete read of its lock.
+
+    The codes stay reserved (see ``recovery.unrecorded_lock_codes``) until
+    a later complete read shows they are gone, so a stale code awaiting its
+    clear is never issued to anyone else. An incomplete read keeps the last
+    complete one, except while the entry awaits adoption: that read must be
+    withdrawn so the pending entry keeps withholding issuance globally.
+    """
     observation = request.observation
     entry_id = observation.entry_id
     if (
         observation.lockname is not None
-        and entry_id in allocator._pending_adoption
         and not observation.unreadable_slots - request.excluded_slots
     ):
-        allocator._read_pending_locks[entry_id] = (
+        allocator._read_locks[entry_id] = (
             ObservedLock(observation.lockname, observation.managed_slots),
             frozenset(observation.observed_codes),
             frozenset(observation.unreadable_slots),
         )
-    else:
-        allocator._read_pending_locks.pop(entry_id, None)
+    elif observation.lockname is None or entry_id in allocator._pending_adoption:
+        allocator._read_locks.pop(entry_id, None)
 
 
 def track_pending_adoption_slots(

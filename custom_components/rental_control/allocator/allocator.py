@@ -65,7 +65,7 @@ class DoorCodeAllocator(AllocatorLifecycleMixin):
         self._registry_lost = False
         self._pending_adoption = self._seed_pending_adoption()
         self._adopted_locks: dict[str, ObservedLock] = {}
-        self._read_pending_locks: dict[
+        self._read_locks: dict[
             str, tuple[ObservedLock, frozenset[str], frozenset[int]]
         ] = {}
         self._pending_adoption_slots: dict[str, frozenset[int]] = {}
@@ -124,7 +124,7 @@ class DoorCodeAllocator(AllocatorLifecycleMixin):
         async with self._lock:
             self._pending_adoption.add(entry_id)
             self._adopted_locks.pop(entry_id, None)
-            self._read_pending_locks.pop(entry_id, None)
+            self._read_locks.pop(entry_id, None)
             if self._gate_deadline == 0.0:
                 self._gate_deadline = monotonic() + _ADOPTION_GATE_WARNING_SECONDS
                 self._gate_warning_sent = False

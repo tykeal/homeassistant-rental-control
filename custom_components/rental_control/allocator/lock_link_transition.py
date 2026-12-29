@@ -346,7 +346,7 @@ class _Transition:
         for name in (
             "_pending_adoption_slots",
             "_adopted_locks",
-            "_read_pending_locks",
+            "_read_locks",
         ):
             getattr(allocator, name).pop(self.rc_entry_id, None)
         barriers = allocator._readoption_barriers

@@ -15,8 +15,6 @@ from custom_components.rental_control.allocator.models import AllocationOwner
 from custom_components.rental_control.allocator.models import AllocationRecord
 from custom_components.rental_control.allocator.models import CycleObservation
 from custom_components.rental_control.coordinator_helpers import adoption_gate
-from custom_components.rental_control.reconciliation import ManagedSlot
-from custom_components.rental_control.reconciliation import SlotStatus
 
 from tests.fixtures.fake_hass import fake_config
 
@@ -80,16 +78,6 @@ def _observation(
         managed_slots=managed,
         observed_codes={},
         unreadable_slots=unreadable,
-    )
-
-
-def _slot(number: int, code: str) -> ManagedSlot:
-    """Build a readable managed slot holding a code."""
-    return ManagedSlot(
-        slot=number,
-        managed=True,
-        status=SlotStatus.OCCUPIED,
-        actual_code=code,
     )
 
 
@@ -164,25 +152,25 @@ def test_empty_exclusion_leaves_adoption_gate_unchanged() -> None:
     """Gate member two with an empty set still fails on unreadable slots."""
     observation = _observation(unreadable=frozenset({2}))
 
-    assert not adoption_gate.is_complete(observation, [], [], excluded=frozenset())
+    assert not adoption_gate.evaluate(observation, excluded=frozenset()).complete
 
 
 def test_adoption_gate_passes_once_the_slot_is_excluded() -> None:
     """Excluding the only unreadable slot lets adoption complete."""
     observation = _observation(unreadable=frozenset({2}))
 
-    assert adoption_gate.is_complete(observation, [], [], excluded=frozenset({2}))
+    assert adoption_gate.evaluate(observation, excluded=frozenset({2})).complete
 
 
 def test_adoption_gate_still_fails_on_a_second_unreadable_slot() -> None:
     """One exclusion does not unblock an unrelated unreadable slot."""
     observation = _observation(unreadable=frozenset({2, 3}))
 
-    assert not adoption_gate.is_complete(observation, [], [], excluded=frozenset({2}))
+    assert not adoption_gate.evaluate(observation, excluded=frozenset({2})).complete
 
 
-def test_exclusion_does_not_bypass_unadopted_readable_codes() -> None:
-    """A readable coded slot still holds adoption open past an exclusion."""
+def test_unadopted_readable_code_does_not_hold_adoption_open() -> None:
+    """A readable code matching no reservation leaves the gate to unreadables."""
     observation = CycleObservation(
         entry_id="entry-a",
         lockname="front",
@@ -191,6 +179,4 @@ def test_exclusion_does_not_bypass_unadopted_readable_codes() -> None:
         unreadable_slots=frozenset({2}),
     )
 
-    assert not adoption_gate.is_complete(
-        observation, [], [_slot(1, "1234")], excluded=frozenset({2})
-    )
+    assert adoption_gate.evaluate(observation, excluded=frozenset({2})).complete

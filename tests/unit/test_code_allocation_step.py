@@ -402,27 +402,33 @@ async def test_published_decline_clears_unproven_code(
     assert reservation.code_source == "unallocated"
 
 
-async def test_unmatched_coded_slot_keeps_adoption_gate_pending(
+async def test_unmatched_coded_slot_does_not_withhold_issuance(
     monkeypatch: Any,
 ) -> None:
-    """Readable coded slots must be accounted before adoption completes."""
+    """A readable code matching no reservation never shuts the entry's gate."""
     allocator = FakeAllocator()
     monkeypatch.setattr(
         code_allocation,
         "get_allocator",
         lambda _hass: allocator,
     )
+    reservation = _reservation("identity-a", code="1111")
 
     await code_allocation.async_resolve_codes(
         SimpleNamespace(),
         "entry-a",
         "front",
         4,
-        [_slot(1, "2222")],
-        [],
+        [
+            _slot(1, "2222", ""),
+            ManagedSlot(slot=2, managed=True, status=SlotStatus.FREE),
+        ],
+        [reservation],
     )
 
-    assert allocator.calls == []
+    assert allocator.requests[0].adoption_complete is True
+    assert "allocate:identity-a" in allocator.calls
+    assert reservation.slot_code == "1111"
 
 
 async def test_suppressed_slot_keeps_entry_issuance_enabled(
@@ -463,10 +469,10 @@ async def test_suppressed_slot_keeps_entry_issuance_enabled(
     assert peer.code_source == "allocated"
 
 
-async def test_duplicate_unmatched_slot_keeps_adoption_gate_pending(
+async def test_duplicate_unmatched_slot_does_not_withhold_issuance(
     monkeypatch: Any,
 ) -> None:
-    """Duplicate-code slot identities still count toward adoption completeness."""
+    """A duplicate-code slot left unmatched does not hold adoption open."""
     allocator = FakeAllocator()
     monkeypatch.setattr(
         code_allocation,
@@ -484,7 +490,8 @@ async def test_duplicate_unmatched_slot_keeps_adoption_gate_pending(
         [reservation],
     )
 
-    assert allocator.calls == ["adopt:identity-a"]
+    assert allocator.requests[0].adoption_complete is True
+    assert allocator.calls[0] == "adopt:identity-a"
 
 
 async def test_unreadable_slots_keep_adoption_gate_pending(
@@ -575,8 +582,8 @@ async def test_non_decimal_code_does_not_block_the_gate(
     assert reservation.code_source == "allocated"
 
 
-def test_invalid_code_slots_are_recorded_as_suppressed() -> None:
-    """Both halves of the invalid-code branch account the skipped slot."""
+def test_invalid_code_slots_request_no_adoption() -> None:
+    """Both halves of the invalid-code branch skip the slot's adoption."""
     for observed in ("22222", "12AB"):
         requests = cast(
             AdoptionRequests,
@@ -590,7 +597,6 @@ def test_invalid_code_slots_are_recorded_as_suppressed() -> None:
         )
 
         assert list(requests) == []
-        assert requests.suppressed_slots == {1}
 
 
 async def test_invalid_code_slot_does_not_starve_peers(

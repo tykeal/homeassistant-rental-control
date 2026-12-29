@@ -174,7 +174,7 @@ def test_staged_clone_and_persisted_timestamp_comparison() -> None:
         _registry_missing=False,
         _pending_adoption={"rc-1"},
         _adopted_locks={},
-        _read_pending_locks={},
+        _read_locks={},
         _pending_adoption_slots={},
         _readoption_barriers={},
         _gate_deadline=1.0,
