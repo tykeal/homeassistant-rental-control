@@ -13,6 +13,7 @@ from datetime import timedelta
 from importlib import import_module
 import logging
 from typing import TYPE_CHECKING
+from typing import Any
 from typing import cast
 from unittest.mock import AsyncMock
 from unittest.mock import MagicMock
@@ -1411,9 +1412,7 @@ class TestClearCodePostClearVerification:
         coordinator.lockname = "front_door"
         coordinator.hass.services.async_call = AsyncMock()
 
-        name_state = MagicMock()
-        name_state.state = "Ghost"
-        coordinator.hass.states.get.return_value = name_state
+        coordinator.hass.states.get.side_effect = _slot_states(name="Ghost")
 
         await async_fire_clear_code(coordinator, 10)
 
@@ -1435,9 +1434,7 @@ class TestClearCodePostClearVerification:
         coordinator.name = "Test Rental"
         coordinator.lockname = "front_door"
 
-        name_state = MagicMock()
-        name_state.state = "Ghost"
-        coordinator.hass.states.get.return_value = name_state
+        coordinator.hass.states.get.side_effect = _slot_states(name="Ghost")
 
         # First call (button.press) succeeds; second (set_value) fails
         coordinator.hass.services.async_call = AsyncMock(
@@ -1485,31 +1482,94 @@ class TestClearCodePostClearVerification:
         coordinator.hass.services.async_call.assert_awaited_once()
         assert result.unconfirmed is True
 
+    async def test_clear_code_clears_a_pin_the_reset_left(self) -> None:
+        """A PIN Keymaster re-imported during its reset is cleared directly.
+
+        Keymaster's reset rebuilds the slot with no PIN and imports the code
+        the lock still reports, so a reset alone can leave the PIN in place.
+        Clearing the PIN text has Keymaster delete it, and only a later
+        reset that leaves the PIN empty confirms the clear.
+        """
+        coordinator = MagicMock()
+        coordinator.name = "Test Rental"
+        coordinator.lockname = "front_door"
+        states = {"name": "unknown", "pin": "9876"}
+        coordinator.hass.states.get.side_effect = _slot_states(states)
+
+        async def services(**call: Any) -> None:
+            """Apply an empty PIN the way Keymaster's text entity does."""
+            if call["domain"] == "text":
+                states["pin"] = call["service_data"]["value"]
+
+        coordinator.hass.services.async_call = AsyncMock(side_effect=services)
+
+        result = await async_fire_clear_code(coordinator, 10)
+
+        set_call = coordinator.hass.services.async_call.await_args_list[1]
+        assert set_call.kwargs["target"] == {
+            "entity_id": "text.front_door_code_slot_10_pin",
+        }
+        assert set_call.kwargs["service_data"] == {"value": ""}
+        assert result.unconfirmed is True
+        assert result.lingering_pin is True
+
+        result = await async_fire_clear_code(coordinator, 10)
+
+        assert result.confirmed is True
+
     async def test_clear_code_keeps_real_pin_unconfirmed(
         self,
     ) -> None:
-        """Verify a real PIN prevents clear confirmation with unknown name."""
+        """Verify a PIN that survives the direct clear blocks confirmation."""
         coordinator = MagicMock()
         coordinator.name = "Test Rental"
         coordinator.lockname = "front_door"
         coordinator.hass.services.async_call = AsyncMock()
-
-        name_state = MagicMock()
-        name_state.state = "unknown"
-        pin_state = MagicMock()
-        pin_state.state = "9876"
-
-        def states_get(entity_id: str) -> MagicMock:
-            """Return name or PIN state for the clear confirmation."""
-            return pin_state if entity_id.endswith("_pin") else name_state
-
-        coordinator.hass.states.get.side_effect = states_get
+        coordinator.hass.states.get.side_effect = _slot_states(
+            name="unknown", pin="9876"
+        )
 
         result = await async_fire_clear_code(coordinator, 10)
 
-        coordinator.hass.services.async_call.assert_awaited_once()
+        assert coordinator.hass.services.async_call.await_count == 2
         assert result.unconfirmed is True
         assert result.lingering_pin is True
+
+    async def test_failed_reset_still_clears_text_but_reports_failure(
+        self,
+    ) -> None:
+        """A failed reset clears the PIN directly yet is never confirmed."""
+        coordinator = MagicMock()
+        coordinator.name = "Test Rental"
+        coordinator.lockname = "front_door"
+        coordinator.hass.services.async_call = AsyncMock(
+            side_effect=[RuntimeError("reset failed"), None]
+        )
+        coordinator.hass.states.get.side_effect = _slot_states(name="", pin="9876")
+
+        result = await async_fire_clear_code(coordinator, 10)
+
+        set_call = coordinator.hass.services.async_call.await_args_list[1]
+        assert set_call.kwargs["target"] == {
+            "entity_id": "text.front_door_code_slot_10_pin",
+        }
+        assert result.failed is True
+        assert result.confirmed is False
+
+
+def _slot_states(
+    states: dict[str, str] | None = None, **fields: str
+) -> Callable[[str], MagicMock]:
+    """Return a ``states.get`` reading each slot field from ``states``."""
+    values = states if states is not None else {"name": "", "pin": "", **fields}
+
+    def get(entity_id: str) -> MagicMock:
+        """Return the current state of the slot's name or PIN entity."""
+        state = MagicMock()
+        state.state = values["pin" if entity_id.endswith("_pin") else "name"]
+        return state
+
+    return get
 
 
 # ---------------------------------------------------------------------------

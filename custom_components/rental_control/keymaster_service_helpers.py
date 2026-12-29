@@ -379,14 +379,20 @@ async def enable_slot(
     await run_gathered(coro, deps)
 
 
-async def force_clear_name(
-    coordinator, slot: int, name_entity: str, deps, *, intent=None
+async def force_clear_text(
+    coordinator, slot: int, field: str, entity_id: str, deps, *, intent=None
 ) -> None:
-    """Force-clear a readable lingering Keymaster name entity."""
+    """Force-clear a readable lingering Keymaster slot ``name`` or ``pin``.
+
+    Clearing the PIN text is Keymaster's own clear-PIN path: it records
+    the slot's PIN as empty, so a lock that still reports the old code
+    cannot be re-imported as the slot's PIN, and Keymaster keeps retrying
+    the deletion at the lock for the now disabled slot.
+    """
     try:
         if intent is not None:
             await intent.async_call(
-                f"text.code_slots:{slot}.name",
+                f"text.code_slots:{slot}.{field}",
                 "set_value",
                 {"value": ""},
             )
@@ -395,7 +401,7 @@ async def force_clear_name(
         await coordinator.hass.services.async_call(
             domain=TEXT,
             service="set_value",
-            target={"entity_id": name_entity},
+            target={"entity_id": entity_id},
             service_data={"value": ""},
             blocking=True,
         )
@@ -404,7 +410,7 @@ async def force_clear_name(
     except VerifiedOperationRejected:
         raise
     except Exception:
-        deps.logger.warning("Failed to clear the Keymaster name for slot %d", slot)
+        deps.logger.warning("Failed to clear the Keymaster %s for slot %d", field, slot)
 
 
 def _require_legacy_address(coordinator: Any) -> None:
