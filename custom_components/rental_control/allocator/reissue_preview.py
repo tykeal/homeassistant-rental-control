@@ -15,6 +15,7 @@ from ..coordinator_helpers import reissue as coordinator_reissue
 from ..coordinator_helpers import reservations as reservations_helper
 from ..coordinator_helpers import slot_exclusions
 from . import issuance
+from . import issuance_observation
 from . import recovery
 from . import reissue_state
 from .models import ReissueOutcome
@@ -109,18 +110,28 @@ async def preview_request_and_result(
         return request, ReissuePreview(reason="recovery_fail_closed")
     if target.identity_key is not None and request.preferred_code is None:
         return request, ReissuePreview(reason="no_existing_allocation")
-    observation = cycle_requests.build_cycle_observation(
-        target.entry_id,
-        target.lockname,
-        observed_slots,
-        **_observation_identity(coordinator.hass, target.entry_id),
+    observation = replace(
+        cycle_requests.build_cycle_observation(
+            target.entry_id,
+            target.lockname,
+            observed_slots,
+            **_observation_identity(coordinator.hass, target.entry_id),
+        ),
+        pending_clear_slots=_pending_clear_slots(coordinator),
     )
     excluded = frozenset(slot_exclusions.load(coordinator.hass, target.entry_id))
-    if issuance.unaccounted_slots(allocator, observation, excluded=excluded):
+    # Mirror the refresh's gate so the preview never promises what it withholds.
+    if issuance_observation.blocking_slots(allocator, observation, excluded):
         return request, ReissuePreview(reason="unaccounted_slots")
     # Codes on the lock now are reserved by the refresh, so never preview one.
     request = replace(request, lock_codes=frozenset(observation.slot_codes.values()))
     return request, await allocator.async_preview_reissue(request)
+
+
+def _pending_clear_slots(coordinator: Any) -> frozenset[int]:
+    """Return the slots the coordinator is still clearing."""
+    overrides = getattr(coordinator, "event_overrides", None)
+    return frozenset(getattr(overrides, "_pending_clear_slots", ()))
 
 
 def build_preview_request(

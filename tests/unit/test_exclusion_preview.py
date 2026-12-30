@@ -166,7 +166,9 @@ async def test_preview_fails_closed_when_current_observation_is_unaccounted(
 ) -> None:
     """The preview cannot bypass the issuance eligibility gate."""
     monkeypatch.setattr(
-        reissue_preview.issuance, "unaccounted_slots", lambda *_a, **_k: True
+        reissue_preview.issuance_observation,
+        "blocking_slots",
+        lambda *_a, **_k: frozenset({10}),
     )
     allocator = _allocator()
     _, preview = await reissue_preview.preview_request_and_result(
@@ -176,3 +178,38 @@ async def test_preview_fails_closed_when_current_observation_is_unaccounted(
     )
 
     assert preview.reason == "unaccounted_slots"
+
+
+async def test_preview_refuses_an_unreadable_claimed_slot() -> None:
+    """A registry claim does not open the preview gate; the refresh's won't."""
+    allocator = _allocator()
+    owner = SimpleNamespace(
+        entry_id="entry-a", lockname="front", slot=_DEAD_SLOT, lock_observed=True
+    )
+    allocator._registry = SimpleNamespace(
+        records={"code": SimpleNamespace(owners=[owner])}
+    )
+
+    _, preview = await reissue_preview.preview_request_and_result(
+        allocator, _coordinator([]), _target()
+    )
+
+    assert preview.reason == "unaccounted_slots"
+
+
+async def test_preview_proceeds_past_a_slot_rc_is_clearing() -> None:
+    """A masked slot RC is clearing keeps its code reserved, not the gate shut."""
+    allocator = _allocator()
+    allocator._read_locks = {
+        "entry-a": (SimpleNamespace(lockname="front"), {_DEAD_SLOT: "4321"}, None)
+    }
+    coordinator = _coordinator([])
+    coordinator.event_overrides = SimpleNamespace(
+        _pending_clear_slots={_DEAD_SLOT: "op"}
+    )
+
+    _, preview = await reissue_preview.preview_request_and_result(
+        allocator, coordinator, _target()
+    )
+
+    assert preview == "preview"

@@ -72,10 +72,8 @@ async def async_resolve_codes(
     _annotate_owners(request, allocator)
     request = _guard_and_rotate(request, allocator)
     # Unreadable slots whose code is not known; only these shut the gate.
-    blocking = (
-        observation.unreadable_slots
-        - request.excluded_slots
-        - issuance_observation.known_slots(allocator, observation)
+    blocking = issuance_observation.blocking_slots(
+        allocator, observation, request.excluded_slots
     )
     result = await allocator.async_resolve_cycle(
         _gated_cycle_request(request, observation, blocking)

@@ -49,9 +49,7 @@ def account_for_observation(
     track_pending_adoption_slots(
         allocator,
         observation.entry_id,
-        observation.unreadable_slots
-        - request.excluded_slots
-        - known_slots(allocator, observation),
+        blocking_slots(allocator, observation, request.excluded_slots),
     )
     record_adoption(allocator, request, unaccounted=unaccounted)
     return unaccounted
@@ -147,6 +145,17 @@ def known_slots(
     carried = _carried_codes(allocator, observation).keys()
     return frozenset(
         observation.unreadable_slots & observation.pending_clear_slots & carried
+    )
+
+
+def blocking_slots(
+    allocator: DoorCodeAllocator,
+    observation: CycleObservation,
+    excluded: frozenset[int] = frozenset(),
+) -> frozenset[int]:
+    """Return the unreadable slots that shut an entry's adoption gate."""
+    return frozenset(
+        observation.unreadable_slots - excluded - known_slots(allocator, observation)
     )
 
 
