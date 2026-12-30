@@ -1810,10 +1810,14 @@ async def test_unreadable_slots_notification_names_the_entry(
     assert entry_id not in message
 
 
-async def test_owned_unreadable_slot_keeps_notification(
+async def test_owned_unreadable_slot_is_reserved_not_reported(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An unreadable slot owned in the registry still blocks and still warns."""
+    """An unreadable slot owned in the registry neither blocks nor warns.
+
+    Its code is known and stays reserved, so the gate stays open and the
+    unreadable-slot notification, which mirrors the gate, is not raised.
+    """
     created: list[tuple[str, dict[str, Any]]] = []
     dismissed: list[str] = []
     monkeypatch.setattr(
@@ -1852,10 +1856,9 @@ async def test_owned_unreadable_slot_keeps_notification(
         [_reservation("identity-a", code="1111")],
     )
 
-    assert dismissed == []
-    assert len(created) == 1
-    assert "slot 1" in created[0][0]
-    assert allocator._pending_adoption_slots == {"entry-a": frozenset({1})}
+    assert created == []
+    assert len(dismissed) == 1
+    assert allocator._pending_adoption_slots == {}
 
 
 async def test_unreadable_notification_dismissed_when_clear(

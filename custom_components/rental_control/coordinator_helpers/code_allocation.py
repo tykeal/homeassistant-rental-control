@@ -208,13 +208,13 @@ def _record_cycle_outcome(
     """Apply the cycle result to reservations and report what it withheld."""
     entry_id = request.entry_id
     reservations = request.reservations
-    withheld_cycles.report(
-        request.hass,
-        allocator,
-        entry_id,
-        result,
-        observation.unreadable_slots - request.excluded_slots,
+    # A known code is reserved rather than withheld, so it is not reported.
+    unreadable = (
+        observation.unreadable_slots
+        - request.excluded_slots
+        - issuance_observation.known_slots(allocator, observation)
     )
+    withheld_cycles.report(request.hass, allocator, entry_id, result, unreadable)
     cycle_results.apply_adoption_results(allocator, entry_id, reservations, result)
     unreadable_slots.report_unaccounted_slots(
         _LOGGER, entry_id, _lock_label(request), result.unaccounted_slots
@@ -223,7 +223,7 @@ def _record_cycle_outcome(
         request.hass,
         entry_id,
         _lock_label(request),
-        sorted(observation.unreadable_slots - request.excluded_slots),
+        sorted(unreadable),
     )
     if cycle_results.apply_allocation_results(
         allocator, entry_id, reservations, result

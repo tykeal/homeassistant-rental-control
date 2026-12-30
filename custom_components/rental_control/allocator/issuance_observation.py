@@ -46,11 +46,7 @@ def account_for_observation(
     unaccounted = unaccounted_slots(
         allocator, observation, excluded=request.excluded_slots
     )
-    track_pending_adoption_slots(
-        allocator,
-        observation.entry_id,
-        observation.unreadable_slots - request.excluded_slots,
-    )
+    track_pending_adoption_slots(allocator, observation.entry_id, unaccounted)
     record_adoption(allocator, request, unaccounted=unaccounted)
     return unaccounted
 

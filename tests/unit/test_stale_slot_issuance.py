@@ -16,7 +16,10 @@ from types import SimpleNamespace
 from typing import Any
 from typing import cast
 
+import pytest
+
 from custom_components.rental_control.allocator.allocator import DoorCodeAllocator
+from custom_components.rental_control.coordinator_helpers import unreadable_slots
 from custom_components.rental_control.reconciliation import ManagedSlot
 from custom_components.rental_control.reconciliation import Reservation
 from custom_components.rental_control.reconciliation import SlotStatus
@@ -151,13 +154,22 @@ async def test_stale_code_is_released_once_its_clear_lands() -> None:
     assert guest.slot_code == _STALE
 
 
-async def test_stale_slot_masked_after_its_clear_withholds_nothing() -> None:
+async def test_stale_slot_masked_after_its_clear_withholds_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A stale slot Keymaster masks while the lock deletes it blocks nobody.
 
     After the direct PIN clear, Keymaster reports the empty PIN as masked
     until the lock confirms the delete. The code it last showed is still
-    known, so it stays reserved without shutting either entry's gate.
+    known, so it stays reserved without shutting either entry's gate or
+    being reported as unreadable.
     """
+    reported: list[list[int]] = []
+    monkeypatch.setattr(
+        unreadable_slots,
+        "report_unreadable_slots",
+        lambda _hass, _entry, _lock, slots: reported.append(slots),
+    )
     allocator = _allocator()
     stay = _reservation("identity-stay", code=_STAY)
     await _cycle_b(allocator, [])
@@ -171,3 +183,4 @@ async def test_stale_slot_masked_after_its_clear_withholds_nothing() -> None:
     assert stay.slot_code == _STAY
     assert guest_a.slot_code not in (None, _STALE, _STAY)
     assert guest_b.slot_code not in (None, _STALE, _STAY, guest_a.slot_code)
+    assert all(slots == [] for slots in reported)
