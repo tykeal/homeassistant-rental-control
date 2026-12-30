@@ -62,7 +62,7 @@ class AllocatorLifecycleMixin(ABC):
     _pending_adoption_slots: dict[str, frozenset[int]]
     _readoption_barriers: dict[str, str]
     _adopted_locks: dict[str, ObservedLock]
-    _read_locks: dict[str, tuple[ObservedLock, frozenset[str], frozenset[int]]]
+    _read_locks: dict[str, tuple[ObservedLock, dict[int, str], frozenset[int]]]
     _gate_deadline: float
     _gate_warning_sent: bool
     _reported_identity_mismatches: set[tuple[str, str, str]]

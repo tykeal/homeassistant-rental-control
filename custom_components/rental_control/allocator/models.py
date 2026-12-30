@@ -196,6 +196,7 @@ class ReissuePreviewRequest:
     lockname: str | None
     slot: int | None
     observed_code: str | None = None
+    lock_codes: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)

@@ -39,7 +39,9 @@ def preview_reissue(allocator: Any, request: ReissuePreviewRequest) -> ReissuePr
         request.preferred_code,
         request.code_length,
         request.identity_key,
-        exclude=frozenset(replaced_codes) | recovery.unrecorded_lock_codes(allocator),
+        exclude=frozenset(replaced_codes)
+        | request.lock_codes
+        | recovery.unrecorded_lock_codes(allocator),
     )
     if code is None or origin is None:
         return ReissuePreview(reason="exhausted", replaced_code_ref=replaced_ref)
@@ -114,10 +116,10 @@ async def preview_request_and_result(
         **_observation_identity(coordinator.hass, target.entry_id),
     )
     excluded = frozenset(slot_exclusions.load(coordinator.hass, target.entry_id))
-    if observation.unreadable_slots - excluded:
-        return request, ReissuePreview(reason="unaccounted_slots")
     if issuance.unaccounted_slots(allocator, observation, excluded=excluded):
         return request, ReissuePreview(reason="unaccounted_slots")
+    # Codes on the lock now are reserved by the refresh, so never preview one.
+    request = replace(request, lock_codes=frozenset(observation.slot_codes.values()))
     return request, await allocator.async_preview_reissue(request)
 
 

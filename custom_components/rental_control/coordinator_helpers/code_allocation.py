@@ -14,6 +14,7 @@ from homeassistant.components.persistent_notification import async_create
 from ..allocator import code_origin
 from ..allocator import entry_info
 from ..allocator import get_allocator
+from ..allocator import issuance_observation
 from ..allocator.models import CycleObservation
 from ..allocator.models import CycleRequest
 from ..allocator.models import CycleResult
@@ -70,7 +71,7 @@ async def async_resolve_codes(
     _annotate_owners(request, allocator)
     request = _guard_and_rotate(request, allocator)
     result = await allocator.async_resolve_cycle(
-        _gated_cycle_request(request, observation)
+        _gated_cycle_request(request, observation, allocator)
     )
     _annotate_owners(request, allocator)
     _record_cycle_outcome(request, observation, allocator, result)
@@ -151,9 +152,13 @@ def _guard_and_rotate(
 
 
 def _gated_cycle_request(
-    request: CodeResolutionRequest, observation: CycleObservation
+    request: CodeResolutionRequest, observation: CycleObservation, allocator: Any
 ) -> CycleRequest:
-    """Build the allocator cycle request, allocating only past the gate."""
+    """Build the allocator cycle request, allocating only past the gate.
+
+    Only an unreadable slot whose code the allocator does not know shuts
+    the gate; a known code stays reserved instead.
+    """
     entry_id = request.entry_id
     lockname = request.lockname
     adoptions = cycle_requests.build_adoption_requests(
@@ -164,7 +169,11 @@ def _gated_cycle_request(
         request.reservations,
         request.suppression,
     )
-    gate_status = adoption_gate.evaluate(observation, excluded=request.excluded_slots)
+    gate_status = adoption_gate.evaluate(
+        observation,
+        excluded=request.excluded_slots
+        | issuance_observation.known_slots(allocator, observation),
+    )
     adoption_gate.report(entry_id, _lock_label(request), gate_status)
     allocations = (
         cycle_requests.build_allocation_requests(

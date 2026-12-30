@@ -53,6 +53,7 @@ class FakeAllocator:
         self.calls: list[str] = []
         self.decline_reason = decline_reason
         self.requests: list[CycleRequest] = []
+        self._registry = SimpleNamespace(records={})
 
     async def async_resolve_cycle(self, request: CycleRequest) -> Any:
         """Record a cycle and echo adoption/allocation results."""

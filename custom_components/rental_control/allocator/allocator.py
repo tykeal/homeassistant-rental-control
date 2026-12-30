@@ -66,7 +66,7 @@ class DoorCodeAllocator(AllocatorLifecycleMixin):
         self._pending_adoption = self._seed_pending_adoption()
         self._adopted_locks: dict[str, ObservedLock] = {}
         self._read_locks: dict[
-            str, tuple[ObservedLock, frozenset[str], frozenset[int]]
+            str, tuple[ObservedLock, dict[int, str], frozenset[int]]
         ] = {}
         self._pending_adoption_slots: dict[str, frozenset[int]] = {}
         # Entries whose target lock's codes the registry does not record,

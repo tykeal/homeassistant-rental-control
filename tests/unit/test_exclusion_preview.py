@@ -11,6 +11,7 @@ import pytest
 
 from custom_components.rental_control.allocator import reissue_preview
 from custom_components.rental_control.allocator.models import CycleObservation
+from custom_components.rental_control.allocator.models import ReissuePreviewRequest
 from custom_components.rental_control.const import CONF_EXCLUDED_SLOTS
 from custom_components.rental_control.coordinator_helpers import reissue
 from custom_components.rental_control.coordinator_helpers import slot_exclusions
@@ -25,7 +26,9 @@ def _isolate_preview(monkeypatch: pytest.MonkeyPatch) -> None:
         reissue_preview, "observe_managed_slots_without_mutation", lambda _c: []
     )
     monkeypatch.setattr(
-        reissue_preview, "build_preview_request", lambda *_a, **_k: "request"
+        reissue_preview,
+        "build_preview_request",
+        lambda *_a, **_k: ReissuePreviewRequest("entry", None, None, 4, None, None),
     )
     monkeypatch.setattr(
         reissue_preview.cycle_requests,

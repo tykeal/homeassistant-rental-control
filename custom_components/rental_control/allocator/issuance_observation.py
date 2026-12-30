@@ -93,27 +93,58 @@ def record_adoption(
 
 
 def track_read_lock(allocator: DoorCodeAllocator, request: CycleRequest) -> None:
-    """Remember the codes from an entry's latest complete read of its lock.
+    """Remember the codes the entry's latest read shows on each slot.
 
-    The codes stay reserved (see ``recovery.unrecorded_lock_codes``) until
-    a later complete read shows they are gone, so a stale code awaiting its
-    clear is never issued to anyone else. An incomplete read keeps the last
-    complete one, except while the entry awaits adoption: that read must be
-    withdrawn so the pending entry keeps withholding issuance globally.
+    A slot that reads unreadable keeps the code it last showed on the same
+    lock. Every remembered code stays reserved (see
+    ``recovery.unrecorded_lock_codes``) until a read shows its slot without
+    it, so a stale code awaiting its clear is never issued to anyone else.
+    The slots whose code is unknown are kept to tell whether the read
+    covered the lock in full.
     """
     observation = request.observation
     entry_id = observation.entry_id
-    if (
-        observation.lockname is not None
-        and not observation.unreadable_slots - request.excluded_slots
-    ):
-        allocator._read_locks[entry_id] = (
-            ObservedLock(observation.lockname, observation.managed_slots),
-            frozenset(observation.observed_codes),
-            frozenset(observation.unreadable_slots),
-        )
-    elif observation.lockname is None or entry_id in allocator._pending_adoption:
+    lockname = observation.lockname
+    if lockname is None:
         allocator._read_locks.pop(entry_id, None)
+        return
+    known = known_slots(allocator, observation)
+    codes = {**_carried_codes(allocator, observation), **observation.slot_codes}
+    allocator._read_locks[entry_id] = (
+        ObservedLock(lockname, observation.managed_slots),
+        codes,
+        frozenset(observation.unreadable_slots - known),
+    )
+
+
+def _carried_codes(
+    allocator: DoorCodeAllocator, observation: CycleObservation
+) -> dict[int, str]:
+    """Return the codes last read on the same lock from now-unreadable slots."""
+    prior = getattr(allocator, "_read_locks", {}).get(observation.entry_id)
+    if prior is None or prior[0].lockname != observation.lockname:
+        return {}
+    return {
+        slot: code
+        for slot, code in prior[1].items()
+        if slot in observation.unreadable_slots
+    }
+
+
+def known_slots(
+    allocator: DoorCodeAllocator, observation: CycleObservation
+) -> frozenset[int]:
+    """Return unreadable slots whose code the allocator still knows.
+
+    A slot claimed by one of the entry's registry owners holds that
+    owner's code, and a slot that showed a code on an earlier read keeps
+    it reserved; neither can hide a code nobody accounts for.
+    """
+    if observation.lockname is None or not observation.unreadable_slots:
+        return frozenset()
+    claimed = claimed_slots(allocator, observation.entry_id, observation.lockname)
+    carried = _carried_codes(allocator, observation).keys()
+    return frozenset(observation.unreadable_slots & (claimed | carried))
 
 
 def track_pending_adoption_slots(
@@ -149,8 +180,9 @@ def unaccounted_slots(
     *,
     excluded: frozenset[int] = frozenset(),
 ) -> frozenset[int]:
-    """Return unreadable slots not claimed by owners or covered by exclusions."""
+    """Return unreadable slots with no known code and no exclusion."""
     if observation.lockname is None:
         return frozenset()
-    claimed = claimed_slots(allocator, observation.entry_id, observation.lockname)
-    return frozenset(observation.unreadable_slots - claimed - excluded)
+    return frozenset(
+        observation.unreadable_slots - known_slots(allocator, observation) - excluded
+    )

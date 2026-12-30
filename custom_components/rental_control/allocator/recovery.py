@@ -336,14 +336,17 @@ def unrecorded_lock_codes(allocator: DoorCodeAllocator) -> frozenset[str]:
     """Return codes read from any lock that the registry does not hold.
 
     A readable code that matches no reservation is cleared by the plan,
-    and until a complete read shows it gone it stays reserved here, for
-    every entry, instead of withholding issuance (#846).
+    and until a read shows its slot without it, it stays reserved here,
+    for every entry, instead of withholding issuance (#846). This holds
+    whether or not that read still covers the lock in full.
     """
     records = allocator._registry.records
     return frozenset(
         code
-        for entry_id in list(getattr(allocator, "_read_locks", {}))
-        for code in read_lock_codes(allocator, entry_id) or ()
+        for _observed, codes, _unknown in list(
+            getattr(allocator, "_read_locks", {}).values()
+        )
+        for code in codes.values()
         if code not in records
     )
 
@@ -352,7 +355,7 @@ def read_lock_codes(
     allocator: DoorCodeAllocator, entry_id: str
 ) -> frozenset[str] | None:
     """Return the codes read in full from an entry's current lock, if any."""
-    read: Mapping[str, tuple[ObservedLock, frozenset[str], frozenset[int]]] = getattr(
+    read: Mapping[str, tuple[ObservedLock, dict[int, str], frozenset[int]]] = getattr(
         allocator, "_read_locks", {}
     )
     if entry_id not in read:
@@ -363,7 +366,7 @@ def read_lock_codes(
     if not is_observed(observed, data):
         return None
     excluded = parse_excluded_slots(dict(data or {}).get(CONF_EXCLUDED_SLOTS))
-    return codes if unreadable <= excluded.keys() else None
+    return frozenset(codes.values()) if unreadable <= excluded.keys() else None
 
 
 def issuance_block(

@@ -82,11 +82,20 @@ def _new_guest(identity_key: str) -> Reservation:
     return _reservation(identity_key, code=_STALE, published=False)
 
 
+def _masked(slot: int) -> ManagedSlot:
+    """Build a slot Keymaster masks while the lock still holds its PIN."""
+    return ManagedSlot(slot=slot, managed=True, status=SlotStatus.UNKNOWN)
+
+
 async def _cycle_a(
-    allocator: DoorCodeAllocator, reservations: list[Any], *, stale: bool = True
+    allocator: DoorCodeAllocator,
+    reservations: list[Any],
+    *,
+    stale: bool = True,
+    masked: bool = False,
 ) -> None:
     """Cycle the first entry: slot 6 stale unless cleared, a stay in slot 7."""
-    first = _stale(6) if stale else _free(6)
+    first = _masked(6) if masked else _stale(6) if stale else _free(6)
     slots = [first, _slot(7, _STAY), *(_free(slot) for slot in _SLOTS_A[2:])]
     await _cycle(
         allocator,
@@ -140,3 +149,25 @@ async def test_stale_code_is_released_once_its_clear_lands() -> None:
 
     assert stay.slot_code == _STAY
     assert guest.slot_code == _STALE
+
+
+async def test_stale_slot_masked_after_its_clear_withholds_nothing() -> None:
+    """A stale slot Keymaster masks while the lock deletes it blocks nobody.
+
+    After the direct PIN clear, Keymaster reports the empty PIN as masked
+    until the lock confirms the delete. The code it last showed is still
+    known, so it stays reserved without shutting either entry's gate.
+    """
+    allocator = _allocator()
+    stay = _reservation("identity-stay", code=_STAY)
+    await _cycle_b(allocator, [])
+    await _cycle_a(allocator, [stay])
+
+    guest_a = _new_guest("identity-guest-a")
+    await _cycle_a(allocator, [stay, guest_a], masked=True)
+    guest_b = _new_guest("identity-guest-b")
+    await _cycle_b(allocator, [guest_b])
+
+    assert stay.slot_code == _STAY
+    assert guest_a.slot_code not in (None, _STALE, _STAY)
+    assert guest_b.slot_code not in (None, _STALE, _STAY, guest_a.slot_code)

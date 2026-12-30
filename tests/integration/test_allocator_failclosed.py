@@ -52,7 +52,7 @@ async def test_adoption_hold_scopes_other_entries_after_complete_read(
 
     allocator._read_locks["entry-lock"] = (
         ObservedLock("front", frozenset({1})),
-        frozenset({"2468"}),
+        {1: "2468"},
         frozenset(),
     )
 
