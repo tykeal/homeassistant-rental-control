@@ -283,7 +283,7 @@ class CoordinatorReservationMixin:
             ms, actual_state = keymaster_observation.classify_slot(
                 snapshot, self.event_overrides.get_last_slot_error(i)
             )
-            if i in pending_clear_slots and ms.status is not _SlotStatus.UNKNOWN:
+            if i in pending_clear_slots:
                 ms.status = _SlotStatus.PENDING_CLEAR
             slots.append(ms)
             self.event_overrides.update_actual_state(i, actual_state)
