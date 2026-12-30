@@ -132,13 +132,22 @@ def known_slots(
 ) -> frozenset[int]:
     """Return unreadable slots whose code the allocator still knows.
 
-    A slot claimed by one of the entry's registry owners holds that
-    owner's code, and a slot that showed a code on an earlier read keeps
-    it reserved; neither can hide a code nobody accounts for.
+    A slot whose registry owner's code was observed on the lock holds
+    that code, and a slot that showed a code on an earlier read keeps it
+    reserved; neither can hide a code nobody accounts for. A claim never
+    confirmed on the lock proves nothing about what the slot holds.
     """
     if observation.lockname is None or not observation.unreadable_slots:
         return frozenset()
-    claimed = claimed_slots(allocator, observation.entry_id, observation.lockname)
+    claimed = frozenset(
+        owner.slot
+        for record in allocator._registry.records.values()
+        for owner in record.owners
+        if owner.entry_id == observation.entry_id
+        and owner.lockname == observation.lockname
+        and owner.slot is not None
+        and owner.lock_observed
+    )
     carried = _carried_codes(allocator, observation).keys()
     return frozenset(observation.unreadable_slots & (claimed | carried))
 

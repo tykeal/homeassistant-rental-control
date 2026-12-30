@@ -70,11 +70,17 @@ async def async_resolve_codes(
         return CodeResolutionResult(observation, (), consumed_target_keys)
     _annotate_owners(request, allocator)
     request = _guard_and_rotate(request, allocator)
+    # Unreadable slots whose code is not known; only these shut the gate.
+    blocking = (
+        observation.unreadable_slots
+        - request.excluded_slots
+        - issuance_observation.known_slots(allocator, observation)
+    )
     result = await allocator.async_resolve_cycle(
-        _gated_cycle_request(request, observation, allocator)
+        _gated_cycle_request(request, observation, blocking)
     )
     _annotate_owners(request, allocator)
-    _record_cycle_outcome(request, observation, allocator, result)
+    _record_cycle_outcome(request, observation, allocator, result, blocking)
     if getattr(result, "blocked_detail", None) == "slot_operation_busy":
         # No state was committed. Re-read the same target on the next refresh
         # rather than consuming its directive while another slot write runs.
@@ -152,7 +158,9 @@ def _guard_and_rotate(
 
 
 def _gated_cycle_request(
-    request: CodeResolutionRequest, observation: CycleObservation, allocator: Any
+    request: CodeResolutionRequest,
+    observation: CycleObservation,
+    blocking: frozenset[int],
 ) -> CycleRequest:
     """Build the allocator cycle request, allocating only past the gate.
 
@@ -170,9 +178,7 @@ def _gated_cycle_request(
         request.suppression,
     )
     gate_status = adoption_gate.evaluate(
-        observation,
-        excluded=request.excluded_slots
-        | issuance_observation.known_slots(allocator, observation),
+        observation, excluded=observation.unreadable_slots - blocking
     )
     adoption_gate.report(entry_id, _lock_label(request), gate_status)
     allocations = (
@@ -204,17 +210,12 @@ def _record_cycle_outcome(
     observation: CycleObservation,
     allocator: Any,
     result: CycleResult,
+    blocking: frozenset[int],
 ) -> None:
     """Apply the cycle result to reservations and report what it withheld."""
     entry_id = request.entry_id
     reservations = request.reservations
-    # A known code is reserved rather than withheld, so it is not reported.
-    unreadable = (
-        observation.unreadable_slots
-        - request.excluded_slots
-        - issuance_observation.known_slots(allocator, observation)
-    )
-    withheld_cycles.report(request.hass, allocator, entry_id, result, unreadable)
+    withheld_cycles.report(request.hass, allocator, entry_id, result, blocking)
     cycle_results.apply_adoption_results(allocator, entry_id, reservations, result)
     unreadable_slots.report_unaccounted_slots(
         _LOGGER, entry_id, _lock_label(request), result.unaccounted_slots
@@ -223,7 +224,7 @@ def _record_cycle_outcome(
         request.hass,
         entry_id,
         _lock_label(request),
-        sorted(unreadable),
+        sorted(blocking),
     )
     if cycle_results.apply_allocation_results(
         allocator, entry_id, reservations, result
