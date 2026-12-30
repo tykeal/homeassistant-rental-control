@@ -63,6 +63,7 @@ async def async_resolve_codes(
         request.managed_slots,
         **_observation_identity(request),
     )
+    observation = replace(observation, pending_clear_slots=request.pending_clear_slots)
     request = _with_revalidated_exclusions(request, observation)
     allocator = get_allocator(request.hass)
     if allocator is None:

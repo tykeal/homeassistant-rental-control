@@ -46,7 +46,13 @@ def account_for_observation(
     unaccounted = unaccounted_slots(
         allocator, observation, excluded=request.excluded_slots
     )
-    track_pending_adoption_slots(allocator, observation.entry_id, unaccounted)
+    track_pending_adoption_slots(
+        allocator,
+        observation.entry_id,
+        observation.unreadable_slots
+        - request.excluded_slots
+        - known_slots(allocator, observation),
+    )
     record_adoption(allocator, request, unaccounted=unaccounted)
     return unaccounted
 
@@ -130,26 +136,18 @@ def _carried_codes(
 def known_slots(
     allocator: DoorCodeAllocator, observation: CycleObservation
 ) -> frozenset[int]:
-    """Return unreadable slots whose code the allocator still knows.
+    """Return unreadable slots RC is clearing whose last-read code it knows.
 
-    A slot whose registry owner's code was observed on the lock holds
-    that code, and a slot that showed a code on an earlier read keeps it
-    reserved; neither can hide a code nobody accounts for. A claim never
-    confirmed on the lock proves nothing about what the slot holds.
+    Keymaster masks a PIN RC emptied until the lock confirms the delete,
+    so the slot can only still hold the code it showed before the clear.
+    That code stays reserved instead of shutting the gate.
     """
     if observation.lockname is None or not observation.unreadable_slots:
         return frozenset()
-    claimed = frozenset(
-        owner.slot
-        for record in allocator._registry.records.values()
-        for owner in record.owners
-        if owner.entry_id == observation.entry_id
-        and owner.lockname == observation.lockname
-        and owner.slot is not None
-        and owner.lock_observed
-    )
     carried = _carried_codes(allocator, observation).keys()
-    return frozenset(observation.unreadable_slots & (claimed | carried))
+    return frozenset(
+        observation.unreadable_slots & observation.pending_clear_slots & carried
+    )
 
 
 def track_pending_adoption_slots(
@@ -185,9 +183,13 @@ def unaccounted_slots(
     *,
     excluded: frozenset[int] = frozenset(),
 ) -> frozenset[int]:
-    """Return unreadable slots with no known code and no exclusion."""
+    """Return unreadable slots not claimed, known or excluded."""
     if observation.lockname is None:
         return frozenset()
+    claimed = claimed_slots(allocator, observation.entry_id, observation.lockname)
     return frozenset(
-        observation.unreadable_slots - known_slots(allocator, observation) - excluded
+        observation.unreadable_slots
+        - claimed
+        - known_slots(allocator, observation)
+        - excluded
     )

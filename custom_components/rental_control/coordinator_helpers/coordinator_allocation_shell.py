@@ -18,6 +18,7 @@ from homeassistant.util import dt
 from ..keymaster_runtime import coordinator_code_publication_allowed
 from ..keymaster_runtime import coordinator_lock_key
 from ..keymaster_runtime import protected_legacy_unresolved
+from ..reconciliation import ManagedSlot
 from ..reconciliation import Reservation as _Reservation
 from ..reconciliation.desired import select_eligible_reservations
 from ..util import OperationResult
@@ -57,6 +58,23 @@ async def _async_apply_after_slot_reads(
 class CoordinatorAllocationMixin:
     """Provide extracted coordinator allocation behavior."""
 
+    def _lock_resolution_request(
+        self, observed_slots: list[ManagedSlot], reservations: list[_Reservation]
+    ) -> reissue.CodeResolutionRequest:
+        """Build the code resolution request for one lock-backed cycle."""
+        return reissue.CodeResolutionRequest(
+            hass=self.hass,
+            entry_id=self._entry_id,
+            lockname=coordinator_lock_key(self),
+            code_length=self.code_length,
+            managed_slots=observed_slots,
+            reservations=reservations,
+            suppression=reissue.current_suppression(self),
+            forced_reissues=reissue.forced_reissue_directives(self, reservations),
+            lock_label=self.lockname,
+            pending_clear_slots=frozenset(self.event_overrides._pending_clear_slots),
+        )
+
     async def _run_reconciliation(self, new_calendar: list[CalendarEvent]) -> None:
         """Build a desired plan from the calendar and apply it to the lock.
 
@@ -82,19 +100,7 @@ class CoordinatorAllocationMixin:
             )
             self._apply_checkin_protection(reservations, observed_slots)
             result = await code_allocation.async_resolve_codes(
-                reissue.CodeResolutionRequest(
-                    hass=self.hass,
-                    entry_id=self._entry_id,
-                    lockname=coordinator_lock_key(self),
-                    code_length=self.code_length,
-                    managed_slots=observed_slots,
-                    reservations=reservations,
-                    suppression=reissue.current_suppression(self),
-                    forced_reissues=reissue.forced_reissue_directives(
-                        self, reservations
-                    ),
-                    lock_label=self.lockname,
-                )
+                self._lock_resolution_request(observed_slots, reservations)
             )
             reissue.consume_cycle_result(self, result)
 

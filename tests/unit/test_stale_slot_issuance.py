@@ -19,6 +19,8 @@ from typing import cast
 import pytest
 
 from custom_components.rental_control.allocator.allocator import DoorCodeAllocator
+from custom_components.rental_control.coordinator_helpers import code_allocation
+from custom_components.rental_control.coordinator_helpers import reissue
 from custom_components.rental_control.coordinator_helpers import unreadable_slots
 from custom_components.rental_control.reconciliation import ManagedSlot
 from custom_components.rental_control.reconciliation import Reservation
@@ -26,6 +28,7 @@ from custom_components.rental_control.reconciliation import SlotStatus
 
 from tests.fixtures.fake_hass import fake_config
 from tests.unit.test_lockless_registry_recovery import _cycle
+from tests.unit.test_lockless_registry_recovery import _fake_hass
 from tests.unit.test_lockless_registry_recovery import _lock_data
 from tests.unit.test_lockless_registry_recovery import _reservation
 from tests.unit.test_lockless_registry_recovery import _slot
@@ -96,17 +99,29 @@ async def _cycle_a(
     *,
     stale: bool = True,
     masked: bool = False,
+    clearing: bool = True,
 ) -> None:
-    """Cycle the first entry: slot 6 stale unless cleared, a stay in slot 7."""
+    """Cycle the first entry: slot 6 stale unless cleared, a stay in slot 7.
+
+    A masked slot 6 is one whose PIN RC emptied and is still clearing.
+    """
     first = _masked(6) if masked else _stale(6) if stale else _free(6)
     slots = [first, _slot(7, _STAY), *(_free(slot) for slot in _SLOTS_A[2:])]
-    await _cycle(
-        allocator,
-        reservations,
-        entry_id=_ENTRY_A,
-        lockname="front",
-        managed_slots=slots,
-    )
+    with pytest.MonkeyPatch.context() as patcher:
+        patcher.setattr(code_allocation, "get_allocator", lambda _hass: allocator)
+        await code_allocation.async_resolve_codes(
+            reissue.CodeResolutionRequest(
+                hass=cast(Any, _fake_hass()),
+                entry_id=_ENTRY_A,
+                lockname="front",
+                code_length=4,
+                managed_slots=slots,
+                reservations=reservations,
+                pending_clear_slots=frozenset({6})
+                if masked and clearing
+                else frozenset(),
+            )
+        )
 
 
 async def _cycle_b(allocator: DoorCodeAllocator, reservations: list[Any]) -> None:
@@ -184,3 +199,23 @@ async def test_stale_slot_masked_after_its_clear_withholds_nothing(
     assert guest_a.slot_code not in (None, _STALE, _STAY)
     assert guest_b.slot_code not in (None, _STALE, _STAY, guest_a.slot_code)
     assert all(slots == [] for slots in reported)
+
+
+async def test_unreadable_slot_rc_is_not_clearing_still_blocks() -> None:
+    """Only a slot RC is clearing may carry its last-read code.
+
+    Any other slot that turns unreadable may now hold a code nobody has
+    seen, so it keeps blocking until it reads again, however many cycles
+    pass.
+    """
+    allocator = _allocator()
+    stay = _reservation("identity-stay", code=_STAY)
+    await _cycle_b(allocator, [])
+    await _cycle_a(allocator, [stay])
+
+    guest = _new_guest("identity-guest")
+    for _ in range(2):
+        await _cycle_a(allocator, [stay, guest], masked=True, clearing=False)
+
+    assert stay.slot_code == _STAY
+    assert guest.slot_code is None

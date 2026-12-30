@@ -103,7 +103,7 @@ class _LockedCoordinator(_LocklessCoordinator):
         """Attach a lock whose plan application always succeeds."""
         super().__init__()
         self.event_overrides = SimpleNamespace(
-            async_apply_plan=AsyncMock(return_value=[])
+            async_apply_plan=AsyncMock(return_value=[]), _pending_clear_slots={}
         )
 
     def _observe_managed_slots(self) -> list[ManagedSlot]:

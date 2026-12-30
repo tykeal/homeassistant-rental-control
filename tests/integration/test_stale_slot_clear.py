@@ -603,6 +603,7 @@ async def test_stale_pin_reimported_by_reset_is_cleared_after_a_failure(
     assert calls == ["reset", "set_text"]
     assert hass.states.get(pin_entity).state == ""
     assert pending() == ["pending_clear"]
+    assert _SLOT in coordinator.event_overrides._pending_clear_slots
     assert allocator._registry.code_for_identity(_REMOVED) == _STALE_CODE
 
     def sync() -> None:

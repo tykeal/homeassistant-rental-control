@@ -83,6 +83,7 @@ class CodeResolutionRequest:
     forced_reissues: tuple[ForcedReissueDirective, ...] = ()
     excluded_slots: frozenset[int] = frozenset()
     lock_label: str | None = None
+    pending_clear_slots: frozenset[int] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
