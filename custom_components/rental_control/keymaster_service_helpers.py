@@ -193,6 +193,24 @@ async def _wait_for_match(ctx: _WaitContext, deps: KeymasterServiceDeps) -> bool
         unsub()
 
 
+def record_command_failure(
+    coordinator, slot: int, kind: str, deps: KeymasterServiceDeps
+) -> None:
+    """Count one failed lock command and notify once retries run out."""
+    if not coordinator.event_overrides.record_retry_failure(slot):
+        return
+    notification_id = f"rental_control_slot_{slot}_failure"
+    if kind == "clear":
+        notification_id = f"rental_control_slot_{slot}_clear_failure"
+    deps.create_notification(
+        coordinator.hass,
+        f"Slot {slot} {kind.replace('_times', '')} command failed after repeated "
+        f"retries. Manual intervention may be required.",
+        title="Rental Control: Lock Command Failure",
+        notification_id=notification_id,
+    )
+
+
 def operation_failure_result(
     coordinator, slot: int, kind: str, _exc: Exception, deps: KeymasterServiceDeps
 ) -> OperationResult:
@@ -206,18 +224,7 @@ def operation_failure_result(
         capability,
         slot,
     )
-    escalated = coordinator.event_overrides.record_retry_failure(slot)
-    if escalated:
-        notification_id = f"rental_control_slot_{slot}_failure"
-        if kind == "clear":
-            notification_id = f"rental_control_slot_{slot}_clear_failure"
-        deps.create_notification(
-            coordinator.hass,
-            f"Slot {slot} {kind.replace('_times', '')} command failed after repeated "
-            f"retries. Manual intervention may be required.",
-            title="Rental Control: Lock Command Failure",
-            notification_id=notification_id,
-        )
+    record_command_failure(coordinator, slot, kind, deps)
     return OperationResult(
         kind=kind,
         slot=slot,
