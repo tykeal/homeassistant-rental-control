@@ -302,6 +302,20 @@
     }
   },
   "services": {
+    "set_guest_name": {
+      "name": "Set guest name",
+      "description": "Set a display name on the selected reservation event sensor.",
+      "fields": {
+        "reservation_code": {
+          "name": "Reservation reference",
+          "description": "The event UID, Airbnb confirmation code or booking ID."
+        },
+        "guest_name": {
+          "name": "Guest name",
+          "description": "Enter an empty string to restore the calendar name."
+        }
+      }
+    },
     "checkout": {
       "name": "Checkout",
       "description": "Manually check out the current guest.",

@@ -72,6 +72,7 @@ def _make_coordinator(
 ) -> MagicMock:
     """Create a mock coordinator for sensor testing."""
     coordinator = MagicMock()
+    coordinator.guest_names = None
     coordinator.name = name
     coordinator.unique_id = unique_id
     coordinator.entry_id = entry_id
@@ -137,12 +138,12 @@ class TestAsyncSetupEntry:
             assert isinstance(sensor, RentalControlCalSensor)
             assert sensor._event_number == i
         assert isinstance(added_entities[3], CheckinTrackingSensor)
-        # Verify checkout and set_state services were registered
+        # Verify the two check-in actions and the reservation display action.
         from homeassistant.helpers import config_validation as cv
         import probatio
 
         calls = mock_platform.async_register_entity_service.call_args_list
-        assert len(calls) == 2
+        assert len(calls) == 3
         assert calls[0] == call(
             "checkout",
             {probatio.Optional("force", default=False): cv.boolean},
@@ -152,6 +153,14 @@ class TestAsyncSetupEntry:
             "set_state",
             {probatio.Required("state"): cv.string},
             "async_set_state",
+        )
+        assert calls[2] == call(
+            "set_guest_name",
+            {
+                probatio.Required("reservation_code"): cv.string,
+                probatio.Required("guest_name"): cv.string,
+            },
+            "async_set_guest_name",
         )
 
     async def test_returns_false_when_calendar_is_none(self, hass) -> None:
@@ -683,6 +692,14 @@ class TestExtractDynamicAttributes:
 
 class TestHandleCoordinatorUpdateWithEvents:
     """Tests for _handle_coordinator_update when events are available."""
+
+    def test_guest_name_defaults_to_summary(self, hass) -> None:
+        """Display the calendar summary when no guest name is supplied."""
+        event = _make_event(summary="Reserved")
+        sensor = RentalControlCalSensor(hass, _make_coordinator(data=[event]), "", 0)
+        stub_method(sensor, "async_write_ha_state", MagicMock())
+        sensor._handle_coordinator_update()
+        assert sensor.extra_state_attributes["guest_name"] == "Reserved"
 
     @freeze_time("2025-03-10T12:00:00+00:00")
     def test_updates_state_with_event(self, hass) -> None:
