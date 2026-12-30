@@ -26,6 +26,7 @@ from . import physical_remap
 from . import reissue
 from . import reservations as reservations_helper
 from . import slot_matching
+from .cycle_requests import UNREADABLE_REASON
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -284,6 +285,8 @@ class CoordinatorReservationMixin:
                 snapshot, self.event_overrides.get_last_slot_error(i)
             )
             if i in pending_clear_slots:
+                if ms.status is _SlotStatus.UNKNOWN:
+                    ms.blocked_reason = UNREADABLE_REASON
                 ms.status = _SlotStatus.PENDING_CLEAR
             slots.append(ms)
             self.event_overrides.update_actual_state(i, actual_state)

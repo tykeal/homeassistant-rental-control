@@ -617,6 +617,10 @@ async def test_stale_pin_reimported_by_reset_is_cleared_after_a_failure(
     assert observed[0].status is SlotStatus.PENDING_CLEAR
     plan = compute_desired_plan([], observed, 4, "next", datetime.now(UTC))
     assert [(a.kind, a.slot) for a in plan.actions] == [(ActionKind.RETRY_CLEAR, _SLOT)]
+    allocation = cycle_requests.build_cycle_observation(
+        _RC_ENTRY_ID, _KM_ENTRY_ID, observed
+    )
+    assert allocation.unreadable_slots == {_SLOT}
     lock.unreadable.discard(_SLOT)
 
     def sync() -> None:

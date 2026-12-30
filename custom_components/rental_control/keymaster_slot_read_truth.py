@@ -134,7 +134,7 @@ def evaluate_slot_reads(
         for item in managed
         if item.managed
         and item.slot not in skipped
-        and item.status is not SlotStatus.UNKNOWN
+        and not cycle_requests.is_unreadable(item)
     }
     empty = {
         item.slot
