@@ -228,8 +228,8 @@ class ObservedLock:
 class CycleObservation:
     """Physical slot state observed for one entry refresh cycle.
 
-    ``unreadable_slots`` is all managed slots the lock could not report,
-    including unreadable slots planned as pending-clear.  ``blocked_reason`` is diagnostic only and
+    ``unreadable_slots`` is all managed slots whose observed status is
+    ``SlotStatus.UNKNOWN``.  ``blocked_reason`` is diagnostic only and
     ``SlotStatus.FREE`` is known-empty, not unreadable. ``observed_codes``
     names one slot per code, while ``slot_codes`` holds the code each
     readable slot presents, even when several slots present one code.

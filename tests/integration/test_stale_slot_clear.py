@@ -32,9 +32,6 @@ from custom_components.rental_control.allocator.singleton import get_allocator
 from custom_components.rental_control.const import CONF_EXCLUDED_SLOTS
 from custom_components.rental_control.coordinator_helpers import code_allocation
 from custom_components.rental_control.coordinator_helpers import cycle_requests
-from custom_components.rental_control.coordinator_helpers.coordinator_reservation_shell import (  # noqa: E501
-    CoordinatorReservationMixin,
-)
 from custom_components.rental_control.coordinator_helpers.reissue import (
     CodeResolutionRequest,
 )
@@ -608,20 +605,6 @@ async def test_stale_pin_reimported_by_reset_is_cleared_after_a_failure(
     assert pending() == ["pending_clear"]
     assert _SLOT in coordinator.event_overrides._pending_clear_slots
     assert allocator._registry.code_for_identity(_REMOVED) == _STALE_CODE
-
-    # Keymaster may publish unconfirmed occupancy after the PIN clear; RC
-    # keeps retrying the clear rather than blocking on the unreadable slot.
-    lock.unreadable.add(_SLOT)
-    coordinator._slot_mappings = {}
-    observed = CoordinatorReservationMixin._observe_managed_slots(coordinator)
-    assert observed[0].status is SlotStatus.PENDING_CLEAR
-    plan = compute_desired_plan([], observed, 4, "next", datetime.now(UTC))
-    assert [(a.kind, a.slot) for a in plan.actions] == [(ActionKind.RETRY_CLEAR, _SLOT)]
-    allocation = cycle_requests.build_cycle_observation(
-        _RC_ENTRY_ID, _KM_ENTRY_ID, observed
-    )
-    assert allocation.unreadable_slots == {_SLOT}
-    lock.unreadable.discard(_SLOT)
 
     def sync() -> None:
         """Publish the PIN the lock reports, as a Keymaster refresh does."""

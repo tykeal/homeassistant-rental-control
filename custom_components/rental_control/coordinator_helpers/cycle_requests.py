@@ -80,22 +80,6 @@ def annotate_code_owners(
         )
 
 
-UNREADABLE_REASON = "unreadable"
-
-
-def is_unreadable(slot: ManagedSlot) -> bool:
-    """Return whether the lock could not report ``slot``'s contents.
-
-    A slot RC is clearing is planned as pending-clear even when it is
-    unreadable, but it stays unreadable for allocation so its code is
-    still reserved.
-    """
-    return slot.status is SlotStatus.UNKNOWN or (
-        slot.status is SlotStatus.PENDING_CLEAR
-        and slot.blocked_reason == UNREADABLE_REASON
-    )
-
-
 def build_cycle_observation(
     entry_id: str,
     lockname: str | None,
@@ -108,9 +92,8 @@ def build_cycle_observation(
     managed = [slot for slot in managed_slots if slot.managed]
     observed_codes: dict[str, int] = {}
     slot_codes: dict[int, str] = {}
-    unreadable = frozenset(slot.slot for slot in managed if is_unreadable(slot))
     for slot in managed:
-        if slot.actual_code is not None and slot.slot not in unreadable:
+        if slot.actual_code is not None and slot.status is not SlotStatus.UNKNOWN:
             observed_codes.setdefault(slot.actual_code, slot.slot)
             slot_codes[slot.slot] = slot.actual_code
     return CycleObservation(
@@ -118,7 +101,9 @@ def build_cycle_observation(
         lockname=lockname,
         managed_slots=frozenset(slot.slot for slot in managed),
         observed_codes=observed_codes,
-        unreadable_slots=unreadable,
+        unreadable_slots=frozenset(
+            slot.slot for slot in managed if slot.status is SlotStatus.UNKNOWN
+        ),
         keymaster_entry_id=keymaster_entry_id,
         keymaster_generation=keymaster_generation,
         slot_codes=slot_codes,
