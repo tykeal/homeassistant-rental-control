@@ -257,7 +257,7 @@ async def _resolve_clear_preflight(
             return self._operation_result_type(
                 kind="clear", slot=slot, unconfirmed=True
             )
-        self.release_pending_clear_slot(slot)
+        self.release_pending_clear_slot(slot, coordinator)
     return result
 
 

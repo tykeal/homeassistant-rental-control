@@ -6481,3 +6481,23 @@ class TestRequestObjectCompatibility:
             ):
                 continue
             assert "event_overrides_helpers" not in path.read_text()
+
+
+def test_confirmed_clear_resets_retries_and_dismisses_escalation() -> None:
+    """Confirming a pending clear ends its escalation."""
+    from custom_components.rental_control.event_overrides_helpers import shell_compat
+
+    overrides = EventOverrides(10, 3)
+    for _ in range(3):
+        overrides.record_retry_failure(10)
+    coordinator = MagicMock()
+
+    with patch.object(shell_compat, "async_dismiss") as dismiss:
+        overrides.release_pending_clear_slot(10, coordinator)
+        overrides.release_pending_clear_slot(10, coordinator)
+
+    dismiss.assert_called_once_with(
+        coordinator.hass, "rental_control_slot_10_clear_failure"
+    )
+    assert overrides._retry_counts[10] == 0
+    assert not overrides._escalated[10]
