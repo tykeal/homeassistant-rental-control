@@ -4,7 +4,7 @@
 
 name-template: "v$RESOLVED_VERSION"
 tag-template: "v$RESOLVED_VERSION"
-change-template: "- $TITLE @$AUTHOR (#$NUMBER)"
+pr-template: "- $PR_TITLE @$PR_AUTHOR (#$PR_NUMBER)"
 sort-direction: ascending
 categories:
   - title: "💥 Breaking Change 💥"
