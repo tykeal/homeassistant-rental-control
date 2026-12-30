@@ -1512,16 +1512,17 @@ class TestClearCodePostClearVerification:
         assert set_call.kwargs["service_data"] == {"value": ""}
         assert result.unconfirmed is True
         assert result.lingering_pin is True
-        coordinator.event_overrides.record_retry_failure.assert_not_called()
+        coordinator.event_overrides.record_retry_failure.assert_called_once_with(10)
 
         result = await async_fire_clear_code(coordinator, 10)
 
         assert result.confirmed is True
+        coordinator.event_overrides.record_retry_success.assert_called_once_with(10)
 
     async def test_clear_code_keeps_real_pin_unconfirmed(
         self,
     ) -> None:
-        """A PIN that survives the direct clear counts toward escalation."""
+        """Each reset that leaves a PIN behind counts toward escalation."""
         coordinator = MagicMock()
         coordinator.name = "Test Rental"
         coordinator.lockname = "front_door"

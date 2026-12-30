@@ -555,8 +555,9 @@ async def test_stale_pin_reimported_by_reset_is_cleared_after_a_failure(
     """A stale slot clears even though Keymaster's reset keeps its PIN.
 
     A failed clear and a PIN emptied while the lock still holds it both
-    stay pending with the code reserved; once the slot reads empty, the
-    next attempt confirms the clear.
+    stay pending with the code reserved and count toward escalation; once
+    the lock itself reports the slot empty, the next attempt confirms the
+    clear and resets the failure count.
     """
     from custom_components.rental_control import util
 
@@ -604,6 +605,21 @@ async def test_stale_pin_reimported_by_reset_is_cleared_after_a_failure(
     assert pending() == ["pending_clear"]
     assert allocator._registry.code_for_identity(_REMOVED) == _STALE_CODE
 
-    del lock.pins[_SLOT]
+    def sync() -> None:
+        """Publish the PIN the lock reports, as a Keymaster refresh does."""
+        hass.states.async_set(pin_entity, lock.pins.get(_SLOT, ""))
+
+    sync()
     third = await clear()
-    assert third.confirmed and calls == []
+    assert not third.confirmed and third.lingering_pin
+    assert calls == ["reset", "set_text"]
+    assert pending() == ["pending_clear"]
+    assert allocator._registry.code_for_identity(_REMOVED) == _STALE_CODE
+    assert coordinator.event_overrides._retry_counts[_SLOT] == 3
+
+    del lock.pins[_SLOT]
+    sync()
+    fourth = await clear()
+    assert fourth.confirmed
+    assert _SLOT not in coordinator.event_overrides._pending_clear_slots
+    assert coordinator.event_overrides._retry_counts[_SLOT] == 0

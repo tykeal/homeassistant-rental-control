@@ -139,7 +139,7 @@ async def test_pin_clear_requires_readable_local_empty_state(
         _pin_coordinator(states), _SLOT, "pin", _TEXT_DEPS, intent=cast(Any, intent)
     )
 
-    assert result == (unconfirmed, False, False)
+    assert result == (unconfirmed, False)
     assert intent.calls == []
 
 
@@ -164,7 +164,7 @@ async def test_pin_left_by_reset_is_cleared_but_not_confirmed(
     assert intent.calls == [
         (f"text.code_slots:{_SLOT}.pin", "set_value", {"value": ""})
     ]
-    assert result == (False, True, not clear_sticks)
+    assert result == (False, True)
     assert (states[_PIN_ENTITY] == "") is clear_sticks
 
 
@@ -173,7 +173,7 @@ async def test_missing_pin_state_is_not_clear_evidence(hass) -> None:
     result = await _classify_text_after_reset(
         SimpleNamespace(hass=hass, lockname="front"), _SLOT, "pin", _TEXT_DEPS
     )
-    assert result == (True, False, False)
+    assert result == (True, False)
 
 
 def test_native_none_and_unknown_token_are_clear_but_unavailable_is_not() -> None:

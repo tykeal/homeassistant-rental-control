@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING
 from typing import Any
 from typing import cast
 
+from homeassistant.components.persistent_notification import async_dismiss
+
 from ..const import DEFAULT_MAX_RETRY_CYCLES
 from ..keymaster_operations import VerifiedOperationRejected
 from ..util import is_cleared_keymaster_text_state
@@ -105,12 +107,21 @@ def get_actual_state(self, slot: int) -> dict[str, Any] | None:
     return cast("dict[str, Any] | None", self._actual_state_cache.get(slot))
 
 
-def release_pending_clear_slot(self, slot: int) -> None:
-    """Release a pending-clear fence after observing an empty slot."""
+def release_pending_clear_slot(self, slot: int, coordinator: Any = None) -> None:
+    """Release a pending-clear fence after observing an empty slot.
+
+    The clear has recovered, so its failure count resets and any
+    escalated clear-failure notification is dismissed.
+    """
     self._pending_clear_slots.pop(slot, None)
     self._pending_fences.pop(slot, None)
     self._clear_assignment(slot)
     self._clear_slot_error(slot)
+    was_escalated = self._escalated.get(slot, False)
+    record_retry_success(self, slot)
+    hass = getattr(coordinator, "hass", None)
+    if was_escalated and hass is not None:
+        async_dismiss(hass, f"rental_control_slot_{slot}_clear_failure")
 
 
 async def _slot_confirmed_empty(
@@ -191,7 +202,7 @@ async def _preflight_clear_result(
         return None
     if outcome["status"] == "confirmed":
         if intent is None:
-            self.release_pending_clear_slot(slot)
+            self.release_pending_clear_slot(slot, coordinator)
         return self._operation_result_type(kind="clear", slot=slot, confirmed=True)
     log_method = (
         self._logger.debug

@@ -207,16 +207,17 @@ async def _async_fire_clear_code_locked(
                 coordinator, slot, "clear", reset_error, deps
             )
         return OperationResult(kind="clear", slot=slot, unconfirmed=True)
-    unconfirmed, lingering_name, name_stuck = await _classify_text_after_reset(
+    unconfirmed, lingering_name = await _classify_text_after_reset(
         coordinator, slot, "name", deps, intent=verified_intent
     )
-    pin_unconfirmed, lingering_pin, pin_stuck = await _classify_text_after_reset(
+    pin_unconfirmed, lingering_pin = await _classify_text_after_reset(
         coordinator, slot, "pin", deps, intent=verified_intent
     )
     if reset_error is not None:
         # Empty local text cannot prove a failed reset cleared the lock.
         return _operation_failure_result(coordinator, slot, "clear", reset_error, deps)
-    if name_stuck or pin_stuck:
+    if lingering_name or lingering_pin:
+        # Each reset that leaves a value behind is one failed attempt.
         _record_command_failure(coordinator, slot, "clear", deps)
     return _finalize_clear_result(
         coordinator,
@@ -268,16 +269,16 @@ async def _classify_text_after_reset(
     deps,
     *,
     intent: VerifiedOperationIntent | None = None,
-) -> tuple[bool, bool, bool]:
-    """Return unconfirmed, lingering and stuck flags for a reset name or PIN.
+) -> tuple[bool, bool]:
+    """Return unconfirmed and lingering flags for a reset name or PIN.
 
     A readable value the reset left behind is cleared directly. Keymaster
     rebuilds a reset slot with no PIN and imports whatever code the lock
     still reports into it, so a reset alone can leave the PIN in place.
     Emptying that PIN makes Keymaster delete it from the lock, but only a
     later reset that leaves the PIN empty proves the lock no longer holds
-    it, so a PIN cleared here stays lingering. A value the direct clear
-    could not remove is reported stuck.
+    it, so a PIN the reset left behind always stays lingering, as does a
+    name the direct clear could not remove.
     """
     if intent is None:
         entity_id = f"{TEXT}.{coordinator.lockname}_code_slot_{slot}_{field}"
@@ -285,12 +286,12 @@ async def _classify_text_after_reset(
         try:
             entity_id = intent.entity_id(f"text.code_slots:{slot}.{field}")
         except VerifiedOperationRejected:
-            return True, False, False
+            return True, False
     state = coordinator.hass.states.get(entity_id)
     if state is None or deps.is_unreadable_text(state.state):
-        return True, False, False
+        return True, False
     if deps.is_cleared_text(state.state):
-        return False, False, False
+        return False, False
     deps.logger.warning(
         "Slot %d %s persisted after reset; clearing it directly", slot, field
     )
@@ -299,12 +300,13 @@ async def _classify_text_after_reset(
             coordinator, slot, field, entity_id, deps, intent=intent
         )
     except VerifiedOperationRejected:
-        return True, False, False
+        return True, False
+    if field == "pin":
+        return False, True
     state = coordinator.hass.states.get(entity_id)
     if state is None or deps.is_unreadable_text(state.state):
-        return True, False, False
-    stuck = not deps.is_cleared_text(state.state)
-    return False, field == "pin" or stuck, stuck
+        return True, False
+    return False, not deps.is_cleared_text(state.state)
 
 
 def _finalize_clear_result(
