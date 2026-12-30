@@ -115,7 +115,7 @@ async def test_verified_empty_slot_reads_as_free(
     assert managed_slot.actual_code is None
     assert managed_slot.actual_start is None
     assert observation.unreadable_slots == frozenset()
-    assert adoption_gate.evaluate(observation, [], [managed_slot]).complete
+    assert adoption_gate.evaluate(observation).complete
 
     caplog.set_level(logging.WARNING)
     unreadable_slots.report_unreadable_slots(
@@ -160,7 +160,7 @@ async def test_verified_nonlive_slot_text_stays_unreadable(
 
     assert managed_slot.status is SlotStatus.UNKNOWN
     assert observation.unreadable_slots == frozenset({_SLOT})
-    gate = adoption_gate.evaluate(observation, [], [managed_slot])
+    gate = adoption_gate.evaluate(observation)
     assert not gate.complete
     assert gate.unreadable_slots == frozenset({_SLOT})
 
@@ -331,7 +331,7 @@ async def test_verified_masked_keymaster_slot_is_unreadable(
         return
     assert managed_slot.status is SlotStatus.UNKNOWN
     assert observation.unreadable_slots == frozenset({_SLOT})
-    assert not adoption_gate.evaluate(observation, [], [managed_slot]).complete
+    assert not adoption_gate.evaluate(observation).complete
 
     events: list[dict[str, Any]] = []
     await _register_recording_services(hass, store, entity_ids, events)

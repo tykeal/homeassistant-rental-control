@@ -516,3 +516,111 @@ async def test_slots_outside_the_managed_range_are_never_cleared(
     assert allocator._registry.code_for_identity("kept-code") == "2604"
     assert allocator._registry.code_for_identity(_REMOVED) == _STALE_CODE
     assert store.loaded_result.data["pending_fences"] == []
+
+
+def _reimporting_keymaster(
+    hass, entity_ids: dict[str, str], lock: _Lock, calls: list[str]
+) -> list[bool]:
+    """Register a Keymaster whose reset re-imports the PIN the lock reports.
+
+    Keymaster rebuilds a reset slot with no PIN and imports the lock's
+    usercode into it. An empty PIN text is recorded locally while the lock
+    delete is still pending, unless the returned switch makes it fail.
+    """
+    failing = [False]
+    pin_entity = entity_ids[f"text.code_slots:{_SLOT}.pin"]
+
+    async def reset(call) -> None:
+        """Blank the name and re-import whatever PIN the lock reports."""
+        calls.append("reset")
+        hass.states.async_set(entity_ids[f"text.code_slots:{_SLOT}.name"], "")
+        hass.states.async_set(pin_entity, lock.pins.get(_SLOT, ""))
+
+    async def set_text(call) -> None:
+        """Record the text locally, as Keymaster's text entity does."""
+        calls.append("set_text")
+        if failing[0]:
+            raise RuntimeError("lock busy")
+        hass.states.async_set(call.data["entity_id"], call.data["value"])
+
+    hass.services.async_register("button", "press", reset)
+    hass.services.async_register("text", "set_value", set_text)
+    return failing
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_stale_pin_reimported_by_reset_is_cleared_after_a_failure(
+    hass, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stale slot clears even though Keymaster's reset keeps its PIN.
+
+    A failed clear and a PIN emptied while the lock still holds it both
+    stay pending with the code reserved and count toward escalation; once
+    the lock itself reports the slot empty, the next attempt confirms the
+    clear and resets the failure count.
+    """
+    from custom_components.rental_control import util
+
+    coordinator, store, allocator, lock, entity_ids = await _setup(
+        hass, tmp_path, [(_STALE_CODE, _owner(_REMOVED, _SLOT))]
+    )
+    lock.pins[_SLOT] = _STALE_CODE
+    pin_entity = entity_ids[f"text.code_slots:{_SLOT}.pin"]
+    hass.states.async_set(pin_entity, _STALE_CODE)
+    original_deps = util._keymaster_deps
+
+    async def immediate_sleep(_delay: float) -> None:
+        """Skip Keymaster settle delays."""
+
+    monkeypatch.setattr(
+        util, "_keymaster_deps", lambda: replace(original_deps(), sleep=immediate_sleep)
+    )
+    calls: list[str] = []
+    failing = _reimporting_keymaster(hass, entity_ids, lock, calls)
+
+    async def clear() -> Any:
+        """Run one expired clear of the stale slot."""
+        calls.clear()
+        return await coordinator.event_overrides._apply_clear(
+            coordinator, _SLOT, preflight_read=True, expired=True
+        )
+
+    def pending() -> list[str]:
+        """Return the pending fence types."""
+        return [
+            fence["fence_type"] for fence in store.loaded_result.data["pending_fences"]
+        ]
+
+    failing[0] = True
+    first = await clear()
+    assert not first.confirmed
+    assert hass.states.get(pin_entity).state == _STALE_CODE
+    assert pending() == ["pending_clear"]
+
+    failing[0] = False
+    second = await clear()
+    assert not second.confirmed and second.lingering_pin
+    assert calls == ["reset", "set_text"]
+    assert hass.states.get(pin_entity).state == ""
+    assert pending() == ["pending_clear"]
+    assert _SLOT in coordinator.event_overrides._pending_clear_slots
+    assert allocator._registry.code_for_identity(_REMOVED) == _STALE_CODE
+
+    def sync() -> None:
+        """Publish the PIN the lock reports, as a Keymaster refresh does."""
+        hass.states.async_set(pin_entity, lock.pins.get(_SLOT, ""))
+
+    sync()
+    third = await clear()
+    assert not third.confirmed and third.lingering_pin
+    assert calls == ["reset", "set_text"]
+    assert pending() == ["pending_clear"]
+    assert allocator._registry.code_for_identity(_REMOVED) == _STALE_CODE
+    assert coordinator.event_overrides._retry_counts[_SLOT] == 3
+
+    del lock.pins[_SLOT]
+    sync()
+    fourth = await clear()
+    assert fourth.confirmed
+    assert _SLOT not in coordinator.event_overrides._pending_clear_slots
+    assert coordinator.event_overrides._retry_counts[_SLOT] == 0

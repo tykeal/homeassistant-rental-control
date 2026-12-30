@@ -35,7 +35,7 @@ _PROJECTED_FIELDS = (
     "_registry_missing",
     "_pending_adoption",
     "_adopted_locks",
-    "_read_pending_locks",
+    "_read_locks",
     "_pending_adoption_slots",
     "_readoption_barriers",
     "_gate_deadline",

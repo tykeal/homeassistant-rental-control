@@ -193,6 +193,24 @@ async def _wait_for_match(ctx: _WaitContext, deps: KeymasterServiceDeps) -> bool
         unsub()
 
 
+def record_command_failure(
+    coordinator, slot: int, kind: str, deps: KeymasterServiceDeps
+) -> None:
+    """Count one failed lock command and notify once retries run out."""
+    if not coordinator.event_overrides.record_retry_failure(slot):
+        return
+    notification_id = f"rental_control_slot_{slot}_failure"
+    if kind == "clear":
+        notification_id = f"rental_control_slot_{slot}_clear_failure"
+    deps.create_notification(
+        coordinator.hass,
+        f"Slot {slot} {kind.replace('_times', '')} command failed after repeated "
+        f"retries. Manual intervention may be required.",
+        title="Rental Control: Lock Command Failure",
+        notification_id=notification_id,
+    )
+
+
 def operation_failure_result(
     coordinator, slot: int, kind: str, _exc: Exception, deps: KeymasterServiceDeps
 ) -> OperationResult:
@@ -206,18 +224,7 @@ def operation_failure_result(
         capability,
         slot,
     )
-    escalated = coordinator.event_overrides.record_retry_failure(slot)
-    if escalated:
-        notification_id = f"rental_control_slot_{slot}_failure"
-        if kind == "clear":
-            notification_id = f"rental_control_slot_{slot}_clear_failure"
-        deps.create_notification(
-            coordinator.hass,
-            f"Slot {slot} {kind.replace('_times', '')} command failed after repeated "
-            f"retries. Manual intervention may be required.",
-            title="Rental Control: Lock Command Failure",
-            notification_id=notification_id,
-        )
+    record_command_failure(coordinator, slot, kind, deps)
     return OperationResult(
         kind=kind,
         slot=slot,
@@ -379,14 +386,20 @@ async def enable_slot(
     await run_gathered(coro, deps)
 
 
-async def force_clear_name(
-    coordinator, slot: int, name_entity: str, deps, *, intent=None
+async def force_clear_text(
+    coordinator, slot: int, field: str, entity_id: str, deps, *, intent=None
 ) -> None:
-    """Force-clear a readable lingering Keymaster name entity."""
+    """Force-clear a readable lingering Keymaster slot ``name`` or ``pin``.
+
+    Clearing the PIN text is Keymaster's own clear-PIN path: it records
+    the slot's PIN as empty, so a lock that still reports the old code
+    cannot be re-imported as the slot's PIN, and Keymaster keeps retrying
+    the deletion at the lock for the now disabled slot.
+    """
     try:
         if intent is not None:
             await intent.async_call(
-                f"text.code_slots:{slot}.name",
+                f"text.code_slots:{slot}.{field}",
                 "set_value",
                 {"value": ""},
             )
@@ -395,7 +408,7 @@ async def force_clear_name(
         await coordinator.hass.services.async_call(
             domain=TEXT,
             service="set_value",
-            target={"entity_id": name_entity},
+            target={"entity_id": entity_id},
             service_data={"value": ""},
             blocking=True,
         )
@@ -404,7 +417,7 @@ async def force_clear_name(
     except VerifiedOperationRejected:
         raise
     except Exception:
-        deps.logger.warning("Failed to clear the Keymaster name for slot %d", slot)
+        deps.logger.warning("Failed to clear the Keymaster %s for slot %d", field, slot)
 
 
 def _require_legacy_address(coordinator: Any) -> None:

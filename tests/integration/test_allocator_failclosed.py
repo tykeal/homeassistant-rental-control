@@ -50,15 +50,15 @@ async def test_adoption_hold_scopes_other_entries_after_complete_read(
 
     assert recovery.adoption_blocks(allocator, "entry-calendar")
 
-    allocator._read_pending_locks["entry-lock"] = (
+    allocator._read_locks["entry-lock"] = (
         ObservedLock("front", frozenset({1})),
-        frozenset({"2468"}),
+        {1: "2468"},
         frozenset(),
     )
 
     assert recovery.adoption_blocks(allocator, "entry-lock")
     assert not recovery.adoption_blocks(allocator, "entry-calendar")
-    assert recovery.pending_lock_codes(allocator) == frozenset({"2468"})
+    assert recovery.unrecorded_lock_codes(allocator) == frozenset({"2468"})
 
 
 @pytest.mark.asyncio

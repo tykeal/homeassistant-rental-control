@@ -196,7 +196,7 @@ async def _release_confirmed_clears(
             if slot in overrides._pending_clear_slots and not (
                 overrides._slot_operations_pending.get(slot)
             ):
-                overrides.release_pending_clear_slot(slot)
+                overrides.release_pending_clear_slot(slot, coordinator)
 
 
 def _stale_fences(

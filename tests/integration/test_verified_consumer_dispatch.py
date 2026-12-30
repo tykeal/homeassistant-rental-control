@@ -1284,7 +1284,11 @@ async def _register_recording_services(
     *,
     reset_clears_state: bool = True,
 ):
-    """Register local HA services that record target identity and durable state."""
+    """Register local HA services that record target identity and durable state.
+
+    ``reset_clears_state=False`` models a Keymaster that leaves the local
+    name and PIN in place, whether cleared by reset or by empty text.
+    """
 
     def service_handler(domain: str, service: str):
         """Create a recorder for one synthetic Home Assistant service."""
@@ -1306,7 +1310,8 @@ async def _register_recording_services(
                 }
             )
             if domain == "text":
-                hass.states.async_set(entity_id, call.data["value"])
+                if call.data["value"] or reset_clears_state:
+                    hass.states.async_set(entity_id, call.data["value"])
             elif domain == "switch":
                 hass.states.async_set(
                     entity_id, "on" if service == "turn_on" else "off"

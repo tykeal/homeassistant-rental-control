@@ -243,27 +243,23 @@ exclude it with the slot exclusion action described below.
 
 ### When the Integration Withholds Issuance
 
-An unreadable slot is not the only thing that can stop issuance. A readable
-managed slot holding a code that matches no current reservation also fails the
-gate closed, because the integration will not issue codes while it cannot
-account for a code already on the lock.
+Only a managed slot the integration cannot read withholds issuance. A readable
+managed slot holding a code that matches no current reservation never does: the
+integration clears that slot on the next refresh and keeps its code reserved,
+withholding it from every guest of every entry, until a later read shows it gone.
+Every other slot, and every other entry on the lock, keeps issuing codes. If
+Keymaster's reset leaves the PIN in place, the integration clears the PIN
+directly and retries on every refresh until the slot reads empty.
 
 Whenever the integration withholds issuance, it logs a single warning naming
-the config entry, the lock, every slot holding the gate shut, and the reason for
-each slot — `unreadable` or `holds a code that matches no current reservation`.
+the config entry, the lock, and every unreadable slot holding the gate shut.
 The warning repeats only when the set of blocking slots changes, and an
 informational line records the moment that entry's gate reopens. Issuance then
 resumes on the next refresh, unless another entry has yet to finish its first
 adoption cycle. Until every entry has adopted once, no entry issues codes
 while any of those entries still has a managed slot that the integration has
 not read, because all entries share one door code space and that slot could
-hold any code. Once the integration has read every slot of an entry that still
-holds an unmatched code, that entry withholds codes only for itself; the other entries resume
-issuing, and none of them receives a code read from its lock.
-
-An unmatched code usually belongs to a booking that has gone away, and clears
-itself once Keymaster finishes clearing the slot. If it persists, clear that
-code at the lock.
+hold any code.
 
 When the integration cannot verify the shared registry history, it enters
 protective-unknown mode. It preserves available registry and recovery evidence and withholds new

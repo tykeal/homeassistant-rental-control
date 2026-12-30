@@ -140,7 +140,7 @@ async def _apply_expired_clear(
             # The slot may have been written while the lock was awaited.
             settled = reset.observed_empty() and in_managed_range(coordinator, slot)
             if settled:
-                self.release_pending_clear_slot(slot)
+                self.release_pending_clear_slot(slot, coordinator)
         if settled:
             report_set_refusal(self, coordinator, slot, None, "clear")
             return self._operation_result_type(kind="clear", slot=slot, confirmed=True)
@@ -257,7 +257,7 @@ async def _resolve_clear_preflight(
             return self._operation_result_type(
                 kind="clear", slot=slot, unconfirmed=True
             )
-        self.release_pending_clear_slot(slot)
+        self.release_pending_clear_slot(slot, coordinator)
     return result
 
 

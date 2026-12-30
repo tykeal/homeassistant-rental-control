@@ -113,7 +113,7 @@ def allocate_request(
         request.preferred_code,
         request.code_length,
         request.identity_key,
-        exclude=recovery.pending_lock_codes(allocator),
+        exclude=recovery.unrecorded_lock_codes(allocator),
     )
     if continuity and origin is not AllocationOrigin.PREFERRED:
         _LOGGER.warning(

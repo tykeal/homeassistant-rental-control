@@ -58,7 +58,7 @@ def _allocator(*, required: bool = True):
         _store=SimpleNamespace(async_save=lambda _registry: None),
         _pending_adoption=set(),
         _adopted_locks={},
-        _read_pending_locks={},
+        _read_locks={},
         _pending_adoption_slots={},
         _gate_deadline=0.0,
         _gate_warning_sent=False,

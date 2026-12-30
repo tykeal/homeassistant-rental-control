@@ -8,7 +8,6 @@ from copy import deepcopy
 from dataclasses import replace
 from typing import Any
 
-from ..coordinator_helpers import adoption_gate
 from ..coordinator_helpers import cycle_requests
 from ..coordinator_helpers import keymaster_observation
 from ..coordinator_helpers import physical_remap
@@ -16,6 +15,7 @@ from ..coordinator_helpers import reissue as coordinator_reissue
 from ..coordinator_helpers import reservations as reservations_helper
 from ..coordinator_helpers import slot_exclusions
 from . import issuance
+from . import issuance_observation
 from . import recovery
 from . import reissue_state
 from .models import ReissueOutcome
@@ -40,7 +40,9 @@ def preview_reissue(allocator: Any, request: ReissuePreviewRequest) -> ReissuePr
         request.preferred_code,
         request.code_length,
         request.identity_key,
-        exclude=frozenset(replaced_codes) | recovery.pending_lock_codes(allocator),
+        exclude=frozenset(replaced_codes)
+        | request.lock_codes
+        | recovery.unrecorded_lock_codes(allocator),
     )
     if code is None or origin is None:
         return ReissuePreview(reason="exhausted", replaced_code_ref=replaced_ref)
@@ -108,22 +110,28 @@ async def preview_request_and_result(
         return request, ReissuePreview(reason="recovery_fail_closed")
     if target.identity_key is not None and request.preferred_code is None:
         return request, ReissuePreview(reason="no_existing_allocation")
-    observation = cycle_requests.build_cycle_observation(
-        target.entry_id,
-        target.lockname,
-        observed_slots,
-        **_observation_identity(coordinator.hass, target.entry_id),
+    observation = replace(
+        cycle_requests.build_cycle_observation(
+            target.entry_id,
+            target.lockname,
+            observed_slots,
+            **_observation_identity(coordinator.hass, target.entry_id),
+        ),
+        pending_clear_slots=_pending_clear_slots(coordinator),
     )
     excluded = frozenset(slot_exclusions.load(coordinator.hass, target.entry_id))
-    if observation.unreadable_slots - excluded:
+    # Mirror the refresh's gate so the preview never promises what it withholds.
+    if issuance_observation.blocking_slots(allocator, observation, excluded):
         return request, ReissuePreview(reason="unaccounted_slots")
-    if issuance.unaccounted_slots(allocator, observation, excluded=excluded):
-        return request, ReissuePreview(reason="unaccounted_slots")
-    if not _adoption_would_complete(
-        coordinator, target, observed_slots, observation, excluded=excluded
-    ):
-        return request, ReissuePreview(reason="adoption_pending")
+    # Codes on the lock now are reserved by the refresh, so never preview one.
+    request = replace(request, lock_codes=frozenset(observation.slot_codes.values()))
     return request, await allocator.async_preview_reissue(request)
+
+
+def _pending_clear_slots(coordinator: Any) -> frozenset[int]:
+    """Return the slots the coordinator is still clearing."""
+    overrides = getattr(coordinator, "event_overrides", None)
+    return frozenset(getattr(overrides, "_pending_clear_slots", ()))
 
 
 def build_preview_request(
@@ -156,37 +164,6 @@ def build_preview_request(
         lockname=target.lockname,
         slot=target.slot,
         observed_code=observed_code,
-    )
-
-
-def _adoption_would_complete(
-    coordinator: Any,
-    target: coordinator_reissue.ReissueTarget,
-    observed_slots: list[Any],
-    observation: Any,
-    *,
-    excluded: frozenset[int] = frozenset(),
-) -> bool:
-    """Return whether preview state would pass the cycle adoption gate."""
-    if target.lockname is None:
-        return True
-    suppression = coordinator_reissue.ReissueSuppression(
-        frozenset({target.identity_key}) if target.identity_key else frozenset(),
-        frozenset({target.slot})
-        if target.identity_key is None and target.slot
-        else frozenset(),
-    )
-    reservations = preview_reservations(coordinator, target, observed_slots)
-    adoptions = cycle_requests.build_adoption_requests(
-        target.entry_id,
-        target.lockname,
-        coordinator.code_length,
-        observed_slots,
-        reservations,
-        suppression,
-    )
-    return adoption_gate.is_complete(
-        observation, adoptions, observed_slots, suppression, excluded=excluded
     )
 
 

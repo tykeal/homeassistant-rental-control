@@ -14,6 +14,7 @@ from homeassistant.components.persistent_notification import async_create
 from ..allocator import code_origin
 from ..allocator import entry_info
 from ..allocator import get_allocator
+from ..allocator import issuance_observation
 from ..allocator.models import CycleObservation
 from ..allocator.models import CycleRequest
 from ..allocator.models import CycleResult
@@ -62,6 +63,7 @@ async def async_resolve_codes(
         request.managed_slots,
         **_observation_identity(request),
     )
+    observation = replace(observation, pending_clear_slots=request.pending_clear_slots)
     request = _with_revalidated_exclusions(request, observation)
     allocator = get_allocator(request.hass)
     if allocator is None:
@@ -69,11 +71,15 @@ async def async_resolve_codes(
         return CodeResolutionResult(observation, (), consumed_target_keys)
     _annotate_owners(request, allocator)
     request = _guard_and_rotate(request, allocator)
+    # Unreadable slots whose code is not known; only these shut the gate.
+    blocking = issuance_observation.blocking_slots(
+        allocator, observation, request.excluded_slots
+    )
     result = await allocator.async_resolve_cycle(
-        _gated_cycle_request(request, observation)
+        _gated_cycle_request(request, observation, blocking)
     )
     _annotate_owners(request, allocator)
-    _record_cycle_outcome(request, observation, allocator, result)
+    _record_cycle_outcome(request, observation, allocator, result, blocking)
     if getattr(result, "blocked_detail", None) == "slot_operation_busy":
         # No state was committed. Re-read the same target on the next refresh
         # rather than consuming its directive while another slot write runs.
@@ -151,9 +157,15 @@ def _guard_and_rotate(
 
 
 def _gated_cycle_request(
-    request: CodeResolutionRequest, observation: CycleObservation
+    request: CodeResolutionRequest,
+    observation: CycleObservation,
+    blocking: frozenset[int],
 ) -> CycleRequest:
-    """Build the allocator cycle request, allocating only past the gate."""
+    """Build the allocator cycle request, allocating only past the gate.
+
+    Only an unreadable slot whose code the allocator does not know shuts
+    the gate; a known code stays reserved instead.
+    """
     entry_id = request.entry_id
     lockname = request.lockname
     adoptions = cycle_requests.build_adoption_requests(
@@ -165,11 +177,7 @@ def _gated_cycle_request(
         request.suppression,
     )
     gate_status = adoption_gate.evaluate(
-        observation,
-        adoptions,
-        request.managed_slots,
-        request.suppression,
-        excluded=request.excluded_slots,
+        observation, excluded=observation.unreadable_slots - blocking
     )
     adoption_gate.report(entry_id, _lock_label(request), gate_status)
     allocations = (
@@ -201,17 +209,12 @@ def _record_cycle_outcome(
     observation: CycleObservation,
     allocator: Any,
     result: CycleResult,
+    blocking: frozenset[int],
 ) -> None:
     """Apply the cycle result to reservations and report what it withheld."""
     entry_id = request.entry_id
     reservations = request.reservations
-    withheld_cycles.report(
-        request.hass,
-        allocator,
-        entry_id,
-        result,
-        observation.unreadable_slots - request.excluded_slots,
-    )
+    withheld_cycles.report(request.hass, allocator, entry_id, result, blocking)
     cycle_results.apply_adoption_results(allocator, entry_id, reservations, result)
     unreadable_slots.report_unaccounted_slots(
         _LOGGER, entry_id, _lock_label(request), result.unaccounted_slots
@@ -220,7 +223,7 @@ def _record_cycle_outcome(
         request.hass,
         entry_id,
         _lock_label(request),
-        sorted(observation.unreadable_slots - request.excluded_slots),
+        sorted(blocking),
     )
     if cycle_results.apply_allocation_results(
         allocator, entry_id, reservations, result

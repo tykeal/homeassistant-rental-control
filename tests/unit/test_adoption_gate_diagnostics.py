@@ -26,7 +26,7 @@ _WITHHOLDING = "is withholding ALL door code issuance"
 
 def _reservation(identity_key: str = "identity-a", code: str = "9999") -> Reservation:
     """Build a reservation for adoption gate tests."""
-    start = datetime(2026, 9, 17, 16, tzinfo=dt_util.UTC)
+    start = datetime(2099, 9, 17, 16, tzinfo=dt_util.UTC)
     end = start + timedelta(days=3)
     return Reservation(
         identity_key=identity_key,
@@ -43,7 +43,7 @@ def _reservation(identity_key: str = "identity-a", code: str = "9999") -> Reserv
 
 def _coded_slot(slot: int, code: str, name: str = "RC Test Guest") -> ManagedSlot:
     """Build a readable occupied managed slot."""
-    start = datetime(2026, 9, 17, 16, tzinfo=dt_util.UTC)
+    start = datetime(2099, 9, 17, 16, tzinfo=dt_util.UTC)
     end = start + timedelta(days=3)
     return ManagedSlot(
         slot=slot,
@@ -89,19 +89,25 @@ async def _resolve(
     return allocator
 
 
-async def test_unmatched_coded_slot_warns_and_names_the_slot(
+async def test_unmatched_coded_slot_never_withholds_issuance(
     monkeypatch: Any,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A code matching no reservation is reported, not silently withheld."""
+    """A stale code matching no reservation is cleared, not a gate.
+
+    The reconciler plans its clear and the allocator keeps the code reserved
+    until it is gone, so the entry's other guests still receive codes.
+    """
     caplog.set_level(logging.WARNING)
 
-    allocator = await _resolve(monkeypatch, [_coded_slot(7, "2222")], [])
+    free = ManagedSlot(slot=8, managed=True, status=SlotStatus.FREE)
+    allocator = await _resolve(
+        monkeypatch, [_coded_slot(7, "2222", ""), free], [_reservation(code="1111")]
+    )
 
-    assert allocator.calls == []
-    assert _WITHHOLDING in caplog.text
-    assert "slot 7 holds a code that matches no current reservation" in caplog.text
-    assert "No door codes will be created or updated" in caplog.text
+    assert "allocate:identity-a" in allocator.calls
+    assert allocator.requests[-1].adoption_complete
+    assert _WITHHOLDING not in caplog.text
 
 
 async def test_unreadable_slot_warns_with_its_own_reason(
@@ -138,12 +144,12 @@ async def test_repeated_cycles_warn_once_per_condition(
     """A standing condition does not re-warn on every refresh cycle."""
     caplog.set_level(logging.WARNING)
 
-    await _resolve(monkeypatch, [_coded_slot(7, "2222")], [])
-    await _resolve(monkeypatch, [_coded_slot(7, "2222")], [])
+    await _resolve(monkeypatch, [_unreadable_slot(7)], [])
+    await _resolve(monkeypatch, [_unreadable_slot(7)], [])
 
     assert caplog.text.count(_WITHHOLDING) == 1
 
-    await _resolve(monkeypatch, [_coded_slot(7, "2222"), _coded_slot(8, "3333")], [])
+    await _resolve(monkeypatch, [_unreadable_slot(7), _unreadable_slot(8)], [])
 
     assert caplog.text.count(_WITHHOLDING) == 2
 
@@ -154,7 +160,7 @@ async def test_recovered_gate_reports_a_reopened_gate(
 ) -> None:
     """Reopening the entry's own gate is logged, and re-warns if it shuts."""
     caplog.set_level(logging.INFO)
-    await _resolve(monkeypatch, [_coded_slot(7, "2222")], [])
+    await _resolve(monkeypatch, [_unreadable_slot(7)], [])
 
     reservation = _reservation(code="1111")
     await _resolve(monkeypatch, [_coded_slot(1, "2222")], [reservation])
@@ -162,7 +168,7 @@ async def test_recovered_gate_reports_a_reopened_gate(
     assert "its adoption gate reopened" in caplog.text
 
     caplog.clear()
-    await _resolve(monkeypatch, [_coded_slot(7, "2222")], [])
+    await _resolve(monkeypatch, [_unreadable_slot(7)], [])
 
     assert caplog.text.count(_WITHHOLDING) == 1
 
@@ -173,7 +179,7 @@ def test_forget_entry_drops_the_throttle_state(
     """Unloading an entry lets a returning condition report again."""
     caplog.set_level(logging.WARNING)
     status = adoption_gate.AdoptionGateStatus(
-        complete=False, unmatched_slots=frozenset({7})
+        complete=False, unreadable_slots=frozenset({7})
     )
 
     adoption_gate.report("entry-a", "front", status)

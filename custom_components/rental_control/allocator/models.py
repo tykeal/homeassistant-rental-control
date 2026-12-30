@@ -196,6 +196,7 @@ class ReissuePreviewRequest:
     lockname: str | None
     slot: int | None
     observed_code: str | None = None
+    lock_codes: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -232,6 +233,7 @@ class CycleObservation:
     ``SlotStatus.FREE`` is known-empty, not unreadable. ``observed_codes``
     names one slot per code, while ``slot_codes`` holds the code each
     readable slot presents, even when several slots present one code.
+    ``pending_clear_slots`` are slots RC is still clearing.
     """
 
     entry_id: str
@@ -242,6 +244,7 @@ class CycleObservation:
     keymaster_entry_id: str | None = None
     keymaster_generation: int | None = None
     slot_codes: dict[int, str] = field(default_factory=dict)
+    pending_clear_slots: frozenset[int] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)

@@ -126,7 +126,7 @@ async def _assert_unreadable(
     lifecycle, managed_slot, observation = await _observe(hass)
     assert managed_slot.status is SlotStatus.UNKNOWN
     assert observation.unreadable_slots == frozenset({_SLOT})
-    assert not adoption_gate.evaluate(observation, [], [managed_slot]).complete
+    assert not adoption_gate.evaluate(observation).complete
     fresh = resolve_capability(
         hass, _KM_ENTRY_ID, _PIN_KEY, generation=lifecycle.generation
     )
@@ -140,7 +140,7 @@ async def _assert_free(hass) -> None:
     _lifecycle, managed_slot, observation = await _observe(hass)
     assert managed_slot.status is SlotStatus.FREE
     assert observation.unreadable_slots == frozenset()
-    assert adoption_gate.evaluate(observation, [], [managed_slot]).complete
+    assert adoption_gate.evaluate(observation).complete
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")

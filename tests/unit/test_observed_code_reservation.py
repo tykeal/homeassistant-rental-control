@@ -168,7 +168,6 @@ def test_rotation_pending_slot_reserves_its_observed_code() -> None:
     )
 
     assert list(requests) == []
-    assert requests.suppressed_slots == {1}
     assert [
         (item.code, item.code_length, item.slot)
         for item in requests.observed_reservations
@@ -188,7 +187,6 @@ def test_non_decimal_invalid_code_slot_reserves_nothing() -> None:
         ),
     )
 
-    assert requests.suppressed_slots == {1}
     assert requests.observed_reservations == []
 
 
@@ -211,7 +209,6 @@ def test_wrong_length_invalid_code_slot_is_reserved() -> None:
     )
 
     assert list(requests) == []
-    assert requests.suppressed_slots == {1}
     assert [
         (item.code, item.code_length, item.slot)
         for item in requests.observed_reservations

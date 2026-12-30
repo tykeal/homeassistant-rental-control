@@ -32,12 +32,11 @@ class ReissueSuppression:
 
 
 class AdoptionRequests(list[AdoptionRequest]):
-    """Adoption requests plus skipped slots accounted by suppression."""
+    """Adoption requests plus the observed codes of skipped slots."""
 
     def __init__(self) -> None:
-        """Initialize the request list, suppressed slots and reservations."""
+        """Initialize the request list and observed-code reservations."""
         super().__init__()
-        self.suppressed_slots: set[int] = set()
         self.observed_reservations: list[AdoptionRequest] = []
 
 
@@ -84,6 +83,7 @@ class CodeResolutionRequest:
     forced_reissues: tuple[ForcedReissueDirective, ...] = ()
     excluded_slots: frozenset[int] = frozenset()
     lock_label: str | None = None
+    pending_clear_slots: frozenset[int] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)

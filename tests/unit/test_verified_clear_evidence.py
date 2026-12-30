@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any
+from typing import cast
 
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.const import STATE_UNKNOWN
@@ -22,7 +24,7 @@ from custom_components.rental_control.allocator.release_guard import (
 from custom_components.rental_control.helpers import is_cleared_keymaster_text_state
 from custom_components.rental_control.helpers import is_unreadable_keymaster_text_state
 from custom_components.rental_control.keymaster_services import (
-    _classify_pin_after_reset,
+    _classify_text_after_reset,
 )
 
 _ENTRY = "clear-evidence-entry"
@@ -72,51 +74,104 @@ def _observation(
     )
 
 
-@pytest.mark.parametrize(
-    ("state", "unconfirmed", "lingering"),
-    [
-        ("", False, False),
-        ("   ", False, False),
-        ("None", False, False),
-        (STATE_UNKNOWN, False, False),
-        (STATE_UNAVAILABLE, True, False),
-        ("5731", False, True),
-    ],
+class _PinIntent:
+    """Verified intent stand-in whose PIN clear behaves like Keymaster's."""
+
+    def __init__(self, states: dict[str, str], *, clear_sticks: bool) -> None:
+        """Hold the published states and whether a direct clear takes effect."""
+        self.states = states
+        self.clear_sticks = clear_sticks
+        self.calls: list[tuple[str, str, dict[str, str]]] = []
+
+    def entity_id(self, key: str) -> str:
+        """Resolve a Keymaster key to the published PIN entity."""
+        return _PIN_ENTITY if key == f"text.code_slots:{_SLOT}.pin" else key
+
+    async def async_call(self, key: str, service: str, data: dict[str, str]) -> None:
+        """Record the call and publish the PIN Keymaster would now hold."""
+        self.calls.append((key, service, data))
+        if self.clear_sticks:
+            self.states[_PIN_ENTITY] = data["value"]
+
+
+_PIN_ENTITY = f"text.front_code_slot_{_SLOT}_pin"
+_TEXT_DEPS = SimpleNamespace(
+    is_unreadable_text=is_unreadable_keymaster_text_state,
+    is_cleared_text=is_cleared_keymaster_text_state,
+    logger=SimpleNamespace(warning=lambda *_a, **_k: None),
 )
-def test_pin_clear_requires_readable_local_empty_state(
-    state: str, unconfirmed: bool, lingering: bool
-) -> None:
-    """Local empty representations are accepted while unavailable is not."""
-    entity_id = f"text.front_code_slot_{_SLOT}_pin"
-    coordinator = SimpleNamespace(
+
+
+def _pin_coordinator(states: dict[str, str]) -> SimpleNamespace:
+    """Build a coordinator stand-in that reads PIN state from ``states``."""
+    return SimpleNamespace(
         hass=SimpleNamespace(
             states=SimpleNamespace(
                 get=lambda requested: (
-                    SimpleNamespace(state=state) if requested == entity_id else None
+                    SimpleNamespace(state=states[requested])
+                    if requested in states
+                    else None
                 )
             )
         ),
         lockname="front",
     )
-    deps = SimpleNamespace(
-        is_unreadable_text=is_unreadable_keymaster_text_state,
-        is_cleared_text=is_cleared_keymaster_text_state,
+
+
+@pytest.mark.parametrize(
+    ("state", "unconfirmed"),
+    [
+        ("", False),
+        ("   ", False),
+        ("None", False),
+        (STATE_UNKNOWN, False),
+        (STATE_UNAVAILABLE, True),
+    ],
+)
+async def test_pin_clear_requires_readable_local_empty_state(
+    state: str, unconfirmed: bool
+) -> None:
+    """Local empty representations are accepted while unavailable is not."""
+    states = {_PIN_ENTITY: state}
+    intent = _PinIntent(states, clear_sticks=True)
+
+    result = await _classify_text_after_reset(
+        _pin_coordinator(states), _SLOT, "pin", _TEXT_DEPS, intent=cast(Any, intent)
     )
 
-    result = _classify_pin_after_reset(coordinator, _SLOT, deps)
+    assert result == (unconfirmed, False)
+    assert intent.calls == []
 
-    assert result == (unconfirmed, lingering)
+
+@pytest.mark.parametrize("clear_sticks", [True, False])
+async def test_pin_left_by_reset_is_cleared_but_not_confirmed(
+    clear_sticks: bool,
+) -> None:
+    """A PIN Keymaster re-imported during its reset is cleared by text.
+
+    Keymaster's reset rebuilds the slot with no PIN and imports the code
+    the lock still reports, so only an explicit empty PIN removes it. The
+    empty text RC wrote does not prove the lock deleted the code, so the
+    PIN stays lingering until a later reset leaves it empty.
+    """
+    states = {_PIN_ENTITY: _CODE}
+    intent = _PinIntent(states, clear_sticks=clear_sticks)
+
+    result = await _classify_text_after_reset(
+        _pin_coordinator(states), _SLOT, "pin", _TEXT_DEPS, intent=cast(Any, intent)
+    )
+
+    assert intent.calls == [
+        (f"text.code_slots:{_SLOT}.pin", "set_value", {"value": ""})
+    ]
+    assert result == (False, True)
+    assert (states[_PIN_ENTITY] == "") is clear_sticks
 
 
-def test_missing_pin_state_is_not_clear_evidence(hass) -> None:
+async def test_missing_pin_state_is_not_clear_evidence(hass) -> None:
     """An absent entity cannot confirm local clear."""
-    result = _classify_pin_after_reset(
-        SimpleNamespace(hass=hass, lockname="front"),
-        _SLOT,
-        SimpleNamespace(
-            is_unreadable_text=is_unreadable_keymaster_text_state,
-            is_cleared_text=is_cleared_keymaster_text_state,
-        ),
+    result = await _classify_text_after_reset(
+        SimpleNamespace(hass=hass, lockname="front"), _SLOT, "pin", _TEXT_DEPS
     )
     assert result == (True, False)
 

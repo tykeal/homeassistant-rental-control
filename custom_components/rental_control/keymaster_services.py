@@ -29,10 +29,11 @@ from .keymaster_service_helpers import (
 from .keymaster_service_helpers import disable_slot as _disable_slot
 from .keymaster_service_helpers import enable_date_range as _enable_date_range
 from .keymaster_service_helpers import enable_slot as _enable_slot
-from .keymaster_service_helpers import force_clear_name as _force_clear_name
+from .keymaster_service_helpers import force_clear_text as _force_clear_text
 from .keymaster_service_helpers import (
     operation_failure_result as _operation_failure_result,
 )
+from .keymaster_service_helpers import record_command_failure as _record_command_failure
 from .keymaster_service_helpers import set_success_result as _set_success_result
 from .keymaster_service_helpers import (
     state_has_non_string_value as _state_has_non_string_value,  # noqa: F401
@@ -176,6 +177,7 @@ async def _async_fire_clear_code_locked(
         return OperationResult(kind="clear", slot=slot, unconfirmed=True)
     hass = coordinator.hass
 
+    reset_error: Exception | None = None
     try:
         if verified_intent is None:
             await hass.services.async_call(
@@ -194,18 +196,29 @@ async def _async_fire_clear_code_locked(
     except asyncio.CancelledError:
         raise
     except Exception as exc:
-        return _operation_failure_result(coordinator, slot, "clear", exc, deps)
+        # Still clear the name and PIN directly below, then report failure.
+        reset_error = exc
     await deps.sleep(0.5)
     if verified_intent is not None and not await verified_intent.async_is_current(
         allow_native_empty_text=True
     ):
+        if reset_error is not None:
+            return _operation_failure_result(
+                coordinator, slot, "clear", reset_error, deps
+            )
         return OperationResult(kind="clear", slot=slot, unconfirmed=True)
-    unconfirmed, lingering_name = await _classify_name_after_reset(
-        coordinator, slot, deps, intent=verified_intent
+    unconfirmed, lingering_name = await _classify_text_after_reset(
+        coordinator, slot, "name", deps, intent=verified_intent
     )
-    pin_unconfirmed, lingering_pin = _classify_pin_after_reset(
-        coordinator, slot, deps, intent=verified_intent
+    pin_unconfirmed, lingering_pin = await _classify_text_after_reset(
+        coordinator, slot, "pin", deps, intent=verified_intent
     )
+    if reset_error is not None:
+        # Empty local text cannot prove a failed reset cleared the lock.
+        return _operation_failure_result(coordinator, slot, "clear", reset_error, deps)
+    if lingering_name or lingering_pin:
+        # Each reset that leaves a value behind is one failed attempt.
+        _record_command_failure(coordinator, slot, "clear", deps)
     return _finalize_clear_result(
         coordinator,
         slot,
@@ -249,51 +262,51 @@ def _clear_entity_targets(
     return reset_entity
 
 
-async def _classify_name_after_reset(
-    coordinator, slot: int, deps, *, intent: VerifiedOperationIntent | None = None
+async def _classify_text_after_reset(
+    coordinator,
+    slot: int,
+    field: str,
+    deps,
+    *,
+    intent: VerifiedOperationIntent | None = None,
 ) -> tuple[bool, bool]:
-    """Return unconfirmed and lingering flags for a reset name entity."""
+    """Return unconfirmed and lingering flags for a reset name or PIN.
+
+    A readable value the reset left behind is cleared directly. Keymaster
+    rebuilds a reset slot with no PIN and imports whatever code the lock
+    still reports into it, so a reset alone can leave the PIN in place.
+    Emptying that PIN makes Keymaster delete it from the lock, but only a
+    later reset that leaves the PIN empty proves the lock no longer holds
+    it, so a PIN the reset left behind always stays lingering, as does a
+    name the direct clear could not remove.
+    """
     if intent is None:
-        name_entity = f"{TEXT}.{coordinator.lockname}_code_slot_{slot}_name"
+        entity_id = f"{TEXT}.{coordinator.lockname}_code_slot_{slot}_{field}"
     else:
         try:
-            name_entity = intent.entity_id(f"text.code_slots:{slot}.name")
+            entity_id = intent.entity_id(f"text.code_slots:{slot}.{field}")
         except VerifiedOperationRejected:
             return True, False
-    name_state = coordinator.hass.states.get(name_entity)
-    if name_state is None or deps.is_unreadable_text(name_state.state):
+    state = coordinator.hass.states.get(entity_id)
+    if state is None or deps.is_unreadable_text(state.state):
         return True, False
-    if deps.is_cleared_text(name_state.state):
+    if deps.is_cleared_text(state.state):
         return False, False
     deps.logger.warning(
-        "Slot %d name persisted after reset; attempting verified text cleanup",
-        slot,
+        "Slot %d %s persisted after reset; clearing it directly", slot, field
     )
     try:
-        await _force_clear_name(coordinator, slot, name_entity, deps, intent=intent)
+        await _force_clear_text(
+            coordinator, slot, field, entity_id, deps, intent=intent
+        )
     except VerifiedOperationRejected:
         return True, False
-    name_state = coordinator.hass.states.get(name_entity)
-    if name_state is None or deps.is_unreadable_text(name_state.state):
+    if field == "pin":
+        return False, True
+    state = coordinator.hass.states.get(entity_id)
+    if state is None or deps.is_unreadable_text(state.state):
         return True, False
-    return False, not deps.is_cleared_text(name_state.state)
-
-
-def _classify_pin_after_reset(
-    coordinator, slot: int, deps, *, intent: VerifiedOperationIntent | None = None
-) -> tuple[bool, bool]:
-    """Return unconfirmed and lingering flags for a reset PIN entity."""
-    if intent is None:
-        pin_entity = f"{TEXT}.{coordinator.lockname}_code_slot_{slot}_pin"
-    else:
-        try:
-            pin_entity = intent.entity_id(f"text.code_slots:{slot}.pin")
-        except VerifiedOperationRejected:
-            return True, False
-    pin_state = coordinator.hass.states.get(pin_entity)
-    if pin_state is None or deps.is_unreadable_text(pin_state.state):
-        return True, False
-    return False, not deps.is_cleared_text(pin_state.state)
+    return False, not deps.is_cleared_text(state.state)
 
 
 def _finalize_clear_result(
