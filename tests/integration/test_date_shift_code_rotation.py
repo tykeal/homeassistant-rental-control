@@ -177,12 +177,18 @@ async def test_diagnostics_keep_code_provenance_through_allocation(
 
 
 @pytest.mark.parametrize("should_update_code", [True, False])
+@pytest.mark.usefixtures("fake_verified_keymaster")
 async def test_date_shift_rotation_leaves_peer_untouched(
     should_update_code: bool,
 ) -> None:
     """An unaffected reservation sees no clear, set, or update in the cycle."""
     outcome = await _run_cycle(should_update_code, None)
 
+    if should_update_code:
+        assert outcome["clears"] == [1]
+        assert [slot for slot, _code in outcome["set_codes"]] == [1]
+    else:
+        assert [slot for slot, _code in outcome["update_times"]] == [1]
     assert outcome["peer_code"] == _PEER_CODE
     assert 2 not in outcome["clears"]
     assert all(slot != 2 for slot, _code in outcome["set_codes"])
