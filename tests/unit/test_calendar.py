@@ -43,6 +43,9 @@ def _mock_coordinator(
     }
     coordinator.event = event
     coordinator.last_update_success = last_update_success
+    coordinator.feed_last_successful_fetch = None
+    coordinator.feed_fetch_failed = False
+    coordinator.feed_using_cached_calendar = False
     coordinator.async_get_events = AsyncMock(return_value=[])
     # config_entry.data must be a real dict so .get() returns real values
     # rather than a truthy MagicMock, which would force date_only on.
@@ -176,6 +179,17 @@ class TestAsyncSetupEntry:
 
 class TestCoordinatorDrivenProperties:
     """Tests that available and event reflect coordinator state."""
+
+    def test_calendar_has_no_feed_freshness_attributes(self) -> None:
+        """Keep feed-health diagnostics off the calendar entity."""
+        coordinator = _mock_coordinator(last_update_success=True)
+        cal = RentalControlCalendar(coordinator)
+        attributes = cal.extra_state_attributes or {}
+        assert "feed_last_successful_fetch" not in attributes
+        assert "feed_fetch_failed" not in attributes
+        assert "feed_using_cached_calendar" not in attributes
+        assert cal.available is True
+        assert cal.event is None
 
     def test_available_true_when_coordinator_reports_success(self) -> None:
         """Verify available is True when last_update_success is True."""

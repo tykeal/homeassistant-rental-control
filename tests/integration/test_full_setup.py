@@ -134,8 +134,8 @@ async def test_entities_created(
 ) -> None:
     """Verify all expected entities appear in the entity registry.
 
-    With max_events=3 the integration should create 3 sensor entities
-    and 1 calendar entity (4 entities total).
+    With max_events=3 the integration should create 3 event sensors,
+    1 check-in sensor, 1 feed-freshness sensor, and 1 calendar entity.
     """
     from homeassistant.helpers import entity_registry as er
 
@@ -150,15 +150,15 @@ async def test_entities_created(
     ent_reg = er.async_get(hass)
     entities = er.async_entries_for_config_entry(ent_reg, mock_config_entry.entry_id)
 
-    # 1 calendar + max_events (3) sensors + 1 checkin tracking sensor
-    assert len(entities) == 5
+    # 1 calendar + max_events (3) event sensors + checkin + feed-freshness
+    assert len(entities) == 6
 
     domains = {e.domain for e in entities}
     assert "calendar" in domains
     assert "sensor" in domains
 
     sensor_entities = [e for e in entities if e.domain == "sensor"]
-    assert len(sensor_entities) == 4
+    assert len(sensor_entities) == 5
 
 
 # ---------------------------------------------------------------------------
@@ -340,12 +340,13 @@ async def test_sensor_entity_unique_id_format(
     sensor_entities = [e for e in entities if e.domain == "sensor"]
 
     max_events = mock_config_entry.data["max_events"]
-    assert len(sensor_entities) == max_events + 1  # +1 for checkin tracking sensor
+    assert len(sensor_entities) == max_events + 2  # checkin + feed-freshness
     expected_uids = {
         gen_uuid(f"{mock_config_entry.unique_id} sensor {i}") for i in range(max_events)
     }
-    # Add the checkin tracking sensor unique_id
+    # Add checkin and feed-freshness sensor unique IDs
     expected_uids.add(gen_uuid(f"{mock_config_entry.unique_id} checkin_tracking"))
+    expected_uids.add(gen_uuid(f"{mock_config_entry.unique_id} feed freshness"))
     actual_uids = {e.unique_id for e in sensor_entities}
     assert actual_uids == expected_uids
 
@@ -403,12 +404,12 @@ async def test_entity_names_match_expected_format(
     assert len(calendar_entities) == 1
     assert calendar_entities[0].original_name == NAME
 
-    # Sensor entity names: '{NAME} Event {N}' + 'Check-in'
+    # Sensor names: event sensors, Check-in, and Feed freshness.
     # The check-in sensor uses has_entity_name=True with translation_key,
     # so original_name is just the entity-specific translated name.
     max_events = mock_config_entry.data["max_events"]
     expected_sensor_names = {f"{NAME} Event {i}" for i in range(max_events)}
-    expected_sensor_names.add("Check-in")
+    expected_sensor_names.update({"Check-in", "Feed freshness"})
     actual_sensor_names = {e.original_name for e in sensor_entities}
     assert actual_sensor_names == expected_sensor_names
 
