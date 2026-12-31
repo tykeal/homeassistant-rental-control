@@ -65,7 +65,8 @@ async def async_activate_protected_store(allocator: DoorCodeAllocator) -> None:
     if loaded.state is ProtectionLoadState.PROTECTIVE_UNKNOWN:
         _LOGGER.warning(
             "The shared door code registry failed verification (failure %s). "
-            "Door codes stay withheld for every entry until it is repaired.",
+            "Entries with a lock stay blocked until it is repaired; entries "
+            "without one still publish codes, without saving them.",
             loaded.failure_code or "none",
         )
     elif loaded.failure_code == "unsafe_lock":
@@ -361,7 +362,8 @@ def _block_activation(store: ProtectedRegistryStore, code: str) -> None:
     store._enter_protective_unknown(result)
     _LOGGER.warning(
         "The shared door code registry could not be activated "
-        "(failure category %s). Door codes remain withheld. Preserve the "
+        "(failure category %s). Entries with a lock stay blocked; entries "
+        "without one still publish codes, without saving them. Preserve the "
         "registry files and report the failure category when seeking support.",
         result.failure_code or "operation_failed",
     )

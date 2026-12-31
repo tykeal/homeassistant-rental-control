@@ -251,10 +251,14 @@ async def test_same_name_recreated_entry_is_linked_as_a_new_lock(
     assert loaded.data["pending_config"]
 
 
-async def test_protective_unknown_blocks_lockless_issue_and_existing_code_reuse(
+async def test_protective_unknown_keeps_lockless_codes_out_of_the_registry(
     hass,
 ) -> None:
-    """A current protective-unknown snapshot cannot allocate or reuse codes."""
+    """A protective-unknown snapshot never saves or directly reuses codes.
+
+    A no-lock cycle still publishes session-only codes (#1005), but the
+    registry and every direct operation stay closed.
+    """
     allocator = DoorCodeAllocator(hass)
     saves: list[object] = []
     allocator._store = cast(Any, SimpleNamespace(async_save=saves.append))
@@ -305,10 +309,10 @@ async def test_protective_unknown_blocks_lockless_issue_and_existing_code_reuse(
     result = await allocator.async_resolve_cycle(request)
 
     assert set(result.allocated) == {"existing-stay", "new-stay"}
-    assert all(
-        allocation.code is None and allocation.reason == "protective_unknown"
-        for allocation in result.allocated.values()
-    )
+    assert {key: item.code for key, item in result.allocated.items()} == {
+        "existing-stay": "2718",
+        "new-stay": "3141",
+    }
     assert result.adopted == {}
     assert not result.released.released
     assert allocator._registry.records == before_records

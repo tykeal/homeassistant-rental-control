@@ -1420,14 +1420,14 @@ async def test_protected_lockless_sweep_and_orphan_cleanup_commit(hass) -> None:
 
 @pytest.mark.usefixtures("enable_custom_integrations")
 @pytest.mark.parametrize("failed_write", (1, 2, 3))
-async def test_failed_activation_keeps_two_lockless_entries_calendar_only(
+async def test_failed_activation_still_publishes_two_lockless_entries_codes(
     hass,
     tmp_path: Path,
     failed_write: int,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Unknown activation preserves calendar tracking but issues no codes."""
+    """Unknown activation still publishes lockless codes, never saving them."""
     monkeypatch.setattr(
         hass.config,
         "path",
@@ -1490,10 +1490,11 @@ async def test_failed_activation_keeps_two_lockless_entries_calendar_only(
         assert coordinator.last_update_success
         assert coordinator._latest_res_by_key
         assert all(
-            reservation.slot_code is None
+            reservation.slot_code is not None
             for reservation in coordinator._latest_res_by_key.values()
         )
     assert get_allocator(hass) is allocator
+    assert not allocator._registry.records
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
