@@ -154,12 +154,12 @@ async def async_start_listener(
                 unsubscribe()
             return
 
+    # UNSUB_LISTENERS owns the callback; bulk teardown may already have run it.
     previous_unsubscribe = entry_data.pop(_LISTENER_UNSUB_KEY, None)
-    if previous_unsubscribe is not None:
+    listeners = entry_data.get(UNSUB_LISTENERS, [])
+    if previous_unsubscribe is not None and previous_unsubscribe in listeners:
+        listeners.remove(previous_unsubscribe)
         previous_unsubscribe()
-        listeners = entry_data.get(UNSUB_LISTENERS, [])
-        if previous_unsubscribe in listeners:
-            listeners.remove(previous_unsubscribe)
     if unsubscribe is not None:
         entry_data[_LISTENER_UNSUB_KEY] = unsubscribe
         entry_data[UNSUB_LISTENERS].append(unsubscribe)

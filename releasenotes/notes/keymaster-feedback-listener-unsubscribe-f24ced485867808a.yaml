@@ -1,0 +1,7 @@
+---
+fixes:
+  - |
+    Saving Rental Control options no longer logs
+    `ValueError: list.remove(x): x not in list` from the Keymaster
+    feedback listener. The previous listener is now unsubscribed exactly
+    once before its replacement takes over.
