@@ -27,8 +27,6 @@ import pytest
 from custom_components.rental_control.event_overrides import EventOverrides
 from custom_components.rental_control.event_overrides import ReserveResult
 
-pytestmark = pytest.mark.usefixtures("fake_verified_keymaster")
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -590,6 +588,7 @@ class TestSingleReservationRegression:
 class TestCallbackReentrancyFencing:
     """Callbacks cannot launch reconciliation during a pending operation."""
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     @pytest.mark.asyncio
     async def test_reconciliation_active_during_apply_plan(self) -> None:
         """reconciliation_active is True during apply_plan execution."""
@@ -684,6 +683,7 @@ class TestCallbackReentrancyFencing:
         mock_coordinator.event_overrides.async_check_overrides.assert_not_called()
         mock_coordinator.update_event_overrides.assert_awaited_once()
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     @pytest.mark.asyncio
     async def test_pending_token_survives_state_change_callback(self) -> None:
         """A concurrent callback does not clear the active fence token."""

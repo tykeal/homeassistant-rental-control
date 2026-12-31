@@ -62,8 +62,6 @@ _ANONYMOUS = {
     "peer_uid": "8765432@booking.com",
 }
 
-pytestmark = pytest.mark.usefixtures("fake_verified_keymaster")
-
 
 def _entry(url: str, timezone: str = "UTC") -> MockConfigEntry:
     """Return a lock-backed entry managing slots 6 and 7."""
@@ -210,6 +208,7 @@ async def _prepare(
     return coordinator, reservations, observed, target_name, peer_name
 
 
+@pytest.mark.usefixtures("fake_verified_keymaster")
 @pytest.mark.parametrize("preloaded", [False, True], ids=["adopting", "preloaded"])
 @pytest.mark.parametrize("feed", [_NAMED, _ANONYMOUS], ids=["named", "anonymous"])
 async def test_amended_adopted_stay_is_rekeyed_without_a_ghost(
@@ -257,6 +256,7 @@ async def test_amended_adopted_stay_is_rekeyed_without_a_ghost(
     assert [action for action in plan.actions if action.slot == 7] == []
 
 
+@pytest.mark.usefixtures("fake_verified_keymaster")
 async def test_tzid_time_correction_updates_existing_slot_without_reissue(
     hass: HomeAssistant,
 ) -> None:
@@ -305,6 +305,7 @@ async def test_tzid_time_correction_updates_existing_slot_without_reissue(
     assert target_actions[0].identity_key == target.identity_key
 
 
+@pytest.mark.usefixtures("fake_verified_keymaster")
 async def test_fall_back_fold_stay_remains_plannable(hass: HomeAssistant) -> None:
     """A UTC stay through the repeated local hour is ordered by its instants."""
     entry = _entry(_AIRBNB_URL, "America/New_York")
@@ -411,6 +412,7 @@ async def test_fall_back_capacity_selects_earliest_instant(
     assert plan.overflow == {later.identity_key: "capacity"}
 
 
+@pytest.mark.usefixtures("fake_verified_keymaster")
 async def test_timezone_fix_rekeys_existing_calendar_mapping(
     hass: HomeAssistant,
 ) -> None:

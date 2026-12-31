@@ -56,8 +56,6 @@ _NEW_END = _OLD_END
 _PEER_START = datetime(2025, 1, 5, 16, tzinfo=dt_util.UTC)
 _PEER_END = datetime(2025, 1, 9, 11, tzinfo=dt_util.UTC)
 
-pytestmark = pytest.mark.usefixtures("fake_verified_keymaster")
-
 
 @pytest.fixture(autouse=True)
 def _freeze_before_checkin() -> Any:
@@ -88,6 +86,7 @@ _MANUAL_PIN = "8642"
     ],
     ids=["update-generated", "static-generated", "update-manual", "static-manual"],
 )
+@pytest.mark.usefixtures("fake_verified_keymaster")
 async def test_date_shift_rotation_commands_expected_code(
     should_update_code: bool,
     manual_pin: str | None,
@@ -623,6 +622,7 @@ async def test_rotation_requires_registry_owned_observed_code() -> None:
     assert intruder.code != _OLD_CODE
 
 
+@pytest.mark.usefixtures("fake_verified_keymaster")
 @pytest.mark.asyncio
 async def test_started_stay_keeps_code_and_updates_dates_only() -> None:
     """Extending checkout mid-stay must not replace the working PIN.
@@ -721,6 +721,7 @@ async def test_shared_pin_on_other_lock_does_not_permit_rotation() -> None:
     assert intruder.code != _OLD_CODE
 
 
+@pytest.mark.usefixtures("fake_verified_keymaster")
 async def test_unconfirmed_replacement_hides_cleared_code() -> None:
     """A cleared PIN is never published when its replacement is unconfirmed.
 

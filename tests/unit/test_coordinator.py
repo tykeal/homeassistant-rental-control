@@ -5155,7 +5155,6 @@ class TestPendingClearRestartFence:
         assert eo2.pending_clear_slots == {}
 
 
-@pytest.mark.usefixtures("fake_verified_keymaster")
 class TestStaleStorePhysicalReconciliation:
     """Regression tests for stale Store mappings over real Keymaster state."""
 
@@ -5271,6 +5270,7 @@ class TestStaleStorePhysicalReconciliation:
 
         return OperationResult(kind="clear", slot=slot, confirmed=True)
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     async def test_stale_store_does_not_wipe_populated_slots_on_load(
         self, hass: HomeAssistant
     ) -> None:
@@ -5362,6 +5362,7 @@ class TestStaleStorePhysicalReconciliation:
         assert hass.states.get("text.stale_lock_code_slot_6_pin").state == "1234"  # type: ignore[union-attr]
         assert hass.states.get("text.stale_lock_code_slot_7_pin").state == "5678"  # type: ignore[union-attr]
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     async def test_stale_store_current_reservations_reclaim_slots(
         self, hass: HomeAssistant
     ) -> None:
@@ -5451,6 +5452,7 @@ class TestStaleStorePhysicalReconciliation:
         assert mappings[current_key]["slot"] == 6
         assert "stale-carol" not in mappings
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     async def test_genuine_departure_still_clears_after_miss_tolerance(
         self, hass: HomeAssistant
     ) -> None:
@@ -5508,6 +5510,7 @@ class TestStaleStorePhysicalReconciliation:
         clear_mock.assert_awaited()
         assert any(call.args[1] == 6 for call in clear_mock.await_args_list)
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     async def test_coded_slot_is_not_reassigned_to_different_reservation(
         self, hass: HomeAssistant
     ) -> None:
@@ -5589,6 +5592,7 @@ class TestStaleStorePhysicalReconciliation:
         assert coordinator._latest_plan.selected.get(new_key) is None
         assert coordinator._latest_plan.overflow[new_key] == "code_unavailable"
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     async def test_exact_store_identity_yields_to_conflicting_physical_slot(
         self, hass: HomeAssistant
     ) -> None:
@@ -5686,6 +5690,7 @@ class TestStaleStorePhysicalReconciliation:
         assert coordinator._latest_plan.selected[alice_key] == 7
         assert coordinator._latest_plan.selected[bob_key] == 6
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     async def test_exact_conflict_without_rematch_is_quarantined(
         self, hass: HomeAssistant
     ) -> None:
@@ -5775,6 +5780,7 @@ class TestStaleStorePhysicalReconciliation:
             for key in coordinator._slot_mappings["mappings"]
         )
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     async def test_physical_reclaim_replaces_stale_empty_exact_mapping(
         self, hass: HomeAssistant
     ) -> None:
@@ -5856,6 +5862,7 @@ class TestStaleStorePhysicalReconciliation:
         assert coordinator._slot_mappings["mappings"][current_key]["slot"] == 6
         assert "stale-alice" not in coordinator._slot_mappings["mappings"]
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     async def test_rematch_preserves_conflicting_fresh_target_mapping(
         self, hass: HomeAssistant
     ) -> None:
@@ -6868,7 +6875,6 @@ class TestCoordinatorRehydration:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.usefixtures("fake_verified_keymaster")
 class TestCoordinatorPersistenceUpdate:
     """T088: _slot_mappings is updated after each refresh cycle so that
     missing_count increments (and resets) survive across restarts via the
@@ -7130,6 +7136,7 @@ class TestCoordinatorPersistenceUpdate:
         assert coordinator._slot_mappings["mappings"][key]["missing_count"] == 0
         assert "old-identity" not in coordinator._slot_mappings["mappings"]
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     async def test_unconfirmed_clear_cannot_be_reused(
         self, hass: HomeAssistant
     ) -> None:
@@ -7432,6 +7439,7 @@ class TestCoordinatorPersistenceUpdate:
             },
         }
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     async def test_no_wipe_when_adopted_slots_fail_rematch(
         self, hass: "HomeAssistant"
     ) -> None:
@@ -7500,6 +7508,7 @@ class TestCoordinatorPersistenceUpdate:
 
         assert mock_clear.await_count == 3
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     def test_pending_clear_self_heals_when_physically_empty(
         self, hass: "HomeAssistant"
     ) -> None:
@@ -7567,6 +7576,7 @@ class TestCoordinatorPersistenceUpdate:
             assert set(plan.selected) == {"new-10", "new-11"}
             assert sorted(plan.selected.values()) == [10, 11]
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     async def test_wedge_self_heals_when_slots_are_unknown(
         self, hass: "HomeAssistant"
     ) -> None:
@@ -7642,6 +7652,7 @@ class TestCoordinatorPersistenceUpdate:
 
             assert mock_set.call_count == 2
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     def test_wedge_self_heals_when_unknown_state_mixed_case(
         self, hass: "HomeAssistant"
     ) -> None:
@@ -7701,6 +7712,7 @@ class TestCoordinatorPersistenceUpdate:
         assert plan.overflow == {}
         assert plan.selected == {"new-mixed-case-unknown": 10}
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     async def test_wedge_self_heals_with_mixed_unknown_and_empty(
         self, hass: "HomeAssistant"
     ) -> None:
@@ -7777,6 +7789,7 @@ class TestCoordinatorPersistenceUpdate:
 
         assert mock_set.call_count == 3
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     def test_slot_with_unknown_pin_not_treated_as_occupied(
         self, hass: "HomeAssistant"
     ) -> None:
@@ -7825,6 +7838,7 @@ class TestCoordinatorPersistenceUpdate:
         assert plan.overflow == {}
         assert plan.selected == {"new-unknown-pin": 10}
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     def test_slot_with_real_pin_stays_fenced(self, hass: "HomeAssistant") -> None:
         """A pending-clear slot with a real PIN remains fenced."""
         from custom_components.rental_control.reconciliation import Reservation
@@ -7881,6 +7895,7 @@ class TestCoordinatorPersistenceUpdate:
         assert plan.selected == {}
         assert plan.overflow == {"new-real-pin": "no_empty_slot"}
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     async def test_adoption_fences_unnamed_real_pin(
         self, hass: "HomeAssistant"
     ) -> None:
@@ -7900,6 +7915,7 @@ class TestCoordinatorPersistenceUpdate:
         assert mapping["identity"]["slot_name"] == "Adopted Slot 10"
         assert mapping["last_observed_actual"]["has_code"] is True
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     def test_unavailable_slot_not_freed(self, hass: "HomeAssistant") -> None:
         """Unavailable pending-clear slots stay fenced until reset states load."""
         from custom_components.rental_control.reconciliation import Reservation
@@ -8089,6 +8105,7 @@ class TestCoordinatorPersistenceUpdate:
         assert adopted_a in mappings
         assert adopted_b in mappings
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     def test_empty_slot_not_adopted_as_occupied(self, hass: "HomeAssistant") -> None:
         """Physically empty unmapped slots stay free, not adopted occupied."""
         from custom_components.rental_control.reconciliation import SlotStatus
@@ -8109,6 +8126,7 @@ class TestCoordinatorPersistenceUpdate:
         assert slot10.status is SlotStatus.FREE
         assert coordinator.get_persisted_slot_mappings() == {}
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     def test_readopt_is_idempotent(self, hass: "HomeAssistant") -> None:
         """Repeated observation adoption keeps one stable rematched mapping."""
         from custom_components.rental_control.reconciliation import compute_desired_plan
@@ -8155,6 +8173,7 @@ class TestCoordinatorPersistenceUpdate:
         assert plan.selected == {reservations[0].identity_key: 10}
         assert plan.overflow == {}
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     def test_unavailable_slot_not_adopted_until_readable(
         self, hass: "HomeAssistant"
     ) -> None:
@@ -8204,6 +8223,7 @@ class TestCoordinatorPersistenceUpdate:
 
         assert display_name == "VeryLong"
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     async def test_wedged_350_store_recovers_on_load(
         self, hass: "HomeAssistant"
     ) -> None:

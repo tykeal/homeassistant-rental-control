@@ -50,8 +50,6 @@ from tests.integration.helpers import future_ics
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
-pytestmark = pytest.mark.usefixtures("fake_verified_keymaster")
-
 
 def _state(value: str) -> MagicMock:
     """Return a fake Home Assistant state object with a concrete string state."""
@@ -887,6 +885,7 @@ async def test_concurrent_calendar_updates(
 class TestClearFailureSlotNotReused:
     """Verify failed clear prevents slot reuse."""
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     async def test_clear_failure_slot_not_reused(self) -> None:
         """A slot that fails to clear is not assigned to a new reservation."""
         from datetime import datetime
@@ -940,6 +939,7 @@ class TestClearFailureSlotNotReused:
         assert eo.overrides[1]["slot_name"] == "OldGuest"
         assert 1 in eo.pending_fences
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     async def test_no_double_assignment_after_failed_clear(self) -> None:
         """A slot with failed clear is not available for new assignment."""
         from datetime import datetime
@@ -1240,6 +1240,7 @@ class TestManualDriftCorrection:
     TestClearFailureSlotNotReused.
     """
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     async def test_manual_edit_corrected_and_caplog(self, caplog) -> None:
         """T072: Name-drifted managed slot is corrected and WARNING logged.
 
@@ -1450,6 +1451,7 @@ class TestTripleAssignmentCollapse:
     normal refreshes.
     """
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     async def test_triple_assignment_converges_one_refresh(self) -> None:
         """Three copies of same reservation collapse to one in a single refresh.
 
@@ -1578,6 +1580,7 @@ class TestPhantomNameOnlySlot:
     reuse the slot after a confirmed clear.
     """
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     async def test_phantom_slot_pending_clear_then_free_then_reuse(self) -> None:
         """PHANTOM slot is cleared then becomes free and reusable.
 
@@ -1694,6 +1697,7 @@ class TestStaleExpiredAssignment:
     a normal coordinator refresh — no restart or reload required.
     """
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     async def test_stale_assignment_cleared_on_next_refresh(self) -> None:
         """Stale occupied slot receives CLEAR; slot is freed for a new reservation.
 
@@ -1810,6 +1814,7 @@ class TestStaleMisassignedSlot:
     next refresh cycle.
     """
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     async def test_misassigned_slot_replaced_with_desired_two_refreshes(
         self,
     ) -> None:
@@ -1942,6 +1947,7 @@ class TestNearerNotProgrammedWhenFull:
        if the clear is confirmed after the planning pass).
     """
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     async def test_nearer_programmed_after_farther_cleared(self) -> None:
         """Nearer reservation wins a slot within 2 refresh cycles.
 
@@ -2115,6 +2121,7 @@ class TestFartherEvictsNearer:
     The reconciliation system must detect and correct this within 1-2 refreshes.
     """
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     async def test_farther_evicted_nearer_corrected_within_two_refreshes(
         self,
     ) -> None:
@@ -2882,6 +2889,7 @@ END:VCALENDAR
 class TestManualOverrideSurvival:
     """Regression tests for manual Keymaster override survival."""
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     async def test_manual_time_and_code_override_survive_reconciliation(
         self,
         hass: "HomeAssistant",
@@ -3102,6 +3110,7 @@ class TestManualOverrideSurvival:
             assert plan.slots[slot].action is ActionKind.NOOP
             assert all(action.slot != slot for action in plan.actions)
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     async def test_manual_time_override_wins_pre_feedback_refresh_race(
         self,
         hass: "HomeAssistant",
