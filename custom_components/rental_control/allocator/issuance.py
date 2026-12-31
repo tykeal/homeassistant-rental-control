@@ -169,7 +169,13 @@ async def resolve_cycle(
         )
     clear_unverified_state(allocator, request.observation.entry_id)
     if allocator._protection_required:
-        return await _resolve_protected_cycle(allocator, request)
+        result = await _resolve_protected_cycle(allocator, request)
+        if result.blocked_reason is None or request.observation.lockname is not None:
+            return result
+        # A commit that leaves the registry unusable never blanks a lockless
+        # code; while the registry stays ready, the session bypass declines.
+        fallback = await async_resolve_unverified_lockless_cycle(allocator, request)
+        return result if fallback.blocked_reason is not None else fallback
     async with allocator._lock:
         if not protection_gate.snapshot_ready(allocator):
             return protection_gate.protective_unknown_cycle_result(

@@ -33,6 +33,7 @@ import homeassistant.util.dt as dt_util
 import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
+from custom_components.rental_control.allocator import issuance
 from custom_components.rental_control.allocator import protected_store
 from custom_components.rental_control.allocator import singleton
 from custom_components.rental_control.allocator.models import AllocationRequest
@@ -573,9 +574,13 @@ async def test_lockless_entry_publishes_under_every_unusable_registry_state(
     _fail_registry_load(monkeypatch, state, failure)
     entry = _entry("lockless")
     if explicit:
-        entry.add_to_hass(hass)
-        hass.config_entries.async_update_entry(
-            entry,
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            title=entry.title,
+            version=entry.version,
+            minor_version=entry.minor_version,
+            unique_id=entry.unique_id,
+            entry_id=entry.entry_id,
             data={
                 **entry.data,
                 CONF_ASSOCIATION_MODE: "explicit_lockless",
@@ -616,6 +621,34 @@ async def test_lockless_entry_keeps_publishing_after_registry_turns_unknown(
     assert _event_attributes(hass, entry)["slot_code"] == _LAST_FOUR
 
     store.mark_external_restore_suspected()
+    await _refresh(hass, entry, _phone_ics(_LAST_FOUR, "1357"))
+
+    assert store.authorization_state.value == "protective_unknown"
+    assert _event_attributes(hass, entry, 0)["slot_code"] == _LAST_FOUR
+    assert _event_attributes(hass, entry, 1)["slot_code"] == "1357"
+
+
+async def test_lockless_code_survives_the_commit_that_turns_registry_unknown(
+    hass: HomeAssistant,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The refresh whose commit latches the safety gate still publishes."""
+    _isolated_storage(hass, tmp_path, monkeypatch)
+    entry = _entry("commit")
+    await _setup_all(hass, [entry], {entry.entry_id: _phone_ics(_LAST_FOUR)})
+    store = hass.data[DOMAIN][PROTECTED_REGISTRY_STORE]
+    assert store.authorization_state.value == "ready"
+
+    async def fail_commit(*_args: Any, **_kwargs: Any) -> ProtectionLoadResult:
+        """Latch protective unknown as a failed envelope write would."""
+        store.mark_external_restore_suspected()
+        return ProtectionLoadResult(
+            ProtectionLoadState.PROTECTIVE_UNKNOWN,
+            failure_code="envelope_write_failed",
+        )
+
+    monkeypatch.setattr(issuance, "async_commit_staged_registry", fail_commit)
     await _refresh(hass, entry, _phone_ics(_LAST_FOUR, "1357"))
 
     assert store.authorization_state.value == "protective_unknown"
