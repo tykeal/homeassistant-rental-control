@@ -25,6 +25,9 @@ from custom_components.rental_control.sensors.calsensor_helpers.models import (
     SlotAssignmentContext,
 )
 from custom_components.rental_control.sensors.checkinsensor import CheckinTrackingSensor
+from custom_components.rental_control.sensors.feedfreshnesssensor import (
+    FeedFreshnessSensor,
+)
 from custom_components.rental_control.util import gen_uuid
 
 from tests.fixtures.stubs import stub_method
@@ -132,11 +135,12 @@ class TestAsyncSetupEntry:
             await async_setup_entry(hass, config_entry, async_add_entities)
 
         assert async_add_entities.called
-        assert len(added_entities) == 4  # 3 cal sensors + 1 checkin sensor
+        assert len(added_entities) == 5  # 3 cal + checkin + feed freshness sensors
         for i, sensor in enumerate(added_entities[:3]):
             assert isinstance(sensor, RentalControlCalSensor)
             assert sensor._event_number == i
         assert isinstance(added_entities[3], CheckinTrackingSensor)
+        assert isinstance(added_entities[4], FeedFreshnessSensor)
         # Verify checkout and set_state services were registered
         from homeassistant.helpers import config_validation as cv
         import probatio
@@ -1495,3 +1499,21 @@ class TestEventNAttributeRegression:
         # entry_id is always the first arg to make_reservation_fingerprint
         args = mock_fp.call_args[0]
         assert args[0] == "specific-entry-id"
+
+
+def test_feed_freshness_diagnostic_sensor(hass) -> None:
+    """Expose freshness timestamp and cache flags on a diagnostic sensor."""
+    coordinator = _make_coordinator()
+    fetched = datetime(2026, 1, 1, 12, tzinfo=timezone.utc)
+    coordinator.feed_last_successful_fetch = fetched
+    coordinator.feed_fetch_failed = True
+    coordinator.feed_using_cached_calendar = True
+
+    sensor = FeedFreshnessSensor(coordinator)
+
+    assert sensor.native_value == fetched
+    assert sensor.extra_state_attributes == {
+        "feed_fetch_failed": True,
+        "feed_using_cached_calendar": True,
+    }
+    assert sensor.entity_category == EntityCategory.DIAGNOSTIC

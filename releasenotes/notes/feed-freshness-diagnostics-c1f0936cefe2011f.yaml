@@ -1,0 +1,13 @@
+---
+features:
+  - |
+    The dedicated Feed freshness diagnostic sensor reports the last successful
+    fetch as its timestamp state and exposes `feed_fetch_failed` and
+    `feed_using_cached_calendar` attributes. The calendar entity remains
+    unchanged.
+    Automations can distinguish a recent successful feed fetch from
+    retained calendar data without relying on the occupancy state.
+    A successful empty feed still counts as cached while miss tolerance
+    retains earlier events. Freshness starts unverified after a reload;
+    require a recent timestamp as well as clear failure/cache flags.
+    Existing booking, cache retention and lock behavior are unchanged.
