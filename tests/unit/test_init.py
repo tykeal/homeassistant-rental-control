@@ -5,8 +5,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import timedelta
+import logging
 from typing import TYPE_CHECKING
+from typing import cast
 from unittest.mock import AsyncMock
 from unittest.mock import MagicMock
 from unittest.mock import patch
@@ -21,6 +24,7 @@ from pytest_homeassistant.common import MockConfigEntry
 from pytest_homeassistant.common import async_fire_time_changed
 
 from custom_components.rental_control import async_arm_startup_readability_refresh
+from custom_components.rental_control import async_start_listener
 from custom_components.rental_control import update_listener
 from custom_components.rental_control.allocator.associations import AssociationTuple
 from custom_components.rental_control.const import CONF_ASSOCIATION_GENERATION
@@ -559,6 +563,69 @@ async def test_update_listener_entry_vanishes_after_config_update_returns(
     start_listener.assert_not_called()
     register_listener.assert_not_called()
     assert mock_config_entry.entry_id not in hass.data[DOMAIN]
+
+
+async def test_repeated_options_saves_keep_one_feedback_listener(
+    hass: HomeAssistant,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Options saves replace the feedback listener without a double unsubscribe."""
+    entry = _lock_config_entry("repeated_options_entry")
+    entry.add_to_hass(hass)
+    entry.add_update_listener(update_listener)
+    coordinator = MagicMock()
+    coordinator.created = "2026-06-18T15:00:00+00:00"
+    coordinator.lockname = "front_door"
+    coordinator.start_slot = 10
+    coordinator.max_events = 1
+    coordinator.keymaster_runtime_enabled = True
+    coordinator.lock_link_options_pending = False
+    coordinator.lock_link_at_setup = AssociationTuple.from_config(entry.data)
+    coordinator.update_config = AsyncMock()
+    entry_data: dict[str, object] = {
+        COORDINATOR: coordinator,
+        UNSUB_LISTENERS: [],
+    }
+    hass.data[DOMAIN] = {entry.entry_id: entry_data}
+    feedback = MagicMock()
+
+    with (
+        patch(
+            "custom_components.rental_control.keymaster_feedback_listener"
+            ".handle_state_change",
+            feedback,
+        ),
+        patch("custom_components.rental_control.start_keymaster_lifecycle"),
+        patch("custom_components.rental_control.async_register_keymaster_listener"),
+    ):
+        await async_start_listener(hass, entry)
+        for refresh_frequency in (12, 13, 14):
+            options = dict(entry.data)
+            options[CONF_REFRESH_FREQUENCY] = refresh_frequency
+            hass.config_entries.async_update_entry(entry, options=options)
+            await hass.async_block_till_done()
+        assert entry.data[CONF_REFRESH_FREQUENCY] == 14
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+        assert "x not in list" not in caplog.text
+
+        listeners = cast(list[Callable[[], None]], entry_data[UNSUB_LISTENERS])
+        assert len(listeners) == 1
+        hass.states.async_set("text.front_door_code_slot_10_pin", "1234")
+        await hass.async_block_till_done()
+        assert feedback.call_count == 1
+
+        for unsub_listener in list(listeners):
+            unsub_listener()
+        listeners.clear()
+        hass.states.async_set("text.front_door_code_slot_10_pin", "5678")
+        await hass.async_block_till_done()
+        assert feedback.call_count == 1
+
+        await async_start_listener(hass, entry)
+        assert len(listeners) == 1
+        hass.states.async_set("text.front_door_code_slot_10_pin", "9012")
+        await hass.async_block_till_done()
+        assert feedback.call_count == 2
 
 
 # Note: Tasks T039a-T039d test features that are either not yet implemented
