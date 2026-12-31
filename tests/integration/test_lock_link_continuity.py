@@ -86,6 +86,7 @@ async def _seed_checked_in(
         ],
         fenced={GUEST: "km-a"},
     )
+    allocator._protection_required = True
     hass.data[DOMAIN][E] = {
         COORDINATOR: SimpleNamespace(
             _latest_res_by_key={
@@ -228,7 +229,7 @@ async def test_round_trip_programs_the_carried_codes(
     adopt: bool,
 ) -> None:
     """Adding a lock back programs the codes the guests were given."""
-    allocator, _store = await _seed_checked_in(hass, tmp_path)
+    allocator, store = await _seed_checked_in(hass, tmp_path)
     lockless = await _move(
         hass,
         allocator,
@@ -270,6 +271,15 @@ async def test_round_trip_programs_the_carried_codes(
     assert codes[GUEST] == "1111"
     assert codes[RESOLVED] == "2222"
     assert codes[CASUAL] == "9003", codes
+    # The protected store acknowledged the cycle, adoption included.
+    durable = {
+        owner["identity_key"]: owner["lockname"]
+        for record in _durable(store)["ledger"]["records"]
+        for owner in record["owners"]
+    }
+    assert durable == _identities(allocator)
+    if adopt:
+        assert durable[GUEST] == durable[RESOLVED] == lock
 
 
 async def test_carried_codes_survive_a_restart(

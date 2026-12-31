@@ -271,7 +271,7 @@ def _target_owners_are_valid(
     return True
 
 
-def _same_record(prior_record: dict[str, Any], record: dict[str, Any]) -> bool:
+def same_record(prior_record: dict[str, Any], record: dict[str, Any]) -> bool:
     """Return whether two serialized records hold the same code record."""
     return all(
         prior_record.get(field) == record.get(field)
@@ -290,9 +290,7 @@ def _carry_source(
 ) -> str | None:
     """Find the lock-bound owner this lockless one was carried over from."""
     for reference, (prior_record, prior_owner) in prior_mine.items():
-        if prior_owner.get("lockname") is None or not _same_record(
-            prior_record, record
-        ):
+        if prior_owner.get("lockname") is None or not same_record(prior_record, record):
             continue
         expected = dict(prior_owner)
         expected.update(lockname=None, slot=None, lock_observed=False)
@@ -310,7 +308,7 @@ def _rekey_source(
 ) -> str | None:
     """Find the prior owner this one was re-keyed from, changing only the lock."""
     for reference, (prior_record, prior_owner) in prior_mine.items():
-        if prior_owner.get("lockname") != old_key or not _same_record(
+        if prior_owner.get("lockname") != old_key or not same_record(
             prior_record, record
         ):
             continue
