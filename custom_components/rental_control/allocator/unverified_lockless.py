@@ -12,9 +12,10 @@ publish no code at all, without a word (#1005).
 Such cycles are resolved against a session copy of the allocator that
 is shared by every lockless entry and never committed, so codes stay
 unique and stable for as long as Home Assistant runs while the registry
-and its safety latch are left unchanged. Only a registry that was never
-verified is bypassed: one that failed a verification (protective
-unknown) may have diverged, and stays closed. The lost-registry recovery
+and its safety latch are left unchanged. This applies whatever keeps
+the registry from being ready (never verified, failed verification or a
+missing store): nothing is saved, so no lockless code can later
+conflict with a lock-backed entry's records. The lost-registry recovery
 rules still apply: while any lock-backed entry has not read its lock,
 the codes there are unknown, so lockless codes stay withheld as before.
 """
@@ -41,7 +42,7 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 _PUBLISHED = "published"
-_UNVERIFIED = "unverified"
+_READY = "ready"
 _WITHHELD = "withheld"
 
 
@@ -147,7 +148,7 @@ async def async_resolve_unverified_lockless_cycle(
 
     entry_id = request.observation.entry_id
     if (
-        _protection_state(allocator)[0] != _UNVERIFIED
+        _protection_state(allocator)[0] == _READY
         or request.observation.lockname is not None
         or not request_matches_observation(request)
         or lockless_preflight(allocator, entry_id) is not None

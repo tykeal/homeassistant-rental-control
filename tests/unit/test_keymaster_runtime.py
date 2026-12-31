@@ -8,6 +8,9 @@ import pytest
 
 from custom_components.rental_control.allocator.associations import AssociationMode
 from custom_components.rental_control.allocator.associations import AssociationTuple
+from custom_components.rental_control.allocator.registry_storage_models import (
+    ProtectionAuthorizationState,
+)
 from custom_components.rental_control.const import CONF_LOCK_ENTRY
 from custom_components.rental_control.const import DOMAIN
 from custom_components.rental_control.const import PROTECTED_REGISTRY_STORE
@@ -108,11 +111,16 @@ def test_lockless_allocation_requires_acknowledged_committed_association() -> No
     config = _association(AssociationMode.EXPLICIT_LOCKLESS, "old lock")
     entry = SimpleNamespace(data=config, entry_id="rc-entry")
     current = AssociationTuple.from_config(config)
-    store = SimpleNamespace(association_for_entry=lambda _: current)
+    store = SimpleNamespace(
+        association_for_entry=lambda _: current,
+        authorization_state=ProtectionAuthorizationState.READY,
+    )
     hass = SimpleNamespace(data={DOMAIN: {PROTECTED_REGISTRY_STORE: store}})
     assert lockless_allocation_allowed(hass, entry)
     store.association_for_entry = lambda _: None
     assert not lockless_allocation_allowed(hass, entry)
+    store.authorization_state = ProtectionAuthorizationState.PROTECTIVE_UNKNOWN
+    assert lockless_allocation_allowed(hass, entry)
     entry.data = {}
     assert lockless_allocation_allowed(hass, entry)
 
@@ -130,7 +138,8 @@ def test_lockless_association_lookup_failure_denies_allocation() -> None:
         data={
             DOMAIN: {
                 PROTECTED_REGISTRY_STORE: SimpleNamespace(
-                    association_for_entry=fail_lookup
+                    association_for_entry=fail_lookup,
+                    authorization_state=ProtectionAuthorizationState.READY,
                 )
             }
         }

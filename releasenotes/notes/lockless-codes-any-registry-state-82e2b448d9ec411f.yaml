@@ -1,0 +1,15 @@
+---
+fixes:
+  - |
+    Entries without a lock (for example ones whose `slot_code` feeds a
+    TTLock automation) publish their door codes whatever state the shared
+    code registry is in. Previously they still published no `slot_code`
+    when the registry failed verification or activation
+    (`protective_unknown`, for example `operation_failed` with the
+    "shared code registry history is unverifiable" Repair) or its files
+    were missing. These codes are not
+    saved to the registry, so they cannot conflict with entries that use
+    a lock, which stay blocked as before until the registry is repaired.
+    An entry explicitly set to use no lock is no longer blocked because
+    the registry cannot confirm that choice. Restart Home Assistant after
+    updating; no reconfiguration is needed.

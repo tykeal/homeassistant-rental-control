@@ -33,6 +33,7 @@ from custom_components.rental_control.allocator import registry_commit
 from custom_components.rental_control.allocator.associations import AssociationMode
 from custom_components.rental_control.allocator.associations import AssociationTuple
 from custom_components.rental_control.allocator.registry import AllocationRegistry
+from custom_components.rental_control.allocator.registry_files import _IO_LOCK_NAME
 from custom_components.rental_control.allocator.singleton import get_allocator
 from custom_components.rental_control.codegen import generate_date_based_code
 from custom_components.rental_control.config_flow_helpers.association import (
@@ -194,7 +195,11 @@ async def test_no_lock_calendar_remains_available_under_protective_unknown(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Protected-store failure withholds access, not calendar-only tracking."""
+    """Protected-store failure never withholds a no-lock entry's code (#1005).
+
+    Every registry write fails, so no registry file is ever created and
+    the store is protective unknown, as on the reporter's installation.
+    """
     monkeypatch.setattr(
         hass.config,
         "path",
@@ -218,13 +223,15 @@ async def test_no_lock_calendar_remains_available_under_protective_unknown(
     assert coordinator.last_update_success is True
     assert coordinator.lockname is None
     assert coordinator._latest_res_by_key
-    assert _event_sensor_code(hass, entry) is None
+    assert _event_sensor_code(hass, entry) == _expected_code()
 
     await _refresh(hass, entry)
 
     assert coordinator._latest_res_by_key
-    assert _event_sensor_code(hass, entry) is None
+    assert _event_sensor_code(hass, entry) == _expected_code()
     assert coordinator.last_update_success is True
+    registry_files = tmp_path.joinpath(".storage").glob("rental_control.code_registry*")
+    assert {path.name for path in registry_files} <= {_IO_LOCK_NAME}
 
 
 async def test_no_lock_entry_keeps_its_code_across_refreshes(
@@ -633,6 +640,9 @@ async def test_no_lock_entry_withholds_code_when_protected_snapshot_is_lost(
 
     assert _event_sensor_code(hass, entry) is None
     assert allocator._registry_lost is True
+    store = hass.data[DOMAIN][PROTECTED_REGISTRY_STORE]
+    assert store.authorization_state.value == "ready"
+    assert getattr(allocator, "_unverified_session", None) is None
     coordinator = hass.data[DOMAIN][entry.entry_id][COORDINATOR]
     assert coordinator._latest_res_by_key
     assert coordinator.last_update_success is True

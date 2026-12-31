@@ -33,10 +33,21 @@ import homeassistant.util.dt as dt_util
 import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
+from custom_components.rental_control.allocator import issuance
+from custom_components.rental_control.allocator import protected_store
 from custom_components.rental_control.allocator import singleton
+from custom_components.rental_control.allocator.models import AllocationRequest
+from custom_components.rental_control.allocator.models import CycleObservation
+from custom_components.rental_control.allocator.models import CycleRequest
+from custom_components.rental_control.allocator.models import ProtectionLoadResult
+from custom_components.rental_control.allocator.models import ProtectionLoadState
 from custom_components.rental_control.allocator.registry_files import _IO_LOCK_NAME
 from custom_components.rental_control.allocator.singleton import get_allocator
 from custom_components.rental_control.allocator.storage_repair import ISSUE_ID
+from custom_components.rental_control.const import CONF_ASSOCIATION_GENERATION
+from custom_components.rental_control.const import CONF_ASSOCIATION_MODE
+from custom_components.rental_control.const import CONF_ASSOCIATION_TRANSACTION_ID
+from custom_components.rental_control.const import CONF_VERIFIED_KEYMASTER_ENTRY_ID
 from custom_components.rental_control.const import COORDINATOR
 from custom_components.rental_control.const import DOMAIN
 from custom_components.rental_control.const import PROTECTED_REGISTRY_STORE
@@ -472,3 +483,174 @@ async def test_lock_file_with_wrong_mode_heals_at_startup(
     assert ir.async_get(hass).async_get_issue(DOMAIN, ISSUE_ID) is None
     assert "lock_check" not in _protection_status_diagnostics(hass)
     assert _event_attributes(hass, entry)["slot_code"] == _LAST_FOUR
+
+
+_UNUSABLE_LOADS = [
+    pytest.param(
+        ProtectionLoadState.PROTECTIVE_UNKNOWN, "operation_failed", id="unknown"
+    ),
+    pytest.param(
+        ProtectionLoadState.PROTECTIVE_UNKNOWN, "quarantine_evidence", id="quarantined"
+    ),
+    pytest.param(
+        ProtectionLoadState.PROTECTIVE_UNKNOWN, "partial_history", id="unverifiable"
+    ),
+    pytest.param(
+        ProtectionLoadState.PROTECTIVE_UNKNOWN, "marker_missing", id="missing"
+    ),
+    pytest.param(
+        ProtectionLoadState.PROTECTIVE_UNKNOWN,
+        "external_restore_suspected",
+        id="restore-suspected",
+    ),
+    pytest.param(ProtectionLoadState.BUSY, "lock_unavailable", id="busy"),
+    pytest.param(ProtectionLoadState.UNAVAILABLE, "unsafe_lock", id="unsafe-lock"),
+    pytest.param(None, "protected_load_failed", id="load-failed"),
+]
+
+
+def _fail_registry_load(
+    monkeypatch: pytest.MonkeyPatch, state: ProtectionLoadState | None, failure: str
+) -> None:
+    """Make the protected registry load end in the given unusable state."""
+
+    async def load(
+        _lock: Any, _storage_dir: Path, *, on_completion: Any, **_kwargs: Any
+    ) -> ProtectionLoadResult:
+        """Report the chosen outcome exactly as the real recovery does."""
+        if state is None:
+            raise OSError("load failed")
+        result = ProtectionLoadResult(state, failure_code=failure)
+        on_completion(result)
+        return result
+
+    monkeypatch.setattr(protected_store, "async_recover_protection_files", load)
+
+
+def _locked_cycle(entry_id: str) -> CycleRequest:
+    """Build a lock-backed cycle asking for one new code."""
+    return CycleRequest(
+        observation=CycleObservation(
+            entry_id=entry_id,
+            lockname="front_door",
+            managed_slots=frozenset({10}),
+            observed_codes={},
+            unreadable_slots=frozenset(),
+        ),
+        adoptions=[],
+        rekeys=[],
+        allocations=[
+            AllocationRequest(
+                entry_id=entry_id,
+                identity_key="locked-stay",
+                preferred_code="2468",
+                code_length=4,
+                lockname="front_door",
+                slot=10,
+            )
+        ],
+        active_keys={"locked-stay"},
+    )
+
+
+@pytest.mark.parametrize("explicit", [False, True], ids=["legacy", "explicit"])
+@pytest.mark.parametrize(("state", "failure"), _UNUSABLE_LOADS)
+async def test_lockless_entry_publishes_under_every_unusable_registry_state(
+    hass: HomeAssistant,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    state: ProtectionLoadState | None,
+    failure: str,
+    explicit: bool,
+) -> None:
+    """No registry state withholds a lockless code; a lock stays gated (#1005).
+
+    The storage directory holds no registry files at all, as on the
+    reporter's installation, and none are written. An entry that chose
+    "no lock" explicitly publishes as well, though the registry cannot
+    confirm that choice.
+    """
+    storage = _isolated_storage(hass, tmp_path, monkeypatch)
+    _fail_registry_load(monkeypatch, state, failure)
+    entry = _entry("lockless")
+    if explicit:
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            title=entry.title,
+            version=entry.version,
+            minor_version=entry.minor_version,
+            unique_id=entry.unique_id,
+            entry_id=entry.entry_id,
+            data={
+                **entry.data,
+                CONF_ASSOCIATION_MODE: "explicit_lockless",
+                CONF_ASSOCIATION_GENERATION: 1,
+                CONF_ASSOCIATION_TRANSACTION_ID: "a" * 32,
+                CONF_VERIFIED_KEYMASTER_ENTRY_ID: None,
+            },
+        )
+
+    await _setup_all(hass, [entry])
+
+    store = hass.data[DOMAIN][PROTECTED_REGISTRY_STORE]
+    assert store.authorization_state.value != "ready"
+    assert _event_attributes(hass, entry)["slot_code"] == _LAST_FOUR
+    await _refresh(hass, entry)
+    assert _event_attributes(hass, entry)["slot_code"] == _LAST_FOUR
+    assert not list(storage.glob("rental_control.code_registry*"))
+
+    allocator = get_allocator(hass)
+    assert allocator is not None
+    assert not allocator._registry.records
+    locked = await allocator.async_resolve_cycle(_locked_cycle("locked"))
+    assert locked.blocked_reason == "protective_unknown"
+    assert locked.allocated["locked-stay"].code is None
+
+
+async def test_lockless_entry_keeps_publishing_after_registry_turns_unknown(
+    hass: HomeAssistant,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A registry that fails after it was verified still lets codes publish."""
+    _isolated_storage(hass, tmp_path, monkeypatch)
+    entry = _entry("runtime")
+    await _setup_all(hass, [entry], {entry.entry_id: _phone_ics(_LAST_FOUR)})
+    store = hass.data[DOMAIN][PROTECTED_REGISTRY_STORE]
+    assert store.authorization_state.value == "ready"
+    assert _event_attributes(hass, entry)["slot_code"] == _LAST_FOUR
+
+    store.mark_external_restore_suspected()
+    await _refresh(hass, entry, _phone_ics(_LAST_FOUR, "1357"))
+
+    assert store.authorization_state.value == "protective_unknown"
+    assert _event_attributes(hass, entry, 0)["slot_code"] == _LAST_FOUR
+    assert _event_attributes(hass, entry, 1)["slot_code"] == "1357"
+
+
+async def test_lockless_code_survives_the_commit_that_turns_registry_unknown(
+    hass: HomeAssistant,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The refresh whose commit latches the safety gate still publishes."""
+    _isolated_storage(hass, tmp_path, monkeypatch)
+    entry = _entry("commit")
+    await _setup_all(hass, [entry], {entry.entry_id: _phone_ics(_LAST_FOUR)})
+    store = hass.data[DOMAIN][PROTECTED_REGISTRY_STORE]
+    assert store.authorization_state.value == "ready"
+
+    async def fail_commit(*_args: Any, **_kwargs: Any) -> ProtectionLoadResult:
+        """Latch protective unknown as a failed envelope write would."""
+        store.mark_external_restore_suspected()
+        return ProtectionLoadResult(
+            ProtectionLoadState.PROTECTIVE_UNKNOWN,
+            failure_code="envelope_write_failed",
+        )
+
+    monkeypatch.setattr(issuance, "async_commit_staged_registry", fail_commit)
+    await _refresh(hass, entry, _phone_ics(_LAST_FOUR, "1357"))
+
+    assert store.authorization_state.value == "protective_unknown"
+    assert _event_attributes(hass, entry, 0)["slot_code"] == _LAST_FOUR
+    assert _event_attributes(hass, entry, 1)["slot_code"] == "1357"

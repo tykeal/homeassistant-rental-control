@@ -9,6 +9,7 @@ from typing import Any
 
 from .allocator.associations import AssociationMode
 from .allocator.associations import AssociationTuple
+from .allocator.registry_storage_models import ProtectionAuthorizationState
 from .const import ALLOCATOR
 from .const import CONF_ASSOCIATION_GENERATION
 from .const import CONF_ASSOCIATION_MODE
@@ -205,6 +206,13 @@ def lockless_allocation_allowed(hass: Any, config_entry: Any) -> bool:
         if isinstance(domain_data, dict)
         else None
     )
+    if (
+        getattr(store, "authorization_state", None)
+        is not ProtectionAuthorizationState.READY
+    ):
+        # An unusable registry cannot confirm the choice, but an entry
+        # without a lock has no slot to protect (#1005).
+        return True
     reader = getattr(store, "association_for_entry", None)
     try:
         return callable(reader) and reader(config_entry.entry_id) == association
