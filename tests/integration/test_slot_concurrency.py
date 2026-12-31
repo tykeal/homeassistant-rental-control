@@ -27,6 +27,8 @@ import pytest
 from custom_components.rental_control.event_overrides import EventOverrides
 from custom_components.rental_control.event_overrides import ReserveResult
 
+pytestmark = pytest.mark.usefixtures("fake_verified_keymaster")
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------

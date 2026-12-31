@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING
 from typing import Any
 
 from ..keymaster_operations import prepare_verified_intent
-from ..keymaster_operations import protected_registry_active
 from ..keymaster_operations import verified_lifecycle_active
 from ..keymaster_owner_fallback import async_bind_owner_for_planned_set
 from ..keymaster_slot_operations import async_slot_operation
@@ -18,11 +17,9 @@ from .apply_guard import capture_reservation_guard
 from .apply_guard import guarded_intent
 from .apply_reissue import apply_protected_rotation
 from .apply_set import build_set_operation_id
-from .apply_set import build_suppression_changes
 from .apply_set import build_tentative_override
 from .apply_set import decide_set_result_mutation
 from .apply_update import build_replacement_plan_id
-from .apply_update import build_update_time_suppression
 from .apply_update import parse_drift_fields
 from .apply_update import realign_update_times_override
 from .set_refusals import report_intent_refusal
@@ -52,12 +49,8 @@ _SET_REQUIRED_PROPERTIES = (
 )
 
 
-def _suppression_changes(
-    coordinator: Any, slot: int, res: Any, intent: Any
-) -> dict[str, str]:
+def _suppression_changes(slot: int, res: Any, intent: Any) -> dict[str, str]:
     """Build feedback suppression with only verified exact addresses."""
-    if intent is None:
-        return build_suppression_changes(coordinator.lockname, slot, res)
     return {
         intent.entity_id(
             f"switch.code_slots:{slot}.accesslimit_date_range_enabled"
@@ -73,12 +66,8 @@ def _suppression_changes(
     }
 
 
-def _update_time_suppression(
-    coordinator: Any, slot: int, res: Any, intent: Any
-) -> dict[str, str]:
+def _update_time_suppression(slot: int, res: Any, intent: Any) -> dict[str, str]:
     """Build date feedback suppression with verified exact addresses."""
-    if intent is None:
-        return build_update_time_suppression(coordinator.lockname, slot, res)
     return {
         intent.entity_id(
             f"datetime.code_slots:{slot}.accesslimit_date_range_start"
@@ -166,23 +155,16 @@ async def _apply_set(self, coordinator: Any, slot: int, res, plan_id: str):
 
 async def _apply_set_locked(self, coordinator: Any, slot: int, res, plan_id: str):
     """Apply a SET or ASSIGN action for one slot."""
-    verified = verified_lifecycle_active(coordinator)
-    if not verified and protected_registry_active(coordinator.hass):
+    if not verified_lifecycle_active(coordinator):
         return self._operation_result_type(kind="set", slot=slot, unconfirmed=True)
-    intent = None
-    guard = None
-    if verified:
-        guard = capture_reservation_guard(
-            self, coordinator, slot, res.identity_key, include_code=True
-        )
-        intent = await _prepare_set_intent(self, coordinator, slot, res.identity_key)
-        if intent is None:
-            return self._operation_result_type(kind="set", slot=slot, unconfirmed=True)
+    guard = capture_reservation_guard(
+        self, coordinator, slot, res.identity_key, include_code=True
+    )
+    intent = await _prepare_set_intent(self, coordinator, slot, res.identity_key)
+    if intent is None:
+        return self._operation_result_type(kind="set", slot=slot, unconfirmed=True)
     empty = await self._slot_confirmed_empty(coordinator, slot, intent=intent)
-    if verified:
-        report_set_refusal(
-            self, coordinator, slot, None if empty else "target_not_free"
-        )
+    report_set_refusal(self, coordinator, slot, None if empty else "target_not_free")
     if not empty:
         self._record_slot_error(slot, "slot not confirmed empty before set")
         return self._operation_result_type(
@@ -198,23 +180,16 @@ async def _apply_set_locked(self, coordinator: Any, slot: int, res, plan_id: str
         self._slot_miss_counts.pop(slot, None)
         self.suppress_state_changes(
             slot,
-            _suppression_changes(coordinator, slot, res, intent),
+            _suppression_changes(slot, res, intent),
         )
         if guard is not None:
             guard = guard.rebased()
-    if intent is None:
-        result = await self._module.async_fire_set_code(
-            coordinator,
-            self._slot_event_cls(res.slot_name, res.slot_code, res.start, res.end),
-            slot,
-        )
-    else:
-        result = await self._module.async_fire_set_code(
-            coordinator,
-            self._slot_event_cls(res.slot_name, res.slot_code, res.start, res.end),
-            slot,
-            verified_intent=guarded_intent(intent, guard),
-        )
+    result = await self._module.async_fire_set_code(
+        coordinator,
+        self._slot_event_cls(res.slot_name, res.slot_code, res.start, res.end),
+        slot,
+        verified_intent=guarded_intent(intent, guard),
+    )
     async with self._lock:
         rejection = await _set_invalidation_reason(
             self, slot, operation_id, intent, guard
@@ -300,8 +275,7 @@ async def _apply_update_times(self, coordinator: Any, slot: int, res):
 
 async def _apply_update_times_locked(self, coordinator: Any, slot: int, res):
     """Apply an UPDATE_TIMES action for one slot."""
-    verified = verified_lifecycle_active(coordinator)
-    if not verified and protected_registry_active(coordinator.hass):
+    if not verified_lifecycle_active(coordinator):
         return self._operation_result_type(
             kind="update_times", slot=slot, unconfirmed=True
         )
@@ -310,60 +284,44 @@ async def _apply_update_times_locked(self, coordinator: Any, slot: int, res):
             self._logger.debug(
                 "Realigned slot %d override with its observed booking", slot
             )
-    intent = None
-    guard = None
-    if verified:
-        guard = capture_reservation_guard(
-            self,
-            coordinator,
-            slot,
-            res.identity_key,
-            include_code=False,
-            echoes={"start_time": res.buffered_start, "end_time": res.buffered_end},
-        )
-        intent = await prepare_verified_intent(
-            coordinator,
-            slot,
-            res.identity_key,
-            (
-                f"text.code_slots:{slot}.name",
-                f"switch.code_slots:{slot}.accesslimit_date_range_enabled",
-                f"datetime.code_slots:{slot}.accesslimit_date_range_start",
-                f"datetime.code_slots:{slot}.accesslimit_date_range_end",
-            ),
-            "allocation",
-        )
-        if intent is None:
-            report_intent_refusal(
-                self, coordinator, slot, res.identity_key, "update_times"
-            )
-            return self._operation_result_type(
-                kind="update_times", slot=slot, unconfirmed=True
-            )
-        report_set_refusal(self, coordinator, slot, None, "update_times")
-    async with self._lock:
-        self.suppress_state_changes(
-            slot,
-            _update_time_suppression(coordinator, slot, res, intent),
-        )
+    guard = capture_reservation_guard(
+        self,
+        coordinator,
+        slot,
+        res.identity_key,
+        include_code=False,
+        echoes={"start_time": res.buffered_start, "end_time": res.buffered_end},
+    )
+    intent = await prepare_verified_intent(
+        coordinator,
+        slot,
+        res.identity_key,
+        (
+            f"text.code_slots:{slot}.name",
+            f"switch.code_slots:{slot}.accesslimit_date_range_enabled",
+            f"datetime.code_slots:{slot}.accesslimit_date_range_start",
+            f"datetime.code_slots:{slot}.accesslimit_date_range_end",
+        ),
+        "allocation",
+    )
     if intent is None:
-        result = await self._module.async_fire_update_times(
-            coordinator,
-            self._slot_event_cls(res.slot_name, res.slot_code, res.start, res.end),
-            slot,
+        report_intent_refusal(self, coordinator, slot, res.identity_key, "update_times")
+        return self._operation_result_type(
+            kind="update_times", slot=slot, unconfirmed=True
         )
-    else:
-        result = await self._module.async_fire_update_times(
-            coordinator,
-            self._slot_event_cls(res.slot_name, res.slot_code, res.start, res.end),
-            slot,
-            verified_intent=guarded_intent(intent, guard),
-        )
+    report_set_refusal(self, coordinator, slot, None, "update_times")
+    async with self._lock:
+        self.suppress_state_changes(slot, _update_time_suppression(slot, res, intent))
+    result = await self._module.async_fire_update_times(
+        coordinator,
+        self._slot_event_cls(res.slot_name, res.slot_code, res.start, res.end),
+        slot,
+        verified_intent=guarded_intent(intent, guard),
+    )
     if result.confirmed:
         async with self._lock:
-            if intent is not None and (
-                not await intent.async_is_current()
-                or (guard is not None and not guard.is_current())
+            if not await intent.async_is_current() or (
+                guard is not None and not guard.is_current()
             ):
                 return self._operation_result_type(
                     kind="update_times", slot=slot, unconfirmed=True

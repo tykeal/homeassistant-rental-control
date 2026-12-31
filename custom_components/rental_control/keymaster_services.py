@@ -6,9 +6,6 @@ from __future__ import annotations
 
 import asyncio
 
-from homeassistant.components.button import DOMAIN as BUTTON
-from homeassistant.components.text import DOMAIN as TEXT
-
 from .helpers import OperationResult
 from .keymaster_date_services import (
     _async_wait_for_expected_datetime as _async_wait_for_expected_datetime,
@@ -20,9 +17,6 @@ from .keymaster_ownership_reports import clear_slot_ownership_mismatch
 from .keymaster_ownership_reports import report_slot_ownership_mismatch
 from .keymaster_runtime import coordinator_keymaster_runtime_enabled
 from .keymaster_service_helpers import KeymasterServiceDeps
-from .keymaster_service_helpers import (
-    _require_legacy_address as _require_legacy_address,
-)
 from .keymaster_service_helpers import (
     async_wait_for_expected_name as _async_wait_for_expected_name,
 )
@@ -63,29 +57,20 @@ async def _async_fire_set_code_locked(
     deps.logger.debug("Slot: %s", slot)
     if not coordinator_keymaster_runtime_enabled(coordinator):
         return OperationResult(kind="set", slot=slot, unconfirmed=True)
-    lockname: str = coordinator.lockname
-    if verified_intent is None:
-        try:
-            _require_legacy_address(coordinator)
-        except VerifiedOperationRejected:
-            return OperationResult(kind="set", slot=slot, unconfirmed=True)
-    if verified_intent is None and not lockname:
+    if verified_intent is None or verified_intent.slot != slot:
         return OperationResult(kind="set", slot=slot, unconfirmed=True)
-    if verified_intent is not None:
-        if verified_intent.slot != slot:
-            return OperationResult(kind="set", slot=slot, unconfirmed=True)
-        try:
-            for property_key in (
-                f"switch.code_slots:{slot}.enabled",
-                f"switch.code_slots:{slot}.accesslimit_date_range_enabled",
-                f"datetime.code_slots:{slot}.accesslimit_date_range_start",
-                f"datetime.code_slots:{slot}.accesslimit_date_range_end",
-                f"text.code_slots:{slot}.pin",
-                f"text.code_slots:{slot}.name",
-            ):
-                verified_intent.entity_id(property_key)
-        except VerifiedOperationRejected:
-            return OperationResult(kind="set", slot=slot, unconfirmed=True)
+    try:
+        for property_key in (
+            f"switch.code_slots:{slot}.enabled",
+            f"switch.code_slots:{slot}.accesslimit_date_range_enabled",
+            f"datetime.code_slots:{slot}.accesslimit_date_range_start",
+            f"datetime.code_slots:{slot}.accesslimit_date_range_end",
+            f"text.code_slots:{slot}.pin",
+            f"text.code_slots:{slot}.name",
+        ):
+            verified_intent.entity_id(property_key)
+    except VerifiedOperationRejected:
+        return OperationResult(kind="set", slot=slot, unconfirmed=True)
     slot_name = _slot_display_name(coordinator, event, deps)
     expected_name = event.extra_state_attributes["slot_name"]
     if not coordinator.event_overrides.verify_slot_ownership(slot, expected_name):
@@ -102,17 +87,10 @@ async def _async_fire_set_code_locked(
             error="invalid_date_window",
         )
     try:
-        await _disable_slot(coordinator, slot, lockname, deps, intent=verified_intent)
-        await _enable_date_range(coordinator, slot, lockname, intent=verified_intent)
-        await _write_slot_payload(
-            coordinator,
-            slot,
-            lockname,
-            (event, window, slot_name),
-            deps,
-            intent=verified_intent,
-        )
-        await _enable_slot(coordinator, slot, lockname, deps, intent=verified_intent)
+        await _disable_slot(slot, verified_intent)
+        await _enable_date_range(slot, verified_intent)
+        await _write_slot_payload(slot, (event, window, slot_name), verified_intent)
+        await _enable_slot(slot, verified_intent)
     except VerifiedOperationRejected:
         return OperationResult(kind="set", slot=slot, unconfirmed=True)
     except asyncio.CancelledError:
@@ -120,32 +98,22 @@ async def _async_fire_set_code_locked(
     except Exception as exc:
         return _operation_failure_result(coordinator, slot, "set", exc, deps)
     return await _confirm_set_result(
-        coordinator,
-        slot,
-        lockname,
-        slot_name,
-        deps,
-        intent=verified_intent,
+        coordinator, slot, slot_name, deps, verified_intent
     )
 
 
 async def _confirm_set_result(
     coordinator,
     slot: int,
-    lockname: str,
     slot_name: str,
     deps: KeymasterServiceDeps,
-    *,
-    intent: VerifiedOperationIntent | None = None,
+    intent: VerifiedOperationIntent,
 ) -> OperationResult:
     """Confirm a set-code operation by reading the expected name."""
-    if intent is None:
-        name_entity = f"{TEXT}.{lockname}_code_slot_{slot}_name"
-    else:
-        try:
-            name_entity = intent.entity_id(f"text.code_slots:{slot}.name")
-        except VerifiedOperationRejected:
-            return OperationResult(kind="set", slot=slot, unconfirmed=True)
+    try:
+        name_entity = intent.entity_id(f"text.code_slots:{slot}.name")
+    except VerifiedOperationRejected:
+        return OperationResult(kind="set", slot=slot, unconfirmed=True)
     if not await _async_wait_for_expected_name(
         coordinator.hass,
         name_entity,
@@ -170,27 +138,14 @@ async def _async_fire_clear_code_locked(
     deps.logger.debug("In async_fire_clear_code - slot: %s", slot)
     if not coordinator_keymaster_runtime_enabled(coordinator):
         return OperationResult(kind="clear", slot=slot, unconfirmed=True)
-    reset_entity = _clear_entity_targets(
+    if verified_intent is None or not _clear_targets_verified(
         coordinator, slot, expected_name, deps, verified_intent
-    )
-    if reset_entity is None:
+    ):
         return OperationResult(kind="clear", slot=slot, unconfirmed=True)
-    hass = coordinator.hass
 
     reset_error: Exception | None = None
     try:
-        if verified_intent is None:
-            await hass.services.async_call(
-                domain=BUTTON,
-                service="press",
-                target={"entity_id": reset_entity},
-                blocking=True,
-            )
-        else:
-            await verified_intent.async_call(
-                f"button.code_slots:{slot}.reset",
-                "press",
-            )
+        await verified_intent.async_call(f"button.code_slots:{slot}.reset", "press")
     except VerifiedOperationRejected:
         return OperationResult(kind="clear", slot=slot, unconfirmed=True)
     except asyncio.CancelledError:
@@ -199,19 +154,17 @@ async def _async_fire_clear_code_locked(
         # Still clear the name and PIN directly below, then report failure.
         reset_error = exc
     await deps.sleep(0.5)
-    if verified_intent is not None and not await verified_intent.async_is_current(
-        allow_native_empty_text=True
-    ):
+    if not await verified_intent.async_is_current(allow_native_empty_text=True):
         if reset_error is not None:
             return _operation_failure_result(
                 coordinator, slot, "clear", reset_error, deps
             )
         return OperationResult(kind="clear", slot=slot, unconfirmed=True)
     unconfirmed, lingering_name = await _classify_text_after_reset(
-        coordinator, slot, "name", deps, intent=verified_intent
+        coordinator, slot, "name", deps, verified_intent
     )
     pin_unconfirmed, lingering_pin = await _classify_text_after_reset(
-        coordinator, slot, "pin", deps, intent=verified_intent
+        coordinator, slot, "pin", deps, verified_intent
     )
     if reset_error is not None:
         # Empty local text cannot prove a failed reset cleared the lock.
@@ -229,37 +182,28 @@ async def _async_fire_clear_code_locked(
     )
 
 
-def _clear_entity_targets(
+def _clear_targets_verified(
     coordinator,
     slot: int,
     expected_name: str | None,
     deps: KeymasterServiceDeps,
-    intent: VerifiedOperationIntent | None,
-) -> str | None:
-    """Resolve the exact reset entity before dispatch."""
-    if intent is None:
-        try:
-            _require_legacy_address(coordinator)
-        except VerifiedOperationRejected:
-            return None
-        if not coordinator.lockname:
-            return None
-        reset_entity = f"{BUTTON}.{coordinator.lockname}_code_slot_{slot}_reset"
-    else:
-        if intent.slot != slot:
-            return None
-        try:
-            reset_entity = intent.entity_id(f"button.code_slots:{slot}.reset")
-            intent.entity_id(f"text.code_slots:{slot}.name")
-            intent.entity_id(f"text.code_slots:{slot}.pin")
-        except VerifiedOperationRejected:
-            return None
+    intent: VerifiedOperationIntent,
+) -> bool:
+    """Resolve the exact reset, name, and PIN entities before dispatch."""
+    if intent.slot != slot:
+        return False
+    try:
+        intent.entity_id(f"button.code_slots:{slot}.reset")
+        intent.entity_id(f"text.code_slots:{slot}.name")
+        intent.entity_id(f"text.code_slots:{slot}.pin")
+    except VerifiedOperationRejected:
+        return False
     if expected_name is not None:
         if not coordinator.event_overrides.verify_slot_ownership(slot, expected_name):
             report_slot_ownership_mismatch(coordinator, slot, "clear_code", deps.logger)
-            return None
+            return False
         clear_slot_ownership_mismatch(coordinator, slot, "clear_code")
-    return reset_entity
+    return True
 
 
 async def _classify_text_after_reset(
@@ -267,8 +211,7 @@ async def _classify_text_after_reset(
     slot: int,
     field: str,
     deps,
-    *,
-    intent: VerifiedOperationIntent | None = None,
+    intent: VerifiedOperationIntent,
 ) -> tuple[bool, bool]:
     """Return unconfirmed and lingering flags for a reset name or PIN.
 
@@ -280,13 +223,10 @@ async def _classify_text_after_reset(
     it, so a PIN the reset left behind always stays lingering, as does a
     name the direct clear could not remove.
     """
-    if intent is None:
-        entity_id = f"{TEXT}.{coordinator.lockname}_code_slot_{slot}_{field}"
-    else:
-        try:
-            entity_id = intent.entity_id(f"text.code_slots:{slot}.{field}")
-        except VerifiedOperationRejected:
-            return True, False
+    try:
+        entity_id = intent.entity_id(f"text.code_slots:{slot}.{field}")
+    except VerifiedOperationRejected:
+        return True, False
     state = coordinator.hass.states.get(entity_id)
     if state is None or deps.is_unreadable_text(state.state):
         return True, False
@@ -296,9 +236,7 @@ async def _classify_text_after_reset(
         "Slot %d %s persisted after reset; clearing it directly", slot, field
     )
     try:
-        await _force_clear_text(
-            coordinator, slot, field, entity_id, deps, intent=intent
-        )
+        await _force_clear_text(slot, field, deps, intent)
     except VerifiedOperationRejected:
         return True, False
     if field == "pin":

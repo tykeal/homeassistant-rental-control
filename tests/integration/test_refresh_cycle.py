@@ -26,6 +26,7 @@ from homeassistant.const import STATE_UNKNOWN
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.issue_registry import async_get as async_get_issue_registry
 import homeassistant.util.dt as dt_util
+import pytest
 from pytest_homeassistant.common import MockConfigEntry
 from pytest_homeassistant.common import async_fire_time_changed
 
@@ -48,6 +49,8 @@ from tests.integration.helpers import future_ics
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
+
+pytestmark = pytest.mark.usefixtures("fake_verified_keymaster")
 
 
 def _state(value: str) -> MagicMock:
@@ -1900,7 +1903,7 @@ class TestStaleMisassignedSlot:
             """Return a confirmed clear result for the given slot."""
             return OperationResult(kind="clear", slot=slot, confirmed=True)
 
-        async def mock_set(coord, event, slot):
+        async def mock_set(coord, event, slot, **kwargs):
             """Return a confirmed set result for the given slot."""
             return OperationResult(kind="set", slot=slot, confirmed=True)
 

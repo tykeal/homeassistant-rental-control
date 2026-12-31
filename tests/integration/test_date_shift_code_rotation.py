@@ -56,6 +56,8 @@ _NEW_END = _OLD_END
 _PEER_START = datetime(2025, 1, 5, 16, tzinfo=dt_util.UTC)
 _PEER_END = datetime(2025, 1, 9, 11, tzinfo=dt_util.UTC)
 
+pytestmark = pytest.mark.usefixtures("fake_verified_keymaster")
+
 
 @pytest.fixture(autouse=True)
 def _freeze_before_checkin() -> Any:
@@ -311,13 +313,13 @@ async def _apply(
             new_callable=AsyncMock,
         ) as update_times,
     ):
-        set_code.side_effect = lambda _c, _e, slot: OperationResult(
+        set_code.side_effect = lambda _c, _e, slot, **_kw: OperationResult(
             kind="set",
             slot=slot,
             confirmed=confirm_set,
             unconfirmed=not confirm_set,
         )
-        update_times.side_effect = lambda _c, _e, slot: OperationResult(
+        update_times.side_effect = lambda _c, _e, slot, **_kw: OperationResult(
             kind="update_times", slot=slot, confirmed=True
         )
         operation_results = await overrides.async_apply_plan(

@@ -27,6 +27,8 @@ from custom_components.rental_control.keymaster_services import (
     _classify_text_after_reset,
 )
 
+from tests.verified_route_fake import fake_intent
+
 _ENTRY = "clear-evidence-entry"
 _KM_A = "known-keymaster-a"
 _CODE = "5731"
@@ -170,8 +172,9 @@ async def test_pin_left_by_reset_is_cleared_but_not_confirmed(
 
 async def test_missing_pin_state_is_not_clear_evidence(hass) -> None:
     """An absent entity cannot confirm local clear."""
+    coordinator = SimpleNamespace(hass=hass, lockname="front")
     result = await _classify_text_after_reset(
-        SimpleNamespace(hass=hass, lockname="front"), _SLOT, "pin", _TEXT_DEPS
+        coordinator, _SLOT, "pin", _TEXT_DEPS, fake_intent(coordinator, _SLOT)
     )
     assert result == (True, False)
 

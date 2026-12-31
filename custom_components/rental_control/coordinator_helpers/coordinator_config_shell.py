@@ -7,8 +7,6 @@
 
 from __future__ import annotations
 
-import asyncio
-from collections.abc import Coroutine
 from collections.abc import Mapping
 from datetime import date
 from datetime import datetime
@@ -18,10 +16,8 @@ from datetime import tzinfo
 import importlib
 import logging
 from typing import Any
-from typing import cast
 from zoneinfo import ZoneInfo  # noreorder
 
-from homeassistant.components.datetime import DOMAIN as DATETIME
 from homeassistant.const import CONF_NAME
 from homeassistant.const import CONF_URL
 from homeassistant.const import CONF_VERIFY_SSL
@@ -56,7 +52,6 @@ from ..event_overrides import EventOverrides
 from ..helpers import configured_lock_slug
 from ..keymaster_operations import persisted_owner_identity_for_slot
 from ..keymaster_operations import prepare_verified_intent
-from ..keymaster_operations import protected_registry_active
 from ..keymaster_operations import verified_lifecycle_active
 from ..keymaster_runtime import coordinator_keymaster_runtime_enabled
 from ..keymaster_runtime import derived_lock_name
@@ -64,7 +59,6 @@ from ..keymaster_runtime import explicitly_lockless
 from ..keymaster_runtime import lock_tracking_key
 from ..keymaster_slot_operations import async_slot_operation
 from ..util import apply_buffer
-from ..util import check_gather_results
 from . import config_update
 
 _LOGGER = logging.getLogger(__name__)
@@ -213,14 +207,11 @@ class CoordinatorConfigMixin:
                     self, slot, old_before, old_after
                 )
                 continue
-            if protected_registry_active(self.hass):
-                _LOGGER.warning(
-                    "Date update skipped for slot %s because verified "
-                    "Keymaster identity is unavailable",
-                    slot,
-                )
-                continue
-            await _async_update_legacy_buffer_slot(self, slot, old_before, old_after)
+            _LOGGER.warning(
+                "Date update skipped for slot %s because verified "
+                "Keymaster identity is unavailable",
+                slot,
+            )
 
 
 def _buffered_override_window(
@@ -366,73 +357,4 @@ async def _confirm_verified_buffer_window(
         buffered_start,
         _util._SET_CODE_CONFIRMATION_TIMEOUT,
         intent=intent,
-    )
-
-
-async def _async_update_legacy_buffer_slot(
-    coordinator: Any,
-    slot: int,
-    old_before: int,
-    old_after: int,
-) -> None:
-    """Preserve existing slug-based date update behavior for legacy entries."""
-    current_override = coordinator.event_overrides.overrides.get(slot)
-    if current_override is None:
-        return
-    expected_generation = coordinator.event_overrides.get_feedback_generation(slot)
-    override_snapshot = dict(current_override)
-    start, end, buffered_start, buffered_end = _buffered_override_window(
-        coordinator, override_snapshot, old_before, old_after
-    )
-    start_entity = (
-        f"{DATETIME}.{coordinator.lockname}_code_slot_{slot}_date_range_start"
-    )
-    end_entity = f"{DATETIME}.{coordinator.lockname}_code_slot_{slot}_date_range_end"
-    coordinator.event_overrides.suppress_state_changes(
-        slot,
-        {
-            start_entity: buffered_start.isoformat(),
-            end_entity: buffered_end.isoformat(),
-        },
-    )
-    calls: list[Coroutine] = []
-    calls = _coordinator_module().add_call(
-        coordinator.hass,
-        calls,
-        DATETIME,
-        "set_value",
-        end_entity,
-        {"datetime": buffered_end},
-    )
-    calls = _coordinator_module().add_call(
-        coordinator.hass,
-        calls,
-        DATETIME,
-        "set_value",
-        start_entity,
-        {"datetime": buffered_start},
-    )
-    results = await asyncio.gather(*calls, return_exceptions=True)
-    check_gather_results(
-        results,
-        f"Buffer time update slot {slot} ({coordinator.lockname})",
-        _LOGGER,
-    )
-    updated_start = (
-        buffered_start
-        if isinstance(buffered_start, datetime)
-        else cast(datetime, start)
-    )
-    updated_end = (
-        buffered_end if isinstance(buffered_end, datetime) else cast(datetime, end)
-    )
-    await coordinator.event_overrides.async_update_times(
-        slot,
-        updated_start,
-        updated_end,
-        expected_generation=expected_generation,
-        expected_times=(
-            override_snapshot["start_time"],
-            override_snapshot["end_time"],
-        ),
     )

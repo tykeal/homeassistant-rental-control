@@ -8,6 +8,7 @@ from __future__ import annotations
 from datetime import datetime
 from datetime import timezone
 from types import SimpleNamespace
+from typing import Any
 from typing import cast
 
 from homeassistant.config_entries import ConfigEntry
@@ -265,12 +266,13 @@ def test_lockless_entry_publishes_allocated_code_immediately() -> None:
 
 
 def _with_lock_pin(coordinator: RentalControlCoordinator, pin: str | None) -> None:
-    """Attach a fake Keymaster PIN entity state to the coordinator."""
+    """Make the coordinator observe ``pin`` as the lock's verified PIN."""
     coordinator.lockname = "front_door"
     state = None if pin is None else SimpleNamespace(state=pin)
     coordinator.hass = as_hass(
         SimpleNamespace(states=SimpleNamespace(get=lambda _entity_id: state))
     )
+    cast(Any, coordinator)._observed_pin = lambda _slot: pin
 
 
 def _apply_results(

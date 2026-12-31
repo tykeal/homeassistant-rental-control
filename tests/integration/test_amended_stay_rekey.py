@@ -62,6 +62,8 @@ _ANONYMOUS = {
     "peer_uid": "8765432@booking.com",
 }
 
+pytestmark = pytest.mark.usefixtures("fake_verified_keymaster")
+
 
 def _entry(url: str, timezone: str = "UTC") -> MockConfigEntry:
     """Return a lock-backed entry managing slots 6 and 7."""

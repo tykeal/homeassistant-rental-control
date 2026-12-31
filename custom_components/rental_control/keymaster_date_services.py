@@ -1,13 +1,10 @@
 # SPDX-FileCopyrightText: 2026 Andrew Grimberg <tykeal@bardicgrove.org>
 # SPDX-License-Identifier: Apache-2.0
-"""Verified and legacy Keymaster date-range operations."""
+"""Verified Keymaster date-range operations."""
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Coroutine
-
-from homeassistant.components.datetime import DOMAIN as DATETIME
 
 from .helpers import OperationResult
 from .keymaster_operations import VerifiedOperationIntent
@@ -17,12 +14,8 @@ from .keymaster_ownership_reports import report_slot_ownership_mismatch
 from .keymaster_runtime import coordinator_keymaster_runtime_enabled
 from .keymaster_service_helpers import KeymasterServiceDeps
 from .keymaster_service_helpers import (
-    _require_legacy_address as _require_legacy_address,
-)
-from .keymaster_service_helpers import (
     async_wait_for_expected_datetime as _async_wait_for_expected_datetime,
 )
-from .keymaster_service_helpers import run_gathered as _run_gathered
 from .keymaster_service_values import buffered_window as _buffered_window
 from .keymaster_slot_operations import async_slot_operation
 
@@ -38,27 +31,18 @@ async def _async_fire_update_times_locked(
     """Update times on slot."""
     if not coordinator_keymaster_runtime_enabled(coordinator):
         return OperationResult(kind="update_times", slot=slot, unconfirmed=True)
-    lockname: str = coordinator.lockname
     slot_name: str = event.extra_state_attributes["slot_name"]
-    if not slot or (verified_intent is None and not lockname):
+    if not slot or verified_intent is None or verified_intent.slot != slot:
         return OperationResult(kind="update_times", slot=slot, unconfirmed=True)
-    if verified_intent is None:
-        try:
-            _require_legacy_address(coordinator)
-        except VerifiedOperationRejected:
-            return OperationResult(kind="update_times", slot=slot, unconfirmed=True)
-    if verified_intent is not None:
-        try:
-            if verified_intent.slot != slot:
-                raise VerifiedOperationRejected("operation_not_current")
-            verified_intent.entity_id(
-                f"datetime.code_slots:{slot}.accesslimit_date_range_start"
-            )
-            verified_intent.entity_id(
-                f"datetime.code_slots:{slot}.accesslimit_date_range_end"
-            )
-        except VerifiedOperationRejected:
-            return OperationResult(kind="update_times", slot=slot, unconfirmed=True)
+    try:
+        verified_intent.entity_id(
+            f"datetime.code_slots:{slot}.accesslimit_date_range_start"
+        )
+        verified_intent.entity_id(
+            f"datetime.code_slots:{slot}.accesslimit_date_range_end"
+        )
+    except VerifiedOperationRejected:
+        return OperationResult(kind="update_times", slot=slot, unconfirmed=True)
     if not coordinator.event_overrides.verify_slot_ownership(slot, slot_name):
         report_slot_ownership_mismatch(coordinator, slot, "update_times", deps.logger)
         return OperationResult(kind="update_times", slot=slot, unconfirmed=True)
@@ -70,9 +54,7 @@ async def _async_fire_update_times_locked(
             kind="update_times", slot=slot, failed=True, error=str(exc)
         )
     try:
-        await _write_update_time_calls(
-            coordinator, slot, lockname, window, deps, intent=verified_intent
-        )
+        await _write_update_time_calls(slot, window, verified_intent)
     except VerifiedOperationRejected:
         return OperationResult(kind="update_times", slot=slot, unconfirmed=True)
     except asyncio.CancelledError:
@@ -81,79 +63,44 @@ async def _async_fire_update_times_locked(
         return OperationResult(
             kind="update_times", slot=slot, failed=True, error=str(exc)
         )
-    return await _confirm_update_times(
-        coordinator, slot, lockname, window, deps, intent=verified_intent
-    )
+    return await _confirm_update_times(coordinator, slot, window, deps, verified_intent)
 
 
 async def _write_update_time_calls(
-    coordinator,
-    slot: int,
-    lockname: str,
-    window,
-    deps,
-    *,
-    intent: VerifiedOperationIntent | None = None,
+    slot: int, window, intent: VerifiedOperationIntent
 ) -> None:
     """Write Keymaster end then start datetime values."""
     buffered_start, buffered_end = window
-    if intent is not None:
-        await intent.async_call(
-            f"datetime.code_slots:{slot}.accesslimit_date_range_end",
-            "set_value",
-            {"datetime": buffered_end},
-        )
-        await intent.async_call(
-            f"datetime.code_slots:{slot}.accesslimit_date_range_start",
-            "set_value",
-            {"datetime": buffered_start},
-        )
-        return
-    _require_legacy_address(coordinator)
-    coro: list[Coroutine] = []
-    deps.add_call(
-        coordinator.hass,
-        coro,
-        DATETIME,
+    await intent.async_call(
+        f"datetime.code_slots:{slot}.accesslimit_date_range_end",
         "set_value",
-        f"datetime.{lockname}_code_slot_{slot}_date_range_end",
         {"datetime": buffered_end},
     )
-    deps.add_call(
-        coordinator.hass,
-        coro,
-        DATETIME,
+    await intent.async_call(
+        f"datetime.code_slots:{slot}.accesslimit_date_range_start",
         "set_value",
-        f"datetime.{lockname}_code_slot_{slot}_date_range_start",
         {"datetime": buffered_start},
     )
-    await _run_gathered(coro, deps)
 
 
 async def _confirm_update_times(
     coordinator,
     slot: int,
-    lockname: str,
     window,
     deps,
-    *,
-    intent: VerifiedOperationIntent | None = None,
+    intent: VerifiedOperationIntent,
 ) -> OperationResult:
     """Confirm start and end datetime entity values."""
     buffered_start, buffered_end = window
-    if intent is None:
-        start_entity_id = f"datetime.{lockname}_code_slot_{slot}_date_range_start"
-        end_entity_id = f"datetime.{lockname}_code_slot_{slot}_date_range_end"
-    else:
-        try:
-            start_entity_id = intent.entity_id(
-                f"datetime.code_slots:{slot}.accesslimit_date_range_start"
-            )
-            end_entity_id = intent.entity_id(
-                f"datetime.code_slots:{slot}.accesslimit_date_range_end"
-            )
-        except VerifiedOperationRejected:
-            return OperationResult(kind="update_times", slot=slot, unconfirmed=True)
+    try:
+        start_entity_id = intent.entity_id(
+            f"datetime.code_slots:{slot}.accesslimit_date_range_start"
+        )
+        end_entity_id = intent.entity_id(
+            f"datetime.code_slots:{slot}.accesslimit_date_range_end"
+        )
+    except VerifiedOperationRejected:
+        return OperationResult(kind="update_times", slot=slot, unconfirmed=True)
     start_confirmed, end_confirmed = await asyncio.gather(
         _async_wait_for_expected_datetime(
             coordinator.hass,

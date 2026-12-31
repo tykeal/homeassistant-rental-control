@@ -54,6 +54,8 @@ from custom_components.rental_control.util import is_cleared_keymaster_text_stat
 from custom_components.rental_control.util import normalize_uid
 from custom_components.rental_control.util import trim_name
 
+from tests.verified_route_fake import fake_intent
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
@@ -1340,12 +1342,15 @@ class TestAsyncFireClearCode:
         coordinator.hass.services.async_call = AsyncMock()
         coordinator.hass.states.get.return_value = None
 
-        await async_fire_clear_code(coordinator, 10)
+        await async_fire_clear_code(
+            coordinator, 10, verified_intent=fake_intent(coordinator, 10)
+        )
 
         coordinator.hass.services.async_call.assert_awaited_once_with(
             domain="button",
             service="press",
             target={"entity_id": "button.front_door_code_slot_10_reset"},
+            service_data={},
             blocking=True,
         )
 
@@ -1356,7 +1361,9 @@ class TestAsyncFireClearCode:
         coordinator.lockname = ""
         coordinator.hass.services.async_call = AsyncMock()
 
-        await async_fire_clear_code(coordinator, 10)
+        await async_fire_clear_code(
+            coordinator, 10, verified_intent=fake_intent(coordinator, 10)
+        )
 
         coordinator.hass.services.async_call.assert_not_awaited()
 
@@ -1367,7 +1374,9 @@ class TestAsyncFireClearCode:
         coordinator.lockname = None
         coordinator.hass.services.async_call = AsyncMock()
 
-        await async_fire_clear_code(coordinator, 10)
+        await async_fire_clear_code(
+            coordinator, 10, verified_intent=fake_intent(coordinator, 10)
+        )
 
         coordinator.hass.services.async_call.assert_not_awaited()
 
@@ -1391,7 +1400,9 @@ class TestClearCodePostClearVerification:
         name_state.state = ""
         coordinator.hass.states.get.return_value = name_state
 
-        await async_fire_clear_code(coordinator, 10)
+        await async_fire_clear_code(
+            coordinator, 10, verified_intent=fake_intent(coordinator, 10)
+        )
 
         # Only the button.press call should have been made
         coordinator.hass.services.async_call.assert_awaited_once_with(
@@ -1400,6 +1411,7 @@ class TestClearCodePostClearVerification:
             target={
                 "entity_id": "button.front_door_code_slot_10_reset",
             },
+            service_data={},
             blocking=True,
         )
 
@@ -1414,7 +1426,9 @@ class TestClearCodePostClearVerification:
 
         coordinator.hass.states.get.side_effect = _slot_states(name="Ghost")
 
-        await async_fire_clear_code(coordinator, 10)
+        await async_fire_clear_code(
+            coordinator, 10, verified_intent=fake_intent(coordinator, 10)
+        )
 
         calls = coordinator.hass.services.async_call.await_args_list
         assert len(calls) == 2
@@ -1442,7 +1456,9 @@ class TestClearCodePostClearVerification:
         )
 
         # Should not raise
-        await async_fire_clear_code(coordinator, 10)
+        await async_fire_clear_code(
+            coordinator, 10, verified_intent=fake_intent(coordinator, 10)
+        )
 
         assert coordinator.hass.services.async_call.await_count == 2
 
@@ -1459,7 +1475,9 @@ class TestClearCodePostClearVerification:
         name_state.state = "unknown"
         coordinator.hass.states.get.return_value = name_state
 
-        result = await async_fire_clear_code(coordinator, 10)
+        result = await async_fire_clear_code(
+            coordinator, 10, verified_intent=fake_intent(coordinator, 10)
+        )
 
         coordinator.hass.services.async_call.assert_awaited_once()
         assert result.confirmed is True
@@ -1477,7 +1495,9 @@ class TestClearCodePostClearVerification:
         name_state.state = "unavailable"
         coordinator.hass.states.get.return_value = name_state
 
-        result = await async_fire_clear_code(coordinator, 10)
+        result = await async_fire_clear_code(
+            coordinator, 10, verified_intent=fake_intent(coordinator, 10)
+        )
 
         coordinator.hass.services.async_call.assert_awaited_once()
         assert result.unconfirmed is True
@@ -1503,7 +1523,9 @@ class TestClearCodePostClearVerification:
 
         coordinator.hass.services.async_call = AsyncMock(side_effect=services)
 
-        result = await async_fire_clear_code(coordinator, 10)
+        result = await async_fire_clear_code(
+            coordinator, 10, verified_intent=fake_intent(coordinator, 10)
+        )
 
         set_call = coordinator.hass.services.async_call.await_args_list[1]
         assert set_call.kwargs["target"] == {
@@ -1514,7 +1536,9 @@ class TestClearCodePostClearVerification:
         assert result.lingering_pin is True
         coordinator.event_overrides.record_retry_failure.assert_called_once_with(10)
 
-        result = await async_fire_clear_code(coordinator, 10)
+        result = await async_fire_clear_code(
+            coordinator, 10, verified_intent=fake_intent(coordinator, 10)
+        )
 
         assert result.confirmed is True
         coordinator.event_overrides.record_retry_success.assert_called_once_with(10)
@@ -1532,7 +1556,9 @@ class TestClearCodePostClearVerification:
         )
         coordinator.event_overrides.record_retry_failure.return_value = False
 
-        result = await async_fire_clear_code(coordinator, 10)
+        result = await async_fire_clear_code(
+            coordinator, 10, verified_intent=fake_intent(coordinator, 10)
+        )
 
         assert coordinator.hass.services.async_call.await_count == 2
         assert result.unconfirmed is True
@@ -1551,7 +1577,9 @@ class TestClearCodePostClearVerification:
         )
         coordinator.hass.states.get.side_effect = _slot_states(name="", pin="9876")
 
-        result = await async_fire_clear_code(coordinator, 10)
+        result = await async_fire_clear_code(
+            coordinator, 10, verified_intent=fake_intent(coordinator, 10)
+        )
 
         set_call = coordinator.hass.services.async_call.await_args_list[1]
         assert set_call.kwargs["target"] == {
@@ -1607,7 +1635,12 @@ class TestAsyncFireSetCode:
         coordinator.lockname = ""
         coordinator.hass.services.async_call = AsyncMock()
 
-        await async_fire_set_code(coordinator, self._make_event(), 10)
+        await async_fire_set_code(
+            coordinator,
+            self._make_event(),
+            10,
+            verified_intent=fake_intent(coordinator, 10),
+        )
 
         coordinator.hass.services.async_call.assert_not_awaited()
 
@@ -1622,7 +1655,9 @@ class TestAsyncFireSetCode:
         coordinator.hass.services.async_call = AsyncMock()
 
         event = self._make_event()
-        await async_fire_set_code(coordinator, event, 10)
+        await async_fire_set_code(
+            coordinator, event, 10, verified_intent=fake_intent(coordinator, 10)
+        )
 
         calls = coordinator.hass.services.async_call.await_args_list
 
@@ -1657,7 +1692,9 @@ class TestAsyncFireSetCode:
         coordinator.hass.services.async_call = AsyncMock()
 
         event = self._make_event(slot_name="Guest")
-        await async_fire_set_code(coordinator, event, 10)
+        await async_fire_set_code(
+            coordinator, event, 10, verified_intent=fake_intent(coordinator, 10)
+        )
 
         # Find the name set_value call
         calls = coordinator.hass.services.async_call.await_args_list
@@ -1679,7 +1716,9 @@ class TestAsyncFireSetCode:
         coordinator.hass.services.async_call = AsyncMock()
 
         event = self._make_event(slot_name="Guest")
-        await async_fire_set_code(coordinator, event, 10)
+        await async_fire_set_code(
+            coordinator, event, 10, verified_intent=fake_intent(coordinator, 10)
+        )
 
         calls = coordinator.hass.services.async_call.await_args_list
         name_calls = [
@@ -1699,7 +1738,9 @@ class TestAsyncFireSetCode:
         coordinator.hass.services.async_call = AsyncMock()
 
         event = self._make_event(slot_name="Very Long Guest Name")
-        await async_fire_set_code(coordinator, event, 10)
+        await async_fire_set_code(
+            coordinator, event, 10, verified_intent=fake_intent(coordinator, 10)
+        )
 
         # "Rental Very Long Guest Name" trimmed to 12 → "Rental Very"
         calls = coordinator.hass.services.async_call.await_args_list
@@ -1721,7 +1762,9 @@ class TestAsyncFireSetCode:
         coordinator.hass.services.async_call = AsyncMock()
 
         event = self._make_event(slot_name="Very Long Guest Name")
-        await async_fire_set_code(coordinator, event, 10)
+        await async_fire_set_code(
+            coordinator, event, 10, verified_intent=fake_intent(coordinator, 10)
+        )
 
         calls = coordinator.hass.services.async_call.await_args_list
         name_calls = [
@@ -1732,10 +1775,8 @@ class TestAsyncFireSetCode:
         ]
         assert len(name_calls) == 1
 
-    async def test_gather_exception_returns_failed_result_for_retry(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        """Verify a failing gather call is logged and returned as failed."""
+    async def test_service_exception_returns_failed_result_for_retry(self) -> None:
+        """Verify a failing service call is returned as failed."""
         coordinator = MagicMock()
         coordinator.lockname = "front_door"
         coordinator.event_prefix = ""
@@ -1749,12 +1790,10 @@ class TestAsyncFireSetCode:
         coordinator.hass.services.async_call = AsyncMock(side_effect=error)
 
         event = self._make_event()
-        with caplog.at_level(
-            logging.ERROR, logger="custom_components.rental_control.util"
-        ):
-            result = await async_fire_set_code(coordinator, event, 10)
+        result = await async_fire_set_code(
+            coordinator, event, 10, verified_intent=fake_intent(coordinator, 10)
+        )
 
-        assert "Lock slot operation" in caplog.text
         assert result.failed is True
         assert result.error is not None
         coordinator.event_overrides.record_retry_failure.assert_called_once_with(10)
@@ -1776,7 +1815,12 @@ class TestAsyncFireSetCode:
         )
         coordinator.hass.states.get.return_value = MagicMock(state="Guest")
 
-        result = await async_fire_set_code(coordinator, self._make_event(), 10)
+        result = await async_fire_set_code(
+            coordinator,
+            self._make_event(),
+            10,
+            verified_intent=fake_intent(coordinator, 10),
+        )
 
         coordinator.hass.async_block_till_done.assert_not_called()
         assert result.confirmed is True
@@ -1803,7 +1847,12 @@ class TestAsyncFireSetCode:
             MagicMock(return_value=unsub),
         )
 
-        result = await async_fire_set_code(coordinator, self._make_event(), 10)
+        result = await async_fire_set_code(
+            coordinator,
+            self._make_event(),
+            10,
+            verified_intent=fake_intent(coordinator, 10),
+        )
 
         assert result == OperationResult(kind="set", slot=10, unconfirmed=True)
         coordinator.event_overrides.record_retry_failure.assert_not_called()
@@ -1851,7 +1900,12 @@ class TestAsyncFireSetCode:
             action(event)
 
         update_task = asyncio.create_task(update_name())
-        result = await async_fire_set_code(coordinator, self._make_event(), 10)
+        result = await async_fire_set_code(
+            coordinator,
+            self._make_event(),
+            10,
+            verified_intent=fake_intent(coordinator, 10),
+        )
         await update_task
 
         assert result == OperationResult(kind="set", slot=10, confirmed=True)
@@ -1897,7 +1951,12 @@ class TestAsyncFireSetCode:
             callbacks[0](event)
 
         update_task = asyncio.create_task(update_name())
-        result = await async_fire_set_code(coordinator, self._make_event(), 10)
+        result = await async_fire_set_code(
+            coordinator,
+            self._make_event(),
+            10,
+            verified_intent=fake_intent(coordinator, 10),
+        )
         await update_task
 
         assert result == OperationResult(kind="set", slot=10, unconfirmed=True)
@@ -1915,7 +1974,12 @@ class TestAsyncFireSetCode:
         )
 
         with pytest.raises(asyncio.CancelledError):
-            await async_fire_set_code(coordinator, self._make_event(), 10)
+            await async_fire_set_code(
+                coordinator,
+                self._make_event(),
+                10,
+                verified_intent=fake_intent(coordinator, 10),
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -1950,7 +2014,9 @@ class TestAsyncFireUpdateTimes:
         coordinator.hass.services.async_call = AsyncMock()
 
         event = self._make_event()
-        await async_fire_update_times(coordinator, event, 10)
+        await async_fire_update_times(
+            coordinator, event, 10, verified_intent=fake_intent(coordinator, 10)
+        )
 
         calls = coordinator.hass.services.async_call.await_args_list
         assert len(calls) == 2
@@ -1965,7 +2031,12 @@ class TestAsyncFireUpdateTimes:
         coordinator.lockname = ""
         coordinator.hass.services.async_call = AsyncMock()
 
-        await async_fire_update_times(coordinator, self._make_event(), 10)
+        await async_fire_update_times(
+            coordinator,
+            self._make_event(),
+            10,
+            verified_intent=fake_intent(coordinator, 10),
+        )
 
         coordinator.hass.services.async_call.assert_not_awaited()
 
@@ -1975,14 +2046,17 @@ class TestAsyncFireUpdateTimes:
         coordinator.lockname = "front_door"
         coordinator.hass.services.async_call = AsyncMock()
 
-        await async_fire_update_times(coordinator, self._make_event(), 0)
+        await async_fire_update_times(
+            coordinator,
+            self._make_event(),
+            0,
+            verified_intent=fake_intent(coordinator, 0),
+        )
 
         coordinator.hass.services.async_call.assert_not_awaited()
 
-    async def test_gather_exception_logged_not_raised(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        """Verify a failing service call is logged but does not crash."""
+    async def test_service_exception_returns_failed_result(self) -> None:
+        """Verify a failing service call is reported but does not crash."""
         coordinator = MagicMock()
         coordinator.lockname = "front_door"
         coordinator.code_buffer_before = 0
@@ -1991,12 +2065,14 @@ class TestAsyncFireUpdateTimes:
             side_effect=ServiceNotFound("datetime", "set_value")
         )
 
-        with caplog.at_level(
-            logging.ERROR, logger="custom_components.rental_control.util"
-        ):
-            await async_fire_update_times(coordinator, self._make_event(), 10)
+        result = await async_fire_update_times(
+            coordinator,
+            self._make_event(),
+            10,
+            verified_intent=fake_intent(coordinator, 10),
+        )
 
-        assert "Lock slot operation" in caplog.text
+        assert result.failed is True
 
     async def test_cancelled_error_propagates(self) -> None:
         """Verify update_times does not swallow task cancellation."""
@@ -2009,7 +2085,12 @@ class TestAsyncFireUpdateTimes:
         )
 
         with pytest.raises(asyncio.CancelledError):
-            await async_fire_update_times(coordinator, self._make_event(), 10)
+            await async_fire_update_times(
+                coordinator,
+                self._make_event(),
+                10,
+                verified_intent=fake_intent(coordinator, 10),
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -2071,7 +2152,9 @@ class TestPreExecutionVerification:
         with caplog.at_level(
             logging.WARNING, logger="custom_components.rental_control.util"
         ):
-            await async_fire_set_code(coordinator, event, 10)
+            await async_fire_set_code(
+                coordinator, event, 10, verified_intent=fake_intent(coordinator, 10)
+            )
 
         coordinator.hass.services.async_call.assert_not_awaited()
         assert "ownership" in caplog.text.lower()
@@ -2089,7 +2172,12 @@ class TestPreExecutionVerification:
         with caplog.at_level(
             logging.WARNING, logger="custom_components.rental_control.util"
         ):
-            await async_fire_clear_code(coordinator, 10, expected_name="Guest")
+            await async_fire_clear_code(
+                coordinator,
+                10,
+                expected_name="Guest",
+                verified_intent=fake_intent(coordinator, 10),
+            )
 
         coordinator.hass.services.async_call.assert_not_awaited()
         assert "ownership" in caplog.text.lower()
@@ -2113,7 +2201,9 @@ class TestPreExecutionVerification:
         with caplog.at_level(
             logging.WARNING, logger="custom_components.rental_control.util"
         ):
-            await async_fire_update_times(coordinator, event, 10)
+            await async_fire_update_times(
+                coordinator, event, 10, verified_intent=fake_intent(coordinator, 10)
+            )
 
         coordinator.hass.services.async_call.assert_not_awaited()
         assert "ownership" in caplog.text.lower()
@@ -2133,7 +2223,9 @@ class TestPreExecutionVerification:
         with caplog.at_level(
             logging.WARNING, logger="custom_components.rental_control.util"
         ):
-            await async_fire_update_times(coordinator, event, 10)
+            await async_fire_update_times(
+                coordinator, event, 10, verified_intent=fake_intent(coordinator, 10)
+            )
 
         coordinator.hass.services.async_call.assert_awaited()
         assert "no longer matches the booking" not in caplog.text
@@ -2155,7 +2247,12 @@ class TestPreExecutionVerification:
         with caplog.at_level(
             logging.WARNING, logger="custom_components.rental_control.util"
         ):
-            await async_fire_set_code(coordinator, self._make_long_name_event(), 10)
+            await async_fire_set_code(
+                coordinator,
+                self._make_long_name_event(),
+                10,
+                verified_intent=fake_intent(coordinator, 10),
+            )
 
         coordinator.hass.services.async_call.assert_awaited()
         assert "no longer matches the booking" not in caplog.text
@@ -2180,6 +2277,7 @@ class TestPreExecutionVerification:
                 coordinator,
                 10,
                 expected_name="Nicole Amidon (homeaway) - by Hostaway",
+                verified_intent=fake_intent(coordinator, 10),
             )
 
         coordinator.hass.services.async_call.assert_awaited()
@@ -2204,7 +2302,9 @@ class TestPreExecutionVerification:
             "end": "2025-01-17T11:00:00",
         }
 
-        await async_fire_set_code(coordinator, event, 10)
+        await async_fire_set_code(
+            coordinator, event, 10, verified_intent=fake_intent(coordinator, 10)
+        )
 
         coordinator.hass.services.async_call.assert_awaited()
 
@@ -2243,7 +2343,9 @@ class TestRetryEscalation:
         with patch(
             "custom_components.rental_control.util.pn_dismiss",
         ) as mock_dismiss:
-            await async_fire_set_code(coordinator, event, 10)
+            await async_fire_set_code(
+                coordinator, event, 10, verified_intent=fake_intent(coordinator, 10)
+            )
 
         coordinator.event_overrides.record_retry_success.assert_called_once_with(10)
         mock_dismiss.assert_called_once_with(
@@ -2275,7 +2377,9 @@ class TestRetryEscalation:
         with patch(
             "custom_components.rental_control.util.pn_dismiss",
         ) as mock_dismiss:
-            await async_fire_set_code(coordinator, event, 10)
+            await async_fire_set_code(
+                coordinator, event, 10, verified_intent=fake_intent(coordinator, 10)
+            )
 
         coordinator.event_overrides.record_retry_success.assert_called_once_with(10)
         mock_dismiss.assert_not_called()
@@ -2308,7 +2412,9 @@ class TestRetryEscalation:
         with patch(
             "custom_components.rental_control.util.pn_create",
         ) as mock_create:
-            result = await async_fire_set_code(coordinator, event, 10)
+            result = await async_fire_set_code(
+                coordinator, event, 10, verified_intent=fake_intent(coordinator, 10)
+            )
 
         coordinator.event_overrides.record_retry_failure.assert_called_once_with(10)
         assert result.failed is True
@@ -2345,7 +2451,9 @@ class TestRetryEscalation:
         with patch(
             "custom_components.rental_control.util.pn_create",
         ) as mock_create:
-            result = await async_fire_set_code(coordinator, event, 10)
+            result = await async_fire_set_code(
+                coordinator, event, 10, verified_intent=fake_intent(coordinator, 10)
+            )
 
         coordinator.event_overrides.record_retry_failure.assert_called_once_with(10)
         assert result.failed is True
@@ -2365,7 +2473,12 @@ class TestRetryEscalation:
         with patch(
             "custom_components.rental_control.util.pn_dismiss",
         ) as mock_dismiss:
-            await async_fire_clear_code(coordinator, 10, expected_name="Guest")
+            await async_fire_clear_code(
+                coordinator,
+                10,
+                expected_name="Guest",
+                verified_intent=fake_intent(coordinator, 10),
+            )
 
         coordinator.event_overrides.record_retry_success.assert_called_once_with(10)
         mock_dismiss.assert_called_once_with(
@@ -2397,7 +2510,9 @@ class TestRetryEscalation:
         with patch(
             "custom_components.rental_control.util.pn_dismiss",
         ) as mock_dismiss:
-            result = await async_fire_set_code(coordinator, event, 10)
+            result = await async_fire_set_code(
+                coordinator, event, 10, verified_intent=fake_intent(coordinator, 10)
+            )
 
         assert result.unconfirmed is True
         coordinator.event_overrides.record_retry_success.assert_not_called()
@@ -2416,7 +2531,12 @@ class TestRetryEscalation:
         with patch(
             "custom_components.rental_control.util.pn_dismiss",
         ) as mock_dismiss:
-            result = await async_fire_clear_code(coordinator, 10, expected_name="Guest")
+            result = await async_fire_clear_code(
+                coordinator,
+                10,
+                expected_name="Guest",
+                verified_intent=fake_intent(coordinator, 10),
+            )
 
         assert result.unconfirmed is True
         coordinator.event_overrides.record_retry_success.assert_not_called()
@@ -2437,7 +2557,12 @@ class TestRetryEscalation:
         with patch(
             "custom_components.rental_control.util.pn_create",
         ) as mock_create:
-            result = await async_fire_clear_code(coordinator, 10, expected_name="Guest")
+            result = await async_fire_clear_code(
+                coordinator,
+                10,
+                expected_name="Guest",
+                verified_intent=fake_intent(coordinator, 10),
+            )
 
         coordinator.event_overrides.record_retry_failure.assert_called_once_with(10)
         assert result.failed is True
@@ -2459,7 +2584,12 @@ class TestRetryEscalation:
         error = RuntimeError("hardware fault")
         coordinator.hass.services.async_call = AsyncMock(side_effect=error)
 
-        result = await async_fire_clear_code(coordinator, 10, expected_name="Guest")
+        result = await async_fire_clear_code(
+            coordinator,
+            10,
+            expected_name="Guest",
+            verified_intent=fake_intent(coordinator, 10),
+        )
         assert result.failed is True
         assert result.error == "service_operation_failed"
 
@@ -2474,73 +2604,21 @@ class TestRetryEscalation:
         )
 
         with pytest.raises(asyncio.CancelledError):
-            await async_fire_clear_code(coordinator, 10, expected_name="Guest")
+            await async_fire_clear_code(
+                coordinator,
+                10,
+                expected_name="Guest",
+                verified_intent=fake_intent(coordinator, 10),
+            )
 
 
 # ---------------------------------------------------------------------------
-# Slugified lockname entity ID construction tests
+# Slugified lockname state-change matching tests
 # ---------------------------------------------------------------------------
 
 
 class TestSlugifiedLocknameEntityIds:
-    """Verify entity IDs use slugified locknames throughout util."""
-
-    async def test_set_code_constructs_slugified_entity_ids(
-        self,
-    ) -> None:
-        """Verify async_fire_set_code builds correct entity IDs.
-
-        When the coordinator lockname has already been slugified from
-        a friendly name like 'Front Door' to 'front_door', all entity
-        IDs in service calls must use the slugified form.
-        """
-        coordinator = MagicMock()
-        coordinator.lockname = "front_door"
-        coordinator.event_prefix = ""
-        coordinator.trim_names = False
-        coordinator.code_buffer_before = 0
-        coordinator.code_buffer_after = 0
-        coordinator.hass.services.async_call = AsyncMock()
-
-        event = MagicMock()
-        event.extra_state_attributes = {
-            "slot_name": "Guest",
-            "slot_code": "1234",
-            "start": "2025-01-15T16:00:00",
-            "end": "2025-01-17T11:00:00",
-        }
-
-        await async_fire_set_code(coordinator, event, 10)
-
-        calls = coordinator.hass.services.async_call.await_args_list
-        entity_ids = []
-        for call in calls:
-            target = call.kwargs.get("target", {})
-            eid = target.get("entity_id", "")
-            if eid:
-                entity_ids.append(eid)
-
-        assert entity_ids, "Expected at least one service call with entity_id"
-        for eid in entity_ids:
-            assert "front_door" in eid
-            assert " " not in eid
-
-    async def test_clear_code_constructs_slugified_entity_id(
-        self,
-    ) -> None:
-        """Verify async_fire_clear_code uses slugified lockname."""
-        coordinator = MagicMock()
-        coordinator.name = "Test Rental"
-        coordinator.lockname = "front_door"
-        coordinator.hass.services.async_call = AsyncMock()
-        coordinator.hass.states.get.return_value = None
-
-        await async_fire_clear_code(coordinator, 10)
-
-        call = coordinator.hass.services.async_call.await_args
-        entity_id = call.kwargs["target"]["entity_id"]
-        assert entity_id == "button.front_door_code_slot_10_reset"
-        assert " " not in entity_id
+    """Verify state-change handling matches slugified lockname entity IDs."""
 
     async def test_state_change_matches_slugified_entity_ids(
         self,
@@ -2868,7 +2946,9 @@ class TestBufferInSetCode:
         coordinator.event_overrides.verify_slot_ownership.return_value = True
 
         event = self._make_event()
-        await async_fire_set_code(coordinator, event, 10)
+        await async_fire_set_code(
+            coordinator, event, 10, verified_intent=fake_intent(coordinator, 10)
+        )
 
         calls = coordinator.hass.services.async_call.await_args_list
         start_calls = [
@@ -2892,7 +2972,9 @@ class TestBufferInSetCode:
         coordinator.event_overrides.verify_slot_ownership.return_value = True
 
         event = self._make_event()
-        await async_fire_set_code(coordinator, event, 10)
+        await async_fire_set_code(
+            coordinator, event, 10, verified_intent=fake_intent(coordinator, 10)
+        )
 
         calls = coordinator.hass.services.async_call.await_args_list
         end_calls = [
@@ -2916,7 +2998,9 @@ class TestBufferInSetCode:
         coordinator.event_overrides.verify_slot_ownership.return_value = True
 
         event = self._make_event()
-        await async_fire_set_code(coordinator, event, 10)
+        await async_fire_set_code(
+            coordinator, event, 10, verified_intent=fake_intent(coordinator, 10)
+        )
 
         calls = coordinator.hass.services.async_call.await_args_list
         start_calls = [
@@ -2950,7 +3034,9 @@ class TestBufferInSetCode:
         start = datetime(2025, 1, 15, 16, 0, 0, tzinfo=dt_util.UTC)
         end = datetime(2025, 1, 17, 11, 0, 0, tzinfo=dt_util.UTC)
         event = self._make_event(start=start, end=end)
-        await async_fire_set_code(coordinator, event, 10)
+        await async_fire_set_code(
+            coordinator, event, 10, verified_intent=fake_intent(coordinator, 10)
+        )
 
         calls = coordinator.hass.services.async_call.await_args_list
         start_calls = [
@@ -2999,7 +3085,9 @@ class TestBufferInUpdateTimes:
         coordinator.event_overrides.verify_slot_ownership.return_value = True
 
         event = self._make_event()
-        await async_fire_update_times(coordinator, event, 10)
+        await async_fire_update_times(
+            coordinator, event, 10, verified_intent=fake_intent(coordinator, 10)
+        )
 
         calls = coordinator.hass.services.async_call.await_args_list
         start_calls = [
@@ -3021,7 +3109,9 @@ class TestBufferInUpdateTimes:
         coordinator.event_overrides.verify_slot_ownership.return_value = True
 
         event = self._make_event()
-        await async_fire_update_times(coordinator, event, 10)
+        await async_fire_update_times(
+            coordinator, event, 10, verified_intent=fake_intent(coordinator, 10)
+        )
 
         calls = coordinator.hass.services.async_call.await_args_list
         end_calls = [
@@ -3045,7 +3135,9 @@ class TestBufferInUpdateTimes:
         start = datetime(2025, 1, 15, 16, 0, 0, tzinfo=dt_util.UTC)
         end = datetime(2025, 1, 17, 11, 0, 0, tzinfo=dt_util.UTC)
         event = self._make_event(start=start, end=end)
-        await async_fire_update_times(coordinator, event, 10)
+        await async_fire_update_times(
+            coordinator, event, 10, verified_intent=fake_intent(coordinator, 10)
+        )
 
         calls = coordinator.hass.services.async_call.await_args_list
         start_calls = [
@@ -3073,7 +3165,9 @@ class TestBufferInUpdateTimes:
         original_start = datetime(2025, 1, 15, 16, 0, 0)
         original_end = datetime(2025, 1, 17, 11, 0, 0)
         event = self._make_event(start=original_start, end=original_end)
-        await async_fire_update_times(coordinator, event, 10)
+        await async_fire_update_times(
+            coordinator, event, 10, verified_intent=fake_intent(coordinator, 10)
+        )
 
         assert event.extra_state_attributes["start"] == original_start
         assert event.extra_state_attributes["end"] == original_end
@@ -3108,7 +3202,12 @@ class TestAsyncFireClearCodeOperationResult:
             "custom_components.rental_control.util.asyncio.sleep",
             new_callable=AsyncMock,
         ):
-            result = await async_fire_clear_code(coordinator, 10, expected_name="Guest")
+            result = await async_fire_clear_code(
+                coordinator,
+                10,
+                expected_name="Guest",
+                verified_intent=fake_intent(coordinator, 10),
+            )
 
         assert result == OperationResult(kind="clear", slot=10, confirmed=True)
 
@@ -3121,7 +3220,12 @@ class TestAsyncFireClearCodeOperationResult:
             "custom_components.rental_control.util.asyncio.sleep",
             new_callable=AsyncMock,
         ):
-            result = await async_fire_clear_code(coordinator, 10, expected_name="Guest")
+            result = await async_fire_clear_code(
+                coordinator,
+                10,
+                expected_name="Guest",
+                verified_intent=fake_intent(coordinator, 10),
+            )
 
         assert result.unconfirmed is True
         assert result.confirmed is False
@@ -3151,7 +3255,12 @@ class TestAsyncFireClearCodeOperationResult:
             "custom_components.rental_control.util.asyncio.sleep",
             new_callable=AsyncMock,
         ):
-            result = await async_fire_clear_code(coordinator, 10, expected_name="Guest")
+            result = await async_fire_clear_code(
+                coordinator,
+                10,
+                expected_name="Guest",
+                verified_intent=fake_intent(coordinator, 10),
+            )
 
         assert result.unconfirmed is True
         assert result.lingering_name is True
@@ -3176,7 +3285,12 @@ class TestAsyncFireClearCodeOperationResult:
             "custom_components.rental_control.util.asyncio.sleep",
             new_callable=AsyncMock,
         ):
-            result = await async_fire_clear_code(coordinator, 10, expected_name="Guest")
+            result = await async_fire_clear_code(
+                coordinator,
+                10,
+                expected_name="Guest",
+                verified_intent=fake_intent(coordinator, 10),
+            )
 
         assert result.unconfirmed is True
         assert result.lingering_pin is True
@@ -3190,7 +3304,12 @@ class TestAsyncFireClearCodeOperationResult:
         )
         coordinator.event_overrides.record_retry_failure.return_value = False
 
-        result = await async_fire_clear_code(coordinator, 10, expected_name="Guest")
+        result = await async_fire_clear_code(
+            coordinator,
+            10,
+            expected_name="Guest",
+            verified_intent=fake_intent(coordinator, 10),
+        )
 
         assert result.failed is True
         assert result.error == "service_operation_failed"
@@ -3200,7 +3319,9 @@ class TestAsyncFireClearCodeOperationResult:
         coordinator = self._make_coordinator()
         coordinator.lockname = ""
 
-        result = await async_fire_clear_code(coordinator, 10)
+        result = await async_fire_clear_code(
+            coordinator, 10, verified_intent=fake_intent(coordinator, 10)
+        )
 
         assert result.unconfirmed is True
 
@@ -3209,7 +3330,12 @@ class TestAsyncFireClearCodeOperationResult:
         coordinator = self._make_coordinator()
         coordinator.event_overrides.verify_slot_ownership.return_value = False
 
-        result = await async_fire_clear_code(coordinator, 10, expected_name="Guest")
+        result = await async_fire_clear_code(
+            coordinator,
+            10,
+            expected_name="Guest",
+            verified_intent=fake_intent(coordinator, 10),
+        )
 
         assert result.unconfirmed is True
 
@@ -3249,7 +3375,12 @@ class TestAsyncFireSetCodeOperationResult:
         state.state = "Guest"
         coordinator.hass.states.get.return_value = state
 
-        result = await async_fire_set_code(coordinator, self._make_event(), 10)
+        result = await async_fire_set_code(
+            coordinator,
+            self._make_event(),
+            10,
+            verified_intent=fake_intent(coordinator, 10),
+        )
 
         assert result == OperationResult(kind="set", slot=10, confirmed=True)
 
@@ -3261,7 +3392,12 @@ class TestAsyncFireSetCodeOperationResult:
         coordinator.hass.states.get.return_value = None
         monkeypatch.setattr(util_module, "_SET_CODE_CONFIRMATION_TIMEOUT", 0.01)
 
-        result = await async_fire_set_code(coordinator, self._make_event(), 10)
+        result = await async_fire_set_code(
+            coordinator,
+            self._make_event(),
+            10,
+            verified_intent=fake_intent(coordinator, 10),
+        )
 
         assert result.unconfirmed is True
 
@@ -3273,7 +3409,12 @@ class TestAsyncFireSetCodeOperationResult:
         )
         coordinator.event_overrides.record_retry_failure.return_value = False
 
-        result = await async_fire_set_code(coordinator, self._make_event(), 10)
+        result = await async_fire_set_code(
+            coordinator,
+            self._make_event(),
+            10,
+            verified_intent=fake_intent(coordinator, 10),
+        )
 
         assert result.failed is True
         assert result.error == "service_operation_failed"
@@ -3284,7 +3425,9 @@ class TestAsyncFireSetCodeOperationResult:
         event = self._make_event()
         event.extra_state_attributes["start"] = object()
 
-        result = await async_fire_set_code(coordinator, event, 10)
+        result = await async_fire_set_code(
+            coordinator, event, 10, verified_intent=fake_intent(coordinator, 10)
+        )
 
         assert result.failed is True
         assert result.kind == "set"
@@ -3295,7 +3438,12 @@ class TestAsyncFireSetCodeOperationResult:
         coordinator = self._make_coordinator()
         coordinator.lockname = ""
 
-        result = await async_fire_set_code(coordinator, self._make_event(), 10)
+        result = await async_fire_set_code(
+            coordinator,
+            self._make_event(),
+            10,
+            verified_intent=fake_intent(coordinator, 10),
+        )
 
         assert result.unconfirmed is True
 
@@ -3350,7 +3498,12 @@ class TestAsyncFireUpdateTimesOperationResult:
         coordinator = self._make_coordinator()
         self._confirm_datetime_states(coordinator)
 
-        result = await async_fire_update_times(coordinator, self._make_event(), 10)
+        result = await async_fire_update_times(
+            coordinator,
+            self._make_event(),
+            10,
+            verified_intent=fake_intent(coordinator, 10),
+        )
 
         assert result == OperationResult(
             kind="update_times",
@@ -3380,7 +3533,9 @@ class TestAsyncFireUpdateTimesOperationResult:
             "end": date(2025, 1, 17),
         }
 
-        result = await async_fire_update_times(coordinator, event, 10)
+        result = await async_fire_update_times(
+            coordinator, event, 10, verified_intent=fake_intent(coordinator, 10)
+        )
 
         assert result.confirmed is True
         calls = coordinator.hass.services.async_call.await_args_list
@@ -3397,7 +3552,9 @@ class TestAsyncFireUpdateTimesOperationResult:
             "end": date(2025, 1, 17),
         }
 
-        result = await async_fire_update_times(coordinator, event, 10)
+        result = await async_fire_update_times(
+            coordinator, event, 10, verified_intent=fake_intent(coordinator, 10)
+        )
 
         assert result.failed is True
         coordinator.hass.services.async_call.assert_not_awaited()
@@ -3409,7 +3566,12 @@ class TestAsyncFireUpdateTimesOperationResult:
             side_effect=ServiceNotFound("datetime", "set_value")
         )
 
-        result = await async_fire_update_times(coordinator, self._make_event(), 10)
+        result = await async_fire_update_times(
+            coordinator,
+            self._make_event(),
+            10,
+            verified_intent=fake_intent(coordinator, 10),
+        )
 
         assert result.failed is True
         assert result.error is not None
@@ -3419,7 +3581,12 @@ class TestAsyncFireUpdateTimesOperationResult:
         coordinator = self._make_coordinator()
         coordinator.lockname = ""
 
-        result = await async_fire_update_times(coordinator, self._make_event(), 10)
+        result = await async_fire_update_times(
+            coordinator,
+            self._make_event(),
+            10,
+            verified_intent=fake_intent(coordinator, 10),
+        )
 
         assert result.unconfirmed is True
 
@@ -3531,7 +3698,9 @@ class TestBufferRegressionSemantics:
             "end": original_end,
         }
 
-        await async_fire_set_code(coordinator, event, 10)
+        await async_fire_set_code(
+            coordinator, event, 10, verified_intent=fake_intent(coordinator, 10)
+        )
 
         assert event.extra_state_attributes["start"] == original_start
         assert event.extra_state_attributes["end"] == original_end

@@ -247,6 +247,20 @@ def _cancel_checkin_timers(
 
 
 @pytest.fixture
+def fake_verified_keymaster() -> Iterator[None]:
+    """Read and write mocked Keymaster slots through a fake verified route.
+
+    Request this from scenario tests that exercise reconciliation without
+    standing up a Keymaster config entry and entity registry.
+    """
+    from tests.verified_route_fake import fake_verified_reads
+    from tests.verified_route_fake import fake_verified_route
+
+    with fake_verified_reads(), fake_verified_route():
+        yield
+
+
+@pytest.fixture
 def mock_config_entry() -> MockConfigEntry:
     """Return a mock config entry with minimal configuration.
 

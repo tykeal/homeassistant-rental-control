@@ -24,17 +24,6 @@ def build_tentative_override(res: Any) -> dict[str, Any]:
     }
 
 
-def build_suppression_changes(lockname: str, slot: int, res: Any) -> dict[str, str]:
-    """Return the state-suppression payload for a set operation."""
-    return {
-        f"switch.{lockname}_code_slot_{slot}_use_date_range_limits": "on",
-        f"text.{lockname}_code_slot_{slot}_name": res.display_slot_name,
-        f"text.{lockname}_code_slot_{slot}_pin": res.slot_code,
-        f"datetime.{lockname}_code_slot_{slot}_date_range_start": res.buffered_start.isoformat(),
-        f"datetime.{lockname}_code_slot_{slot}_date_range_end": res.buffered_end.isoformat(),
-    }
-
-
 def decide_set_result_mutation(result: Any, token: bool, slot: int) -> dict[str, Any]:
     """Return the in-memory mutation decision for a set result."""
     del slot

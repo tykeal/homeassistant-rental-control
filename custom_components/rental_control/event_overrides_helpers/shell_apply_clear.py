@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Andrew Grimberg <tykeal@bardicgrove.org>
 # SPDX-License-Identifier: Apache-2.0
-"""Verified and legacy clear application helpers."""
+"""Verified clear application helpers."""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ from typing import Any
 from ..keymaster_operations import async_resolve_verified_clear_fence
 from ..keymaster_operations import persisted_owner_identity_for_slot
 from ..keymaster_operations import prepare_verified_intent
-from ..keymaster_operations import protected_registry_active
 from ..keymaster_operations import verified_lifecycle_active
 from ..keymaster_slot_operations import async_slot_operation
 from ..keymaster_stale_clear import RESET_PROPERTIES
@@ -81,23 +80,14 @@ async def _apply_clear_locked(
     """Apply a CLEAR, RETRY_CLEAR, or RESET action for one slot."""
     operation_id = str(self._module.uuid.uuid4())
     expected_name = self.get_slot_name(slot) or None
-    verified = verified_lifecycle_active(coordinator)
-    if not verified and protected_registry_active(coordinator.hass):
+    if not verified_lifecycle_active(coordinator):
         return self._operation_result_type(kind="clear", slot=slot, unconfirmed=True)
-    guard = (
-        capture_reservation_guard(
-            self, coordinator, slot, owner_identity_key, include_code=False
-        )
-        if verified
-        else None
+    guard = capture_reservation_guard(
+        self, coordinator, slot, owner_identity_key, include_code=False
     )
-    intent = None
-    if verified:
-        intent = await _authorize_clear(self, coordinator, slot, owner_identity_key)
-        if intent is None:
-            return self._operation_result_type(
-                kind="clear", slot=slot, unconfirmed=True
-            )
+    intent = await _authorize_clear(self, coordinator, slot, owner_identity_key)
+    if intent is None:
+        return self._operation_result_type(kind="clear", slot=slot, unconfirmed=True)
     confirmation_intent = clear_confirmation_intent(intent, guard)
     if preflight_read:
         preflight_result = await _resolve_clear_preflight(
@@ -125,7 +115,8 @@ async def _apply_expired_clear(
     is refused. The reset is always addressed through the verified
     lifecycle; when this entry's owner bound to the slot can be fenced,
     the fence records the clear for releasing the slot's owners.
-    Unverified (legacy) lifecycles keep the plain clear path.
+    Entries without a verified lifecycle take the ordinary clear path,
+    which refuses the reset.
     """
     unconfirmed = self._operation_result_type(kind="clear", slot=slot, unconfirmed=True)
     if not in_managed_range(coordinator, slot):
@@ -281,11 +272,7 @@ async def _dispatch_clear(
     expected_name: str | None,
     intent: Any,
 ) -> Any:
-    """Dispatch reset through the exact verified intent when it is active."""
-    if intent is None:
-        return await self._module.async_fire_clear_code(
-            coordinator, slot, expected_name=expected_name
-        )
+    """Dispatch reset through the exact verified intent."""
     return await self._module.async_fire_clear_code(
         coordinator,
         slot,
