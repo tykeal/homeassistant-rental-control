@@ -10,6 +10,11 @@ or the entry has none. The old lock is never contacted: its records are
 released and its fences tombstoned ``association_released`` without taking
 its slot locks, so a dead lock cannot block the change. A dispatch to the old
 lock that completes later fails its post-dispatch revalidation.
+
+A switch to lockless is the one exception: the code of a checked-in
+guest is carried over as a lockless owner rather than released, so the
+guest keeps the code they were given through the switch and through a
+lock added back later (#1027).
 """
 
 from __future__ import annotations
@@ -37,18 +42,20 @@ from .associations import AssociationChange
 from .associations import AssociationMode
 from .associations import AssociationTuple
 from .barrier_repairs import sync_barrier_repairs
+from .lock_link_owners import checked_in_identities
+from .lock_link_owners import stage_lock_link_owners
 from .models import AllocationOwner
 from .models import ProtectionAuthorizationState
 from .models import ProtectionLoadResult
 from .models import ProtectionLoadState
 from .registry import AllocationRegistry
 from .registry_lock_link_rules import ASSOCIATION_RELEASED
-from .registry_lock_link_rules import rekeyed_identity
 from .registry_mutation import _current_exclusion_snapshot
 from .registry_safety_models import resolve_fence_to_tombstone
 from .registry_snapshot import SnapshotCommitHooks
 from .registry_snapshot import async_commit_registry_snapshot
 from .registry_snapshot_owner_transitions import ledger_owner_references
+from .unverified_lockless import clear_unverified_state
 
 
 class LockLinkKind(StrEnum):
@@ -202,6 +209,7 @@ class _Transition:
     target: LockLinkTarget
     kind: LockLinkKind
     predecessor: str | None
+    carried: frozenset[str] = frozenset()
     transaction: AssociationTransaction | None = None
     state_published: bool = False
 
@@ -213,42 +221,20 @@ class _Transition:
         return configured_lock_slug(self.old.legacy_lock_selection_raw)
 
     def mutate(self, candidate: AllocationRegistry) -> None:
-        """Release or re-key this entry's lock-bound owners in the stage."""
+        """Release, re-key or carry this entry's lock-bound owners in the stage."""
         target_key = (
             self.target.keymaster_entry_id
             if self.target.mode is AssociationMode.VERIFIED
             else None
         )
-        legacy_slug = self.legacy_slug
-        for code in list(candidate.records):
-            record = candidate.records[code]
-            kept: list[AllocationOwner] = []
-            for owner in record.owners:
-                if owner.entry_id != self.rc_entry_id or owner.lockname is None:
-                    kept.append(owner)
-                    continue
-                if (
-                    legacy_slug is not None
-                    and target_key is not None
-                    and owner.lockname == legacy_slug
-                ):
-                    owner.identity_key = rekeyed_identity(
-                        owner.identity_key, legacy_slug, target_key
-                    )
-                    owner.lockname = target_key
-                    kept.append(owner)
-                    continue
-                if (
-                    self.kind is not LockLinkKind.HEAL
-                    and target_key is not None
-                    and owner.lockname == target_key
-                ):
-                    kept.append(owner)
-            if kept:
-                record.owners = kept
-            else:
-                del candidate.records[code]
-        candidate.rebuild_index()
+        stage_lock_link_owners(
+            candidate,
+            self.rc_entry_id,
+            carried=self.carried,
+            legacy_slug=self.legacy_slug,
+            target_key=target_key,
+            keep_target=self.kind is not LockLinkKind.HEAL,
+        )
 
     def safety_transition(
         self,
@@ -362,6 +348,9 @@ class _Transition:
             allocator._gate_deadline = 0.0
             allocator._gate_warning_sent = False
         sync_barrier_repairs(allocator)
+        # A session copy made while the registry was unusable predates this
+        # commit, so the next lockless cycle must start from the registry.
+        clear_unverified_state(allocator, self.rc_entry_id)
         self.state_published = True
 
 
@@ -409,8 +398,14 @@ async def async_commit_lock_link_transition(
     if fences and kind in {LockLinkKind.CONFIRM, LockLinkKind.LINK}:
         return _unavailable("association_unavailable")
     had_lock_tracking = bool(lock_refs or fences)
+    carried = (
+        checked_in_identities(allocator.hass, rc_entry_id)
+        if kind is LockLinkKind.SWITCH
+        and target.mode is AssociationMode.EXPLICIT_LOCKLESS
+        else frozenset()
+    )
     transition = _Transition(
-        allocator, rc_entry_id, old_tuple, target, kind, loaded.transaction_id
+        allocator, rc_entry_id, old_tuple, target, kind, loaded.transaction_id, carried
     )
     provider = _exclusion_provider(
         allocator.hass, rc_entry_id, drop_entry=kind is LockLinkKind.SWITCH

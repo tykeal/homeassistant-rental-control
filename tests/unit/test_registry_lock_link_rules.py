@@ -404,6 +404,59 @@ def test_add_lock_releases_leftover_records_and_fences() -> None:
     assert validate_snapshot_transition(prior, target)
 
 
+def test_switch_to_lockless_may_carry_an_owner_unchanged() -> None:
+    """Only an exact carry onto the same record passes a switch to lockless."""
+    lockless = AssociationTuple(
+        True, None, None, 2, TX, AssociationMode.EXPLICIT_LOCKLESS
+    )
+    prior_registry = _registry(("1234", [_owner(E, "e1", "km_a", 1, observed=True)]))
+    carried = _owner(E, "e1", None, None)
+    prior, target = _pair(prior_registry, _registry(("1234", [carried])), A, lockless)
+    assert lock_link_transition_is_authorized(prior, target, E)
+    assert validate_snapshot_transition(prior, target)
+
+    prior, target = _pair(prior_registry, _registry(("1234", [carried])), A, B)
+    assert not lock_link_transition_is_authorized(prior, target, E)
+    for code, owner in (
+        ("4321", carried),
+        ("1234", _owner(E, "e2", None, None)),
+        ("1234", _owner(E, "e1", None, None, observed=True)),
+    ):
+        prior, target = _pair(prior_registry, _registry((code, [owner])), A, lockless)
+        assert not lock_link_transition_is_authorized(prior, target, E)
+
+
+def test_unfenced_adoption_only_binds_an_observed_lockless_owner() -> None:
+    """Only a lockless owner adopted on its own observed record skips a fence."""
+    lockless = AssociationTuple(
+        True, None, None, 1, OLD_TX, AssociationMode.EXPLICIT_LOCKLESS
+    )
+    associations = {E: lockless}
+
+    def accepted(prior_owner: AllocationOwner, code: str, target: Any) -> bool:
+        """Return whether one owner move passes the ledger rule."""
+        prior = _data(
+            _registry(("1234", [prior_owner])),
+            transaction_id=PRIOR_TX,
+            generation=2,
+            associations=associations,
+        )
+        after = _data(
+            _registry((code, [target])),
+            transaction_id=TX,
+            generation=3,
+            associations=associations,
+        )
+        return validate_snapshot_transition(prior, after)
+
+    free = _owner(E, "e1", None, None)
+    bound = _owner(E, "e1", "km_a", 1, observed=True)
+    assert accepted(free, "1234", bound)
+    assert not accepted(free, "1234", _owner(E, "e1", "km_a", 1))
+    assert not accepted(free, "4321", bound)
+    assert not accepted(_owner(E, "e1", "km_b", 2), "1234", bound)
+
+
 def test_rekeyed_identity_rewrites_only_lock_segment() -> None:
     """Only observed and forced-release keys on the old lock change."""
     assert rekeyed_identity("x:observed:e:old:1", "old", "km") == "x:observed:e:km:1"

@@ -11,6 +11,7 @@ from .registry import is_observed_alias
 from .registry_association_transitions import same_slot_alias_transfer_is_safe
 from .registry_association_transitions import validate_association_history
 from .registry_lock_link_rules import authorized_lock_link_entries
+from .registry_lock_link_rules import same_record
 from .registry_owner_release_proofs import release_is_proven as _release_is_proven
 from .registry_owner_release_proofs import serialized_owners as _serialized_owners
 from .registry_rotation_transitions import fenced_rotations
@@ -225,6 +226,30 @@ def authorize_snapshot_owner_transition(
         return False
 
 
+def _lockless_owner_adopted(
+    prior_record: dict[str, Any],
+    prior_owner: dict[str, Any],
+    target_record: dict[str, Any],
+    target_owner: dict[str, Any],
+) -> bool:
+    """Accept a lockless owner adopted where its own code is observed.
+
+    The owner keeps its record and was never on a slot, and the code is
+    already on the lock, so no operation is in flight to fence, just as
+    for a new adopted owner (#1027).
+    """
+    return (
+        prior_owner.get("lockname") is None
+        and prior_owner.get("slot") is None
+        and target_owner.get("lock_observed") is True
+        and same_record(prior_record, target_record)
+        and all(
+            target_owner[key] == prior_owner[key]
+            for key in ("entry_id", "identity_key", "origin")
+        )
+    )
+
+
 def _validate_ledger_transition(
     prior_data: dict[str, Any], target_data: dict[str, Any]
 ) -> bool:
@@ -313,7 +338,9 @@ def _validate_ledger_transition(
                 and reference not in rotations.replaced_bookings
             ):
                 return False
-            if not any(
+            if not _lockless_owner_adopted(
+                prior_record, prior_owner, target_record, target_owner
+            ) and not any(
                 fence["fence_type"] == "allocation"
                 and fence["owner_ref"] == replacement_reference
                 and fence["created_transaction_id"] == target_data["transaction_id"]
