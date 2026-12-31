@@ -640,6 +640,9 @@ async def test_no_lock_entry_withholds_code_when_protected_snapshot_is_lost(
 
     assert _event_sensor_code(hass, entry) is None
     assert allocator._registry_lost is True
+    store = hass.data[DOMAIN][PROTECTED_REGISTRY_STORE]
+    assert store.authorization_state.value == "ready"
+    assert getattr(allocator, "_unverified_session", None) is None
     coordinator = hass.data[DOMAIN][entry.entry_id][COORDINATOR]
     assert coordinator._latest_res_by_key
     assert coordinator.last_update_success is True
