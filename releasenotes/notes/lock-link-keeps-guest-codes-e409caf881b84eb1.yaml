@@ -1,0 +1,9 @@
+---
+fixes:
+  - |
+    Switching an entry from a lock to no lock no longer gives checked-in
+    guests new door codes. Their codes, including codes changed to
+    avoid a collision, stay theirs while the entry has no lock. If you
+    add a lock again, to the same lock or another one, Rental Control
+    programs those same codes. Reservations that have not started yet
+    still get new codes, as before.
