@@ -31,6 +31,8 @@ from custom_components.rental_control.keymaster_identity import (
 )
 from custom_components.rental_control.state_handlers import StateHandlerDeps
 
+from tests.verified_route_fake import fake_verified_route
+
 
 @pytest.fixture(autouse=True)
 def fresh_resolutions(monkeypatch: pytest.MonkeyPatch) -> dict[str, CapabilityStatus]:
@@ -674,7 +676,8 @@ async def test_reconciliation_clear_fences_feedback_before_hardware_state_change
         AsyncMock(return_value=confirmed_clear),
     )
     try:
-        await event_overrides._apply_clear(coordinator, 20)
+        with fake_verified_route("front_door"):
+            await event_overrides._apply_clear(coordinator, 20)
         assert event_overrides.overrides.get(20) is None
         assert current_states["text.front_door_code_slot_20_pin"].state == "old-pin"
         assert current_states["text.front_door_code_slot_20_name"].state == "Old guest"

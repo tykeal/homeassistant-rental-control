@@ -16,6 +16,8 @@ from custom_components.rental_control import keymaster_services
 from custom_components.rental_control import util
 from custom_components.rental_control.helpers import OperationResult
 
+from tests.verified_route_fake import fake_intent
+
 
 async def test_keymaster_deps_read_util_attributes_at_call_time(
     monkeypatch: pytest.MonkeyPatch,
@@ -74,7 +76,9 @@ async def test_update_times_writes_end_before_start() -> None:
         "end": datetime(2025, 1, 17, 11, tzinfo=dt_util.UTC),
     }
 
-    result = await util.async_fire_update_times(coordinator, event, 10)
+    result = await util.async_fire_update_times(
+        coordinator, event, 10, verified_intent=fake_intent(coordinator, 10)
+    )
 
     calls = coordinator.hass.services.async_call.await_args_list
     assert result.confirmed is True

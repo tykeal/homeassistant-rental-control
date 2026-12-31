@@ -14,7 +14,6 @@ from homeassistant.util import dt as dt_util
 import pytest
 
 from custom_components.rental_control import keymaster_operations
-from custom_components.rental_control import keymaster_service_helpers
 from custom_components.rental_control import keymaster_services
 from custom_components.rental_control.const import ALLOCATOR
 from custom_components.rental_control.const import DOMAIN
@@ -107,9 +106,6 @@ def _deps() -> KeymasterServiceDeps:
         create_notification=MagicMock(),
         dismiss_notification=MagicMock(),
         logger=MagicMock(),
-        add_call=MagicMock(),
-        check_gather_results=MagicMock(),
-        raise_first_gather_exception=MagicMock(),
         apply_buffer=apply_buffer,
         ensure_datetime=ensure_datetime,
         trim_name=lambda value, _limit: value,
@@ -216,7 +212,6 @@ async def test_set_stops_after_each_inter_await_invalidation(
 
     assert result.unconfirmed
     assert len(intent.calls) == invalidate_at
-    assert cast(MagicMock, deps.add_call).call_count == 0
     assert coordinator.hass.services.async_call.await_count == 0
 
 
@@ -389,15 +384,8 @@ async def test_missing_current_protection_never_creates_verified_intent(hass) ->
     )
 
 
-async def test_active_verified_lifecycle_blocks_legacy_service_fallback(
-    monkeypatch,
-) -> None:
-    """Verified identity mode never falls back to a constructed lock slug."""
-    monkeypatch.setattr(
-        keymaster_service_helpers,
-        "get_keymaster_lifecycle",
-        lambda *_args: object(),
-    )
+async def test_set_without_verified_intent_never_dispatches() -> None:
+    """A set without a verified intent never addresses a lock slug."""
     coordinator, event = _set_operation_inputs()
     coordinator.config_entry.entry_id = "rc-entry"
     coordinator.hass.data = {"rental_control": {"rc-entry": {}}}

@@ -17,9 +17,6 @@ from typing import Any
 from zoneinfo import ZoneInfo  # noreorder
 
 from homeassistant.components.calendar import CalendarEvent
-from homeassistant.components.datetime import DOMAIN as DATETIME
-from homeassistant.components.switch import DOMAIN as SWITCH
-from homeassistant.components.text import DOMAIN as TEXT
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_NAME
 from homeassistant.const import CONF_URL
@@ -103,8 +100,8 @@ class CoordinatorSetupMixin:
         if not self.lockname:
             return
         if get_keymaster_lifecycle(self.hass, self._entry_id) is not None:
-            # Bootstrap may clear partially populated slots using legacy IDs.
-            # Verified mode waits for converted, fenced consumers instead.
+            # Verified mode waits for converted, fenced consumers instead
+            # of bootstrapping overrides here.
             return
 
         default_start = dt.start_of_local_day()
@@ -326,22 +323,9 @@ class CoordinatorSetupMixin:
         ) or not coordinator_code_publication_allowed(self):
             return KeymasterSlotSnapshot(slot=slot)
         lifecycle = get_keymaster_lifecycle(self.hass, self._entry_id)
-        if lifecycle is not None:
-            return self._read_verified_slot_snapshot(slot, lifecycle)
-        if association_requires_verified_routing(self.config_entry):
+        if lifecycle is None:
             return KeymasterSlotSnapshot(slot=slot)
-        base = f"{self.lockname}_code_slot_{slot}"
-        return KeymasterSlotSnapshot(
-            slot=slot,
-            name_state=self._state_value(f"{TEXT}.{base}_name"),
-            pin_state=self._state_value(f"{TEXT}.{base}_pin"),
-            use_date_range_state=self._state_value(
-                f"{SWITCH}.{base}_use_date_range_limits"
-            ),
-            enabled_state=self._state_value(f"{SWITCH}.{base}_enabled"),
-            start_state=self._state_value(f"{DATETIME}.{base}_date_range_start"),
-            end_state=self._state_value(f"{DATETIME}.{base}_date_range_end"),
-        )
+        return self._read_verified_slot_snapshot(slot, lifecycle)
 
     def _read_verified_slot_snapshot(
         self, slot: int, lifecycle: Any

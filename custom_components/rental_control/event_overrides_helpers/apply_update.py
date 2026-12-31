@@ -10,14 +10,6 @@ from typing import Any
 from homeassistant.util import dt as dt_util
 
 
-def build_update_time_suppression(lockname: str, slot: int, res: Any) -> dict[str, str]:
-    """Return the state-suppression payload for update-times."""
-    return {
-        f"datetime.{lockname}_code_slot_{slot}_date_range_start": res.buffered_start.isoformat(),
-        f"datetime.{lockname}_code_slot_{slot}_date_range_end": res.buffered_end.isoformat(),
-    }
-
-
 def parse_drift_fields(reason: str | None) -> list[str]:
     """Return parsed drift field names from an overwrite reason string."""
     if not reason or not reason.startswith("drifted fields: "):

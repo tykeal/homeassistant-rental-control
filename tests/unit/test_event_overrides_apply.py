@@ -26,9 +26,6 @@ from custom_components.rental_control.event_overrides_helpers.apply_set import (
     build_set_operation_id,
 )
 from custom_components.rental_control.event_overrides_helpers.apply_set import (
-    build_suppression_changes,
-)
-from custom_components.rental_control.event_overrides_helpers.apply_set import (
     build_tentative_override,
 )
 from custom_components.rental_control.event_overrides_helpers.apply_set import (
@@ -36,9 +33,6 @@ from custom_components.rental_control.event_overrides_helpers.apply_set import (
 )
 from custom_components.rental_control.event_overrides_helpers.apply_update import (
     build_replacement_plan_id,
-)
-from custom_components.rental_control.event_overrides_helpers.apply_update import (
-    build_update_time_suppression,
 )
 from custom_components.rental_control.event_overrides_helpers.apply_update import (
     parse_drift_fields,
@@ -151,18 +145,11 @@ class TestApplyHelpers:
         res = _reservation("res-99")
         operation_id = build_set_operation_id("plan-1", 3, res.identity_key)
         tentative = build_tentative_override(res)
-        suppression = build_suppression_changes("lock", 3, res)
-        update = build_update_time_suppression("lock", 3, res)
         drift_fields = parse_drift_fields("drifted fields: name, start, end")
         replacement = build_replacement_plan_id(3, lambda: "token-123")
 
         assert operation_id == build_set_operation_id("plan-1", 3, res.identity_key)
         assert tentative["slot_name"] == "Guest"
-        assert suppression["text.lock_code_slot_3_name"] == "RC Guest"
-        assert (
-            update["datetime.lock_code_slot_3_date_range_start"]
-            == res.buffered_start.isoformat()
-        )
         assert drift_fields == ["name", "start", "end"]
         assert replacement == "replace-3-token-123"
 

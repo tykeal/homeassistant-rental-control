@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from datetime import datetime
 from datetime import time
@@ -40,6 +41,17 @@ from custom_components.rental_control.util import OperationResult
 from custom_components.rental_control.util import async_fire_set_code
 from custom_components.rental_control.util import handle_state_change
 from custom_components.rental_control.util import trim_name
+
+from tests.verified_route_fake import fake_intent
+from tests.verified_route_fake import fake_verified_route
+
+
+@pytest.fixture
+def verified_route() -> Iterator[None]:
+    """Dispatch plan actions through the verified writers with a fake intent."""
+    with fake_verified_route("test_lock"):
+        yield
+
 
 # ---------------------------------------------------------------------------
 # Helpers / Fixtures
@@ -3544,6 +3556,7 @@ class TestStoreSchemaV1:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("verified_route")
 class TestPendingClearFenceTokenLifecycle:
     """Tests for _apply_clear fence-token lifecycle."""
 
@@ -3723,6 +3736,7 @@ class TestPendingClearFenceTokenLifecycle:
         assert 1 not in eo.pending_clear_slots
 
 
+@pytest.mark.usefixtures("verified_route")
 class TestApplyPlanActions:
     """Tests for EventOverrides.async_apply_plan."""
 
@@ -3818,7 +3832,9 @@ class TestApplyPlanActions:
         res.buffered_end = res.end.replace(hour=res.end.hour + 1)
         observed: list[tuple[datetime, datetime]] = []
 
-        async def mock_set_code(_coordinator, event, _slot) -> OperationResult:
+        async def mock_set_code(
+            _coordinator, event, _slot, **_kwargs
+        ) -> OperationResult:
             """Capture the event dates passed to the physical helper."""
             observed.append(
                 (
@@ -3919,7 +3935,9 @@ class TestApplyPlanActions:
         res.buffered_end = res.end.replace(hour=res.end.hour + 1)
         observed: list[tuple[datetime, datetime]] = []
 
-        async def mock_update_times(_coordinator, event, _slot) -> OperationResult:
+        async def mock_update_times(
+            _coordinator, event, _slot, **_kwargs
+        ) -> OperationResult:
             """Capture the event dates passed to the physical helper."""
             observed.append(
                 (
@@ -4654,6 +4672,7 @@ class TestDesiredPlanActionScaffold:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("verified_route")
 class TestDiagnosticsSnapshot:
     """T091: Diagnostics snapshot tests for matched slots, pending corrections,
     blocked clear reasons, retry count, last error, and no raw codes."""
@@ -4930,6 +4949,7 @@ class TestDiagnosticsSnapshot:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("verified_route")
 class TestManualDriftLogging:
     """T070: Tests for manual/external managed-slot drift detection and logging.
 
@@ -5115,7 +5135,9 @@ class TestManualDriftLogging:
         coordinator.hass.states.get.return_value = empty_state
         observed: list[tuple[datetime, datetime]] = []
 
-        async def mock_set_code(_coordinator, event, _slot) -> OperationResult:
+        async def mock_set_code(
+            _coordinator, event, _slot, **_kwargs
+        ) -> OperationResult:
             """Capture the event dates passed to the physical helper."""
             observed.append(
                 (
@@ -5475,6 +5497,7 @@ class TestManualDriftLogging:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("verified_route")
 class TestDuplicateActualAssignment:
     """T045: Tests for duplicate actual assignment handling.
 
@@ -6255,7 +6278,9 @@ class TestSlotNameTrimmingRegression:
         coordinator = self._make_set_coordinator("RC Alice", trim_names=False)
         event = self._make_slot_event("Alice")
 
-        result = await async_fire_set_code(coordinator, event, 10)
+        result = await async_fire_set_code(
+            coordinator, event, 10, verified_intent=fake_intent(coordinator, 10)
+        )
 
         name_calls = [
             awaited.kwargs
@@ -6271,7 +6296,9 @@ class TestSlotNameTrimmingRegression:
         coordinator = self._make_set_coordinator("RC Alice", trim_names=True)
         event = self._make_slot_event("Alice Bob")
 
-        result = await async_fire_set_code(coordinator, event, 10)
+        result = await async_fire_set_code(
+            coordinator, event, 10, verified_intent=fake_intent(coordinator, 10)
+        )
 
         name_calls = [
             awaited.kwargs

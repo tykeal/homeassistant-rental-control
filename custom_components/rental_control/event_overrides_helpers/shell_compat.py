@@ -129,20 +129,13 @@ async def _slot_confirmed_empty(
 ) -> bool:
     """Return whether a fresh Keymaster read shows blank name and PIN."""
     hass = getattr(coordinator, "hass", None)
-    if hass is None:
+    if hass is None or intent is None:
         return False
-    if intent is None:
-        lockname = getattr(coordinator, "lockname", None)
-        if not lockname:
-            return False
-        name_entity = f"text.{lockname}_code_slot_{slot}_name"
-        pin_entity = f"text.{lockname}_code_slot_{slot}_pin"
-    else:
-        try:
-            name_entity = intent.entity_id(f"text.code_slots:{slot}.name")
-            pin_entity = intent.entity_id(f"text.code_slots:{slot}.pin")
-        except VerifiedOperationRejected:
-            return False
+    try:
+        name_entity = intent.entity_id(f"text.code_slots:{slot}.name")
+        pin_entity = intent.entity_id(f"text.code_slots:{slot}.pin")
+    except VerifiedOperationRejected:
+        return False
     name_state = hass.states.get(name_entity)
     pin_state = hass.states.get(pin_entity)
     is_empty = (
@@ -150,7 +143,7 @@ async def _slot_confirmed_empty(
         and is_cleared_keymaster_text_state(name_state.state)
         and is_cleared_keymaster_text_state(pin_state.state)
     )
-    return is_empty and (intent is None or await intent.async_is_current())
+    return is_empty and await intent.async_is_current()
 
 
 async def _fresh_slot_text_states(
@@ -158,27 +151,18 @@ async def _fresh_slot_text_states(
 ) -> tuple[Any, Any] | None:
     """Return a fresh physical Keymaster name/PIN read for ``slot``."""
     hass = getattr(coordinator, "hass", None)
-    if hass is None:
+    if hass is None or intent is None:
         return None
-    if intent is None:
-        lockname = getattr(coordinator, "lockname", None)
-        if not lockname:
-            return None
-        name_entity = f"text.{lockname}_code_slot_{slot}_name"
-        pin_entity = f"text.{lockname}_code_slot_{slot}_pin"
-    else:
-        try:
-            name_entity = intent.entity_id(f"text.code_slots:{slot}.name")
-            pin_entity = intent.entity_id(f"text.code_slots:{slot}.pin")
-        except VerifiedOperationRejected:
-            return None
+    try:
+        name_entity = intent.entity_id(f"text.code_slots:{slot}.name")
+        pin_entity = intent.entity_id(f"text.code_slots:{slot}.pin")
+    except VerifiedOperationRejected:
+        return None
     name_state = hass.states.get(name_entity)
     pin_state = hass.states.get(pin_entity)
     if name_state is None or pin_state is None:
         return None
-    if intent is not None and not await intent.async_is_current(
-        allow_native_empty_text=True
-    ):
+    if not await intent.async_is_current(allow_native_empty_text=True):
         return None
     return name_state.state, pin_state.state
 

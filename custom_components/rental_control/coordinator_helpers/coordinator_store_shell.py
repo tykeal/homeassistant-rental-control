@@ -20,7 +20,6 @@ from ..helpers import configured_lock_slug
 from ..keymaster_identity import resolve_capability
 from ..keymaster_identity import slot_value_observable
 from ..keymaster_lifecycle import get_keymaster_lifecycle
-from ..keymaster_operations import protected_registry_active
 from ..keymaster_runtime import coordinator_keymaster_runtime_enabled
 from ..keymaster_runtime import coordinator_lock_key
 from ..keymaster_runtime import protected_legacy_unresolved
@@ -60,37 +59,28 @@ class CoordinatorStoreMixin:
             if isinstance(entry_id, str)
             else None
         )
-        if lifecycle is not None:
-            resolution = lifecycle.current.get(f"text.code_slots:{slot_number}.pin")
-            if (
-                resolution is None
-                or not slot_value_observable(resolution)
-                or resolution.identity is None
-                or resolution.identity.slot != slot_number
-                or resolution.identity.keymaster_entry_id
-                != lifecycle.keymaster_entry_id
-                or resolution.identity.generation != lifecycle.generation
-                or resolution.entity_id is None
-            ):
-                return None
-            fresh = resolve_capability(
-                self.hass,
-                lifecycle.keymaster_entry_id,
-                f"text.code_slots:{slot_number}.pin",
-                generation=lifecycle.generation,
-            )
-            if (
-                not slot_value_observable(fresh)
-                or fresh.entity_id != resolution.entity_id
-            ):
-                return None
-            state = self.hass.states.get(resolution.entity_id)
-            return state.state if state is not None else None
-        if protected_registry_active(self.hass):
+        if lifecycle is None:
             return None
-        state = self.hass.states.get(
-            f"text.{self.lockname}_code_slot_{slot_number}_pin"
+        resolution = lifecycle.current.get(f"text.code_slots:{slot_number}.pin")
+        if (
+            resolution is None
+            or not slot_value_observable(resolution)
+            or resolution.identity is None
+            or resolution.identity.slot != slot_number
+            or resolution.identity.keymaster_entry_id != lifecycle.keymaster_entry_id
+            or resolution.identity.generation != lifecycle.generation
+            or resolution.entity_id is None
+        ):
+            return None
+        fresh = resolve_capability(
+            self.hass,
+            lifecycle.keymaster_entry_id,
+            f"text.code_slots:{slot_number}.pin",
+            generation=lifecycle.generation,
         )
+        if not slot_value_observable(fresh) or fresh.entity_id != resolution.entity_id:
+            return None
+        state = self.hass.states.get(resolution.entity_id)
         return state.state if state is not None else None
 
     async def _async_load_slot_store_impl(self) -> None:

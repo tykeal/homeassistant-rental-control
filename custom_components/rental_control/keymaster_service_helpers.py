@@ -7,16 +7,12 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable
 from collections.abc import Callable
-from collections.abc import Coroutine
 from dataclasses import dataclass
 from datetime import date
 from datetime import datetime
 import logging
 from typing import Any
 
-from homeassistant.components.datetime import DOMAIN as DATETIME
-from homeassistant.components.switch import DOMAIN as SWITCH
-from homeassistant.components.text import DOMAIN as TEXT
 from homeassistant.core import Event
 from homeassistant.core import EventStateChangedData
 from homeassistant.core import HomeAssistant
@@ -24,10 +20,7 @@ from homeassistant.core import callback
 from homeassistant.util import dt
 
 from .helpers import OperationResult
-from .keymaster_lifecycle import get_keymaster_lifecycle
 from .keymaster_operations import VerifiedOperationRejected
-from .keymaster_operations import protected_registry_active
-from .keymaster_runtime import coordinator_keymaster_runtime_enabled
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,9 +33,6 @@ class KeymasterServiceDeps:
     create_notification: Callable[..., None]
     dismiss_notification: Callable[..., None]
     logger: logging.Logger
-    add_call: Callable[..., list[Coroutine]]
-    check_gather_results: Callable[..., None]
-    raise_first_gather_exception: Callable[[list[object]], None]
     apply_buffer: Callable[..., tuple[date | datetime, date | datetime]]
     ensure_datetime: Callable[..., datetime]
     trim_name: Callable[[str, int], str]
@@ -247,148 +237,51 @@ def set_success_result(
     return OperationResult(kind="set", slot=slot, confirmed=True)
 
 
-async def run_gathered(coro: list[Coroutine], deps: KeymasterServiceDeps) -> None:
-    """Run gathered service calls and propagate ordinary exceptions."""
-    results = await asyncio.gather(*coro, return_exceptions=True)
-    deps.check_gather_results(results, "Lock slot operation", deps.logger)
-    deps.raise_first_gather_exception(results)
-
-
-async def disable_slot(
-    coordinator, slot: int, lockname: str, deps, *, intent=None
-) -> None:
+async def disable_slot(slot: int, intent) -> None:
     """Disable a Keymaster code slot before writing new data."""
-    if intent is not None:
-        await intent.async_call(
-            f"switch.code_slots:{slot}.enabled",
-            "turn_off",
-        )
-        return
-    _require_legacy_address(coordinator)
-    coro: list[Coroutine] = []
-    deps.add_call(
-        coordinator.hass,
-        coro,
-        SWITCH,
-        "turn_off",
-        f"{SWITCH}.{lockname}_code_slot_{slot}_enabled",
-        {},
-    )
-    await run_gathered(coro, deps)
+    await intent.async_call(f"switch.code_slots:{slot}.enabled", "turn_off")
 
 
-async def enable_date_range(
-    coordinator, slot: int, lockname: str, *, intent=None
-) -> None:
+async def enable_date_range(slot: int, intent) -> None:
     """Enable date-range limits before writing date values."""
-    if intent is not None:
-        await intent.async_call(
-            f"switch.code_slots:{slot}.accesslimit_date_range_enabled",
-            "turn_on",
-        )
-        return
-    _require_legacy_address(coordinator)
-    await coordinator.hass.services.async_call(
-        domain=SWITCH,
-        service="turn_on",
-        target={
-            "entity_id": f"{SWITCH}.{lockname}_code_slot_{slot}_use_date_range_limits"
-        },
-        blocking=True,
+    await intent.async_call(
+        f"switch.code_slots:{slot}.accesslimit_date_range_enabled",
+        "turn_on",
     )
 
 
-async def write_slot_payload(
-    coordinator, slot: int, lockname: str, payload, deps, *, intent=None
-) -> None:
+async def write_slot_payload(slot: int, payload, intent) -> None:
     """Write end, start, PIN, and name values for a slot."""
     event, window, slot_name = payload
     buffered_start, buffered_end = window
-    if intent is not None:
-        await intent.async_call(
-            f"datetime.code_slots:{slot}.accesslimit_date_range_end",
-            "set_value",
-            {"datetime": buffered_end},
-        )
-        await intent.async_call(
-            f"datetime.code_slots:{slot}.accesslimit_date_range_start",
-            "set_value",
-            {"datetime": buffered_start},
-        )
-        await intent.async_call(
-            f"text.code_slots:{slot}.pin",
-            "set_value",
-            {"value": event.extra_state_attributes["slot_code"]},
-        )
-        await intent.async_call(
-            f"text.code_slots:{slot}.name",
-            "set_value",
-            {"value": slot_name},
-        )
-        return
-    _require_legacy_address(coordinator)
-    coro: list[Coroutine] = []
-    deps.add_call(
-        coordinator.hass,
-        coro,
-        DATETIME,
+    await intent.async_call(
+        f"datetime.code_slots:{slot}.accesslimit_date_range_end",
         "set_value",
-        f"{DATETIME}.{lockname}_code_slot_{slot}_date_range_end",
         {"datetime": buffered_end},
     )
-    deps.add_call(
-        coordinator.hass,
-        coro,
-        DATETIME,
+    await intent.async_call(
+        f"datetime.code_slots:{slot}.accesslimit_date_range_start",
         "set_value",
-        f"{DATETIME}.{lockname}_code_slot_{slot}_date_range_start",
         {"datetime": buffered_start},
     )
-    deps.add_call(
-        coordinator.hass,
-        coro,
-        TEXT,
+    await intent.async_call(
+        f"text.code_slots:{slot}.pin",
         "set_value",
-        f"{TEXT}.{lockname}_code_slot_{slot}_pin",
         {"value": event.extra_state_attributes["slot_code"]},
     )
-    deps.add_call(
-        coordinator.hass,
-        coro,
-        TEXT,
+    await intent.async_call(
+        f"text.code_slots:{slot}.name",
         "set_value",
-        f"{TEXT}.{lockname}_code_slot_{slot}_name",
         {"value": slot_name},
     )
-    await run_gathered(coro, deps)
 
 
-async def enable_slot(
-    coordinator, slot: int, lockname: str, deps, *, intent=None
-) -> None:
+async def enable_slot(slot: int, intent) -> None:
     """Enable a Keymaster code slot after writes complete."""
-    if intent is not None:
-        await intent.async_call(
-            f"switch.code_slots:{slot}.enabled",
-            "turn_on",
-        )
-        return
-    _require_legacy_address(coordinator)
-    coro: list[Coroutine] = []
-    deps.add_call(
-        coordinator.hass,
-        coro,
-        SWITCH,
-        "turn_on",
-        f"{SWITCH}.{lockname}_code_slot_{slot}_enabled",
-        {},
-    )
-    await run_gathered(coro, deps)
+    await intent.async_call(f"switch.code_slots:{slot}.enabled", "turn_on")
 
 
-async def force_clear_text(
-    coordinator, slot: int, field: str, entity_id: str, deps, *, intent=None
-) -> None:
+async def force_clear_text(slot: int, field: str, deps, intent) -> None:
     """Force-clear a readable lingering Keymaster slot ``name`` or ``pin``.
 
     Clearing the PIN text is Keymaster's own clear-PIN path: it records
@@ -397,20 +290,10 @@ async def force_clear_text(
     the deletion at the lock for the now disabled slot.
     """
     try:
-        if intent is not None:
-            await intent.async_call(
-                f"text.code_slots:{slot}.{field}",
-                "set_value",
-                {"value": ""},
-            )
-            return
-        _require_legacy_address(coordinator)
-        await coordinator.hass.services.async_call(
-            domain=TEXT,
-            service="set_value",
-            target={"entity_id": entity_id},
-            service_data={"value": ""},
-            blocking=True,
+        await intent.async_call(
+            f"text.code_slots:{slot}.{field}",
+            "set_value",
+            {"value": ""},
         )
     except asyncio.CancelledError:
         raise
@@ -418,22 +301,3 @@ async def force_clear_text(
         raise
     except Exception:
         deps.logger.warning("Failed to clear the Keymaster %s for slot %d", field, slot)
-
-
-def _require_legacy_address(coordinator: Any) -> None:
-    """Block constructed IDs once protected operation is active."""
-    if not coordinator_keymaster_runtime_enabled(coordinator):
-        raise VerifiedOperationRejected("keymaster_runtime_disabled")
-    if protected_registry_active(getattr(coordinator, "hass", None)):
-        raise VerifiedOperationRejected("verified_route_required")
-    config_entry = getattr(coordinator, "config_entry", None)
-    entry_id = getattr(config_entry, "entry_id", None)
-    if not isinstance(entry_id, str) or not entry_id:
-        return
-    try:
-        if get_keymaster_lifecycle(coordinator.hass, entry_id) is not None:
-            raise VerifiedOperationRejected("verified_route_required")
-    except VerifiedOperationRejected:
-        raise
-    except Exception as err:
-        raise VerifiedOperationRejected("verified_route_unavailable") from err

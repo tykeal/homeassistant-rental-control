@@ -86,6 +86,7 @@ _MANUAL_PIN = "8642"
     ],
     ids=["update-generated", "static-generated", "update-manual", "static-manual"],
 )
+@pytest.mark.usefixtures("fake_verified_keymaster")
 async def test_date_shift_rotation_commands_expected_code(
     should_update_code: bool,
     manual_pin: str | None,
@@ -176,12 +177,18 @@ async def test_diagnostics_keep_code_provenance_through_allocation(
 
 
 @pytest.mark.parametrize("should_update_code", [True, False])
+@pytest.mark.usefixtures("fake_verified_keymaster")
 async def test_date_shift_rotation_leaves_peer_untouched(
     should_update_code: bool,
 ) -> None:
     """An unaffected reservation sees no clear, set, or update in the cycle."""
     outcome = await _run_cycle(should_update_code, None)
 
+    if should_update_code:
+        assert outcome["clears"] == [1]
+        assert [slot for slot, _code in outcome["set_codes"]] == [1]
+    else:
+        assert [slot for slot, _code in outcome["update_times"]] == [1]
     assert outcome["peer_code"] == _PEER_CODE
     assert 2 not in outcome["clears"]
     assert all(slot != 2 for slot, _code in outcome["set_codes"])
@@ -311,13 +318,13 @@ async def _apply(
             new_callable=AsyncMock,
         ) as update_times,
     ):
-        set_code.side_effect = lambda _c, _e, slot: OperationResult(
+        set_code.side_effect = lambda _c, _e, slot, **_kw: OperationResult(
             kind="set",
             slot=slot,
             confirmed=confirm_set,
             unconfirmed=not confirm_set,
         )
-        update_times.side_effect = lambda _c, _e, slot: OperationResult(
+        update_times.side_effect = lambda _c, _e, slot, **_kw: OperationResult(
             kind="update_times", slot=slot, confirmed=True
         )
         operation_results = await overrides.async_apply_plan(
@@ -621,6 +628,7 @@ async def test_rotation_requires_registry_owned_observed_code() -> None:
     assert intruder.code != _OLD_CODE
 
 
+@pytest.mark.usefixtures("fake_verified_keymaster")
 @pytest.mark.asyncio
 async def test_started_stay_keeps_code_and_updates_dates_only() -> None:
     """Extending checkout mid-stay must not replace the working PIN.
@@ -719,6 +727,7 @@ async def test_shared_pin_on_other_lock_does_not_permit_rotation() -> None:
     assert intruder.code != _OLD_CODE
 
 
+@pytest.mark.usefixtures("fake_verified_keymaster")
 async def test_unconfirmed_replacement_hides_cleared_code() -> None:
     """A cleared PIN is never published when its replacement is unconfirmed.
 

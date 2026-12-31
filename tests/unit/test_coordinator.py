@@ -1634,142 +1634,6 @@ async def test_buffer_config_updates_times_before_refresh(
     assert calls == ["buffer", "refresh"]
 
 
-async def test_buffer_config_updates_override_cache(
-    hass: HomeAssistant, mock_config_entry: MockConfigEntry
-) -> None:
-    """Buffer changes keep in-memory physical override times current."""
-    from zoneinfo import ZoneInfo
-
-    from custom_components.rental_control.event_overrides import EventOverrides
-
-    def utc_time(day: int, hour: int, minute: int) -> datetime:
-        """Return an America/New_York local time converted to UTC."""
-        result: datetime = dt.as_utc(
-            datetime.combine(
-                datetime(2024, 12, day).date(),
-                datetime(2024, 12, day, hour, minute).time(),
-                ZoneInfo("America/New_York"),
-            )
-        )
-        return result
-
-    async def noop_service_call() -> None:
-        """Stand in for a Home Assistant service coroutine."""
-
-    def fake_add_call(
-        _hass: HomeAssistant,
-        coro: list[Any],
-        *_args: Any,
-        **_kwargs: Any,
-    ) -> list[Any]:
-        """Collect a no-op service coroutine."""
-        coro.append(noop_service_call())
-        return coro
-
-    mock_config_entry.add_to_hass(hass)
-    hass.config_entries.async_update_entry(
-        mock_config_entry,
-        data={**mock_config_entry.data, CONF_LOCK_ENTRY: "Front Door"},
-    )
-    coordinator = RentalControlCoordinator(hass, mock_config_entry)
-    coordinator.lockname = "front_door"
-    coordinator.event_overrides = EventOverrides(10, 3)
-    coordinator.event_overrides._overrides[10] = {
-        "slot_name": "Buffer Guest",
-        "slot_code": "1234",
-        "start_time": utc_time(25, 15, 30),
-        "end_time": utc_time(30, 11, 30),
-    }
-    coordinator.code_buffer_before = 60
-    coordinator.code_buffer_after = 15
-
-    with patch(
-        "custom_components.rental_control.coordinator.add_call",
-        side_effect=fake_add_call,
-    ):
-        await coordinator._async_update_buffer_times(old_before=30, old_after=30)
-
-    override = coordinator.event_overrides.overrides[10]
-    assert override is not None
-    assert override["start_time"] == utc_time(25, 15, 0)
-    assert override["end_time"] == utc_time(30, 11, 15)
-    assert coordinator.event_overrides.should_suppress_state_change(
-        10,
-        "datetime.front_door_code_slot_10_date_range_start",
-        utc_time(25, 15, 0).isoformat(),
-    )
-    assert coordinator.event_overrides.should_suppress_state_change(
-        10,
-        "datetime.front_door_code_slot_10_date_range_end",
-        utc_time(30, 11, 15).isoformat(),
-    )
-
-
-async def test_buffer_config_service_failure_advances_override_cache(
-    hass: HomeAssistant, mock_config_entry: MockConfigEntry
-) -> None:
-    """Failed buffer writes still prevent stale override reinterpretation."""
-    from zoneinfo import ZoneInfo
-
-    from custom_components.rental_control.event_overrides import EventOverrides
-
-    def utc_time(day: int, hour: int, minute: int) -> datetime:
-        """Return an America/New_York local time converted to UTC."""
-        result: datetime = dt.as_utc(
-            datetime.combine(
-                datetime(2024, 12, day).date(),
-                datetime(2024, 12, day, hour, minute).time(),
-                ZoneInfo("America/New_York"),
-            )
-        )
-        return result
-
-    async def failing_service_call() -> None:
-        """Raise like a failed Home Assistant service coroutine."""
-        msg = "boom"
-        raise RuntimeError(msg)
-
-    def fake_add_call(
-        _hass: HomeAssistant,
-        coro: list[Any],
-        *_args: Any,
-        **_kwargs: Any,
-    ) -> list[Any]:
-        """Collect a failing service coroutine."""
-        coro.append(failing_service_call())
-        return coro
-
-    old_start = utc_time(25, 15, 30)
-    old_end = utc_time(30, 11, 30)
-    mock_config_entry.add_to_hass(hass)
-    hass.config_entries.async_update_entry(
-        mock_config_entry,
-        data={**mock_config_entry.data, CONF_LOCK_ENTRY: "Front Door"},
-    )
-    coordinator = RentalControlCoordinator(hass, mock_config_entry)
-    coordinator.lockname = "front_door"
-    coordinator.event_overrides = EventOverrides(10, 3)
-    coordinator.event_overrides._overrides[10] = {
-        "slot_name": "Buffer Guest",
-        "slot_code": "1234",
-        "start_time": old_start,
-        "end_time": old_end,
-    }
-    coordinator.code_buffer_before = 60
-    coordinator.code_buffer_after = 15
-
-    with patch(
-        "custom_components.rental_control.coordinator.add_call",
-        side_effect=fake_add_call,
-    ):
-        await coordinator._async_update_buffer_times(old_before=30, old_after=30)
-
-    override = coordinator.event_overrides.overrides[10]
-    assert override is not None
-    assert override["start_time"] == utc_time(25, 15, 0)
-    assert override["end_time"] == utc_time(30, 11, 15)
-
-
 async def test_buffer_datetime_match_treats_naive_values_as_local(
     hass: HomeAssistant, mock_config_entry: MockConfigEntry
 ) -> None:
@@ -2145,6 +2009,7 @@ class TestRefreshCalendarMissCounter:
         allow_save = asyncio.Event()
 
         async def paused_save() -> None:
+            """Hold the calendar save open until the test releases it."""
             save_entered.set()
             await allow_save.wait()
 
@@ -2463,442 +2328,6 @@ class TestFetchFailureCachedDataFallback:
 
 # ---------------------------------------------------------------------------
 # Slot bootstrapping tests (T023)
-# ---------------------------------------------------------------------------
-
-
-class TestSlotBootstrapping:
-    """Tests for Keymaster entity discovery and slot initialization."""
-
-    async def test_bootstrap_skips_missing_pin_entity(
-        self,
-        hass: HomeAssistant,
-        mock_config_entry: MockConfigEntry,
-    ) -> None:
-        """Verify slots with no PIN entity are skipped during bootstrap."""
-        mock_config_entry.add_to_hass(hass)
-
-        coordinator = RentalControlCoordinator(hass, mock_config_entry)
-        coordinator.lockname = "front_door"
-        mock_overrides = MagicMock()
-        mock_overrides.ready = False
-        mock_overrides.async_check_overrides = AsyncMock()
-        coordinator.event_overrides = mock_overrides
-        mock_update = AsyncMock()
-        object.__setattr__(coordinator, "update_event_overrides", mock_update)
-
-        hass.states.async_set("dummy.entity", "on")
-
-        await coordinator.async_setup_keymaster_overrides()
-
-        mock_update.assert_not_awaited()
-
-    async def test_bootstrap_skips_missing_name_entity(
-        self,
-        hass: HomeAssistant,
-        mock_config_entry: MockConfigEntry,
-    ) -> None:
-        """Verify slots with PIN but no NAME entity are skipped."""
-        mock_config_entry.add_to_hass(hass)
-
-        coordinator = RentalControlCoordinator(hass, mock_config_entry)
-        coordinator.lockname = "front_door"
-        mock_overrides = MagicMock()
-        mock_overrides.ready = False
-        mock_overrides.async_check_overrides = AsyncMock()
-        coordinator.event_overrides = mock_overrides
-        mock_update = AsyncMock()
-        object.__setattr__(coordinator, "update_event_overrides", mock_update)
-
-        hass.states.async_set("text.front_door_code_slot_10_pin", "1234")
-
-        await coordinator.async_setup_keymaster_overrides()
-
-        mock_update.assert_not_awaited()
-
-    async def test_bootstrap_loads_slot_without_date_range(
-        self,
-        hass: HomeAssistant,
-        mock_config_entry: MockConfigEntry,
-    ) -> None:
-        """Verify slot is loaded with default times when date range is off."""
-        mock_config_entry.add_to_hass(hass)
-
-        with patch.object(
-            dt_util, "start_of_local_day", return_value=FROZEN_START_OF_DAY
-        ):
-            coordinator = RentalControlCoordinator(hass, mock_config_entry)
-            coordinator.lockname = "front_door"
-            mock_overrides = MagicMock()
-            mock_overrides.ready = False
-            mock_overrides.async_check_overrides = AsyncMock()
-            coordinator.event_overrides = mock_overrides
-            mock_update = AsyncMock()
-            object.__setattr__(coordinator, "update_event_overrides", mock_update)
-
-            hass.states.async_set("text.front_door_code_slot_10_pin", "1234")
-            hass.states.async_set("text.front_door_code_slot_10_name", "Guest")
-
-            await coordinator.async_setup_keymaster_overrides()
-
-        mock_update.assert_awaited_once()
-        call_args = mock_update.call_args[0]
-        assert call_args[0] == 10
-        assert call_args[1] == "1234"
-        assert call_args[2] == "Guest"
-        assert call_args[3] == FROZEN_START_OF_DAY
-        assert call_args[4] == FROZEN_START_OF_DAY + timedelta(days=1)
-
-    async def test_bootstrap_loads_slot_with_date_range(
-        self,
-        hass: HomeAssistant,
-        mock_config_entry: MockConfigEntry,
-    ) -> None:
-        """Verify slot is loaded with parsed times when date range is on."""
-        mock_config_entry.add_to_hass(hass)
-
-        coordinator = RentalControlCoordinator(hass, mock_config_entry)
-        coordinator.lockname = "front_door"
-        mock_overrides = MagicMock()
-        mock_overrides.ready = False
-        mock_overrides.async_check_overrides = AsyncMock()
-        coordinator.event_overrides = mock_overrides
-        mock_update = AsyncMock()
-        object.__setattr__(coordinator, "update_event_overrides", mock_update)
-
-        hass.states.async_set("text.front_door_code_slot_10_pin", "5678")
-        hass.states.async_set("text.front_door_code_slot_10_name", "VIP")
-        hass.states.async_set(
-            "switch.front_door_code_slot_10_use_date_range_limits", "on"
-        )
-        hass.states.async_set(
-            "datetime.front_door_code_slot_10_date_range_start",
-            "2024-12-25T16:00:00+00:00",
-        )
-        hass.states.async_set(
-            "datetime.front_door_code_slot_10_date_range_end",
-            "2024-12-30T11:00:00+00:00",
-        )
-
-        await coordinator.async_setup_keymaster_overrides()
-
-        mock_update.assert_awaited_once()
-        call_args = mock_update.call_args[0]
-        assert call_args[0] == 10
-        assert call_args[1] == "5678"
-        assert call_args[2] == "VIP"
-        assert call_args[3] is not None
-        assert call_args[4] is not None
-
-    async def test_bootstrap_skips_unparseable_start_time(
-        self,
-        hass: HomeAssistant,
-        mock_config_entry: MockConfigEntry,
-    ) -> None:
-        """Verify slot is skipped when start time cannot be parsed."""
-        mock_config_entry.add_to_hass(hass)
-
-        coordinator = RentalControlCoordinator(hass, mock_config_entry)
-        coordinator.lockname = "front_door"
-        mock_overrides = MagicMock()
-        mock_overrides.ready = False
-        mock_overrides.async_check_overrides = AsyncMock()
-        coordinator.event_overrides = mock_overrides
-        mock_update = AsyncMock()
-        object.__setattr__(coordinator, "update_event_overrides", mock_update)
-
-        hass.states.async_set("text.front_door_code_slot_10_pin", "1234")
-        hass.states.async_set("text.front_door_code_slot_10_name", "Guest")
-        hass.states.async_set(
-            "switch.front_door_code_slot_10_use_date_range_limits", "on"
-        )
-        hass.states.async_set(
-            "datetime.front_door_code_slot_10_date_range_start",
-            "not-a-datetime",
-        )
-        hass.states.async_set(
-            "datetime.front_door_code_slot_10_date_range_end",
-            "2024-12-30T11:00:00+00:00",
-        )
-
-        await coordinator.async_setup_keymaster_overrides()
-
-        mock_update.assert_not_awaited()
-
-    async def test_bootstrap_handles_unknown_slot_states(
-        self,
-        hass: HomeAssistant,
-        mock_config_entry: MockConfigEntry,
-    ) -> None:
-        """Verify unknown slot states are converted to empty strings."""
-        mock_config_entry.add_to_hass(hass)
-
-        with patch.object(
-            dt_util, "start_of_local_day", return_value=FROZEN_START_OF_DAY
-        ):
-            coordinator = RentalControlCoordinator(hass, mock_config_entry)
-            coordinator.lockname = "front_door"
-            mock_overrides = MagicMock()
-            mock_overrides.ready = False
-            mock_overrides.async_check_overrides = AsyncMock()
-            coordinator.event_overrides = mock_overrides
-            mock_update = AsyncMock()
-            object.__setattr__(coordinator, "update_event_overrides", mock_update)
-
-            hass.states.async_set("text.front_door_code_slot_10_pin", "unknown")
-            hass.states.async_set("text.front_door_code_slot_10_name", "unknown")
-
-            await coordinator.async_setup_keymaster_overrides()
-
-        mock_update.assert_awaited_once()
-        call_args = mock_update.call_args[0]
-        assert call_args[1] == ""
-        assert call_args[2] == ""
-
-    async def test_bootstrap_skips_unavailable_slot_states(
-        self,
-        hass: HomeAssistant,
-        mock_config_entry: MockConfigEntry,
-    ) -> None:
-        """Verify unavailable slot states are not assumed empty."""
-        mock_config_entry.add_to_hass(hass)
-
-        with patch.object(
-            dt_util, "start_of_local_day", return_value=FROZEN_START_OF_DAY
-        ):
-            coordinator = RentalControlCoordinator(hass, mock_config_entry)
-            coordinator.lockname = "front_door"
-            mock_overrides = MagicMock()
-            mock_overrides.ready = False
-            mock_overrides.async_check_overrides = AsyncMock()
-            coordinator.event_overrides = mock_overrides
-            mock_update = AsyncMock()
-            object.__setattr__(coordinator, "update_event_overrides", mock_update)
-
-            hass.states.async_set("text.front_door_code_slot_10_pin", "unknown")
-            hass.states.async_set("text.front_door_code_slot_10_name", "unavailable")
-
-            await coordinator.async_setup_keymaster_overrides()
-
-        mock_update.assert_not_awaited()
-
-    async def test_bootstrap_marks_unnamed_real_pin_occupied(
-        self,
-        hass: HomeAssistant,
-        mock_config_entry: MockConfigEntry,
-    ) -> None:
-        """Verify a real PIN with cleared name is not bootstrapped as free."""
-        mock_config_entry.add_to_hass(hass)
-
-        with patch.object(
-            dt_util, "start_of_local_day", return_value=FROZEN_START_OF_DAY
-        ):
-            coordinator = RentalControlCoordinator(hass, mock_config_entry)
-            coordinator.lockname = "front_door"
-            mock_overrides = MagicMock()
-            mock_overrides.ready = False
-            mock_overrides.async_check_overrides = AsyncMock()
-            coordinator.event_overrides = mock_overrides
-            mock_update = AsyncMock()
-            object.__setattr__(coordinator, "update_event_overrides", mock_update)
-
-            hass.states.async_set("text.front_door_code_slot_10_pin", "9876")
-            hass.states.async_set("text.front_door_code_slot_10_name", "unknown")
-
-            await coordinator.async_setup_keymaster_overrides()
-
-        mock_update.assert_awaited_once()
-        call_args = mock_update.call_args[0]
-        assert call_args[1] == "9876"
-        assert call_args[2] == "Adopted Slot 10"
-
-
-# ---------------------------------------------------------------------------
-# Partial slot reset detection tests
-# ---------------------------------------------------------------------------
-
-
-class TestPartialSlotResetDetection:
-    """Tests for detecting and resetting partially-cleared slots."""
-
-    async def test_startup_detects_partial_reset_and_forces_clear(
-        self,
-        hass: HomeAssistant,
-        mock_config_entry: MockConfigEntry,
-    ) -> None:
-        """Verify slot with name but no code triggers force-reset."""
-        mock_config_entry.add_to_hass(hass)
-
-        with patch.object(
-            dt_util, "start_of_local_day", return_value=FROZEN_START_OF_DAY
-        ):
-            coordinator = RentalControlCoordinator(hass, mock_config_entry)
-            coordinator.lockname = "front_door"
-            mock_overrides = MagicMock()
-            mock_overrides.ready = False
-            mock_overrides.async_check_overrides = AsyncMock()
-            coordinator.event_overrides = mock_overrides
-            mock_update = AsyncMock()
-            object.__setattr__(coordinator, "update_event_overrides", mock_update)
-
-            hass.states.async_set("text.front_door_code_slot_10_pin", "")
-            hass.states.async_set("text.front_door_code_slot_10_name", "Ghost")
-
-            with patch(
-                "custom_components.rental_control.coordinator.async_fire_clear_code",
-                new_callable=AsyncMock,
-            ) as mock_clear:
-                await coordinator.async_setup_keymaster_overrides()
-
-        mock_clear.assert_awaited_once_with(coordinator, 10)
-        # Slot is registered as empty so ready can become True
-        mock_update.assert_awaited_once()
-        call_args = mock_update.call_args[0]
-        assert call_args[1] == ""
-        assert call_args[2] == ""
-
-    async def test_startup_skips_fully_empty_slots(
-        self,
-        hass: HomeAssistant,
-        mock_config_entry: MockConfigEntry,
-    ) -> None:
-        """Verify fully empty slots do not trigger force-reset."""
-        mock_config_entry.add_to_hass(hass)
-
-        with patch.object(
-            dt_util,
-            "start_of_local_day",
-            return_value=FROZEN_START_OF_DAY,
-        ):
-            coordinator = RentalControlCoordinator(hass, mock_config_entry)
-            coordinator.lockname = "front_door"
-            mock_overrides = MagicMock()
-            mock_overrides.ready = False
-            mock_overrides.async_check_overrides = AsyncMock()
-            coordinator.event_overrides = mock_overrides
-            mock_update = AsyncMock()
-            object.__setattr__(coordinator, "update_event_overrides", mock_update)
-
-            hass.states.async_set("text.front_door_code_slot_10_pin", "")
-            hass.states.async_set("text.front_door_code_slot_10_name", "")
-
-            with patch(
-                "custom_components.rental_control.coordinator.async_fire_clear_code",
-                new_callable=AsyncMock,
-            ) as mock_clear:
-                await coordinator.async_setup_keymaster_overrides()
-
-        mock_clear.assert_not_awaited()
-
-    async def test_startup_loads_normal_slots(
-        self,
-        hass: HomeAssistant,
-        mock_config_entry: MockConfigEntry,
-    ) -> None:
-        """Verify slots with both name and code load normally."""
-        mock_config_entry.add_to_hass(hass)
-
-        with patch.object(
-            dt_util,
-            "start_of_local_day",
-            return_value=FROZEN_START_OF_DAY,
-        ):
-            coordinator = RentalControlCoordinator(hass, mock_config_entry)
-            coordinator.lockname = "front_door"
-            mock_overrides = MagicMock()
-            mock_overrides.ready = False
-            mock_overrides.async_check_overrides = AsyncMock()
-            coordinator.event_overrides = mock_overrides
-            mock_update = AsyncMock()
-            object.__setattr__(coordinator, "update_event_overrides", mock_update)
-
-            hass.states.async_set("text.front_door_code_slot_10_pin", "1234")
-            hass.states.async_set("text.front_door_code_slot_10_name", "Guest")
-
-            with patch(
-                "custom_components.rental_control.coordinator.async_fire_clear_code",
-                new_callable=AsyncMock,
-            ) as mock_clear:
-                await coordinator.async_setup_keymaster_overrides()
-
-        mock_clear.assert_not_awaited()
-        mock_update.assert_awaited_once()
-        call_args = mock_update.call_args[0]
-        assert call_args[1] == "1234"
-        assert call_args[2] == "Guest"
-
-    async def test_startup_handles_force_reset_failure(
-        self,
-        hass: HomeAssistant,
-        mock_config_entry: MockConfigEntry,
-    ) -> None:
-        """Verify force-reset failure is logged but does not crash."""
-        mock_config_entry.add_to_hass(hass)
-
-        with patch.object(
-            dt_util, "start_of_local_day", return_value=FROZEN_START_OF_DAY
-        ):
-            coordinator = RentalControlCoordinator(hass, mock_config_entry)
-            coordinator.lockname = "front_door"
-            mock_overrides = MagicMock()
-            mock_overrides.ready = False
-            mock_overrides.async_check_overrides = AsyncMock()
-            coordinator.event_overrides = mock_overrides
-            mock_update = AsyncMock()
-            object.__setattr__(coordinator, "update_event_overrides", mock_update)
-
-            hass.states.async_set("text.front_door_code_slot_10_pin", "")
-            hass.states.async_set("text.front_door_code_slot_10_name", "Ghost")
-
-            with patch(
-                "custom_components.rental_control.coordinator.async_fire_clear_code",
-                new_callable=AsyncMock,
-                side_effect=RuntimeError("lock offline"),
-            ) as mock_clear:
-                await coordinator.async_setup_keymaster_overrides()
-
-        mock_clear.assert_awaited_once_with(coordinator, 10)
-        # Slot still registered as empty despite reset failure
-        mock_update.assert_awaited_once()
-        call_args = mock_update.call_args[0]
-        assert call_args[1] == ""
-        assert call_args[2] == ""
-
-    async def test_startup_resets_when_pin_unknown(
-        self,
-        hass: HomeAssistant,
-        mock_config_entry: MockConfigEntry,
-    ) -> None:
-        """Verify retained name with unknown PIN triggers force-reset."""
-        mock_config_entry.add_to_hass(hass)
-
-        with patch.object(
-            dt_util, "start_of_local_day", return_value=FROZEN_START_OF_DAY
-        ):
-            coordinator = RentalControlCoordinator(hass, mock_config_entry)
-            coordinator.lockname = "front_door"
-            mock_overrides = MagicMock()
-            mock_overrides.ready = False
-            mock_overrides.async_check_overrides = AsyncMock()
-            coordinator.event_overrides = mock_overrides
-            mock_update = AsyncMock()
-            object.__setattr__(coordinator, "update_event_overrides", mock_update)
-
-            hass.states.async_set("text.front_door_code_slot_10_pin", "unknown")
-            hass.states.async_set("text.front_door_code_slot_10_name", "Guest")
-
-            with patch(
-                "custom_components.rental_control.coordinator.async_fire_clear_code",
-                new_callable=AsyncMock,
-            ) as mock_clear:
-                await coordinator.async_setup_keymaster_overrides()
-
-        mock_clear.assert_awaited_once_with(coordinator, 10)
-        # Normal load path with normalized empty code after the reset.
-        mock_update.assert_awaited_once()
-
-
-# ---------------------------------------------------------------------------
-# Lockname slugification tests
 # ---------------------------------------------------------------------------
 
 
@@ -3224,37 +2653,6 @@ class TestLocknameSlugification:
             await coordinator.update_config(config)
 
         mock_bootstrap.assert_called_once()
-
-    async def test_bootstrap_uses_slugified_lockname_for_entity_ids(
-        self,
-        hass: HomeAssistant,
-        mock_config_entry: MockConfigEntry,
-    ) -> None:
-        """Verify entity ID lookups use slugified lockname."""
-        mock_config_entry.add_to_hass(hass)
-
-        data = dict(mock_config_entry.data)
-        data[CONF_LOCK_ENTRY] = "Front Door"
-        hass.config_entries.async_update_entry(mock_config_entry, data=data)
-
-        coordinator = RentalControlCoordinator(hass, mock_config_entry)
-        mock_overrides = MagicMock()
-        mock_overrides.ready = False
-        mock_overrides.async_check_overrides = AsyncMock()
-        coordinator.event_overrides = mock_overrides
-        mock_update = AsyncMock()
-        object.__setattr__(coordinator, "update_event_overrides", mock_update)
-
-        # Set states using slugified name (what HA would actually have)
-        hass.states.async_set("text.front_door_code_slot_10_pin", "1234")
-        hass.states.async_set("text.front_door_code_slot_10_name", "Guest")
-
-        await coordinator.async_setup_keymaster_overrides()
-
-        mock_update.assert_awaited_once()
-        call_args = mock_update.call_args[0]
-        assert call_args[1] == "1234"
-        assert call_args[2] == "Guest"
 
 
 class TestChildLockDiscovery:
@@ -5872,6 +5270,7 @@ class TestStaleStorePhysicalReconciliation:
 
         return OperationResult(kind="clear", slot=slot, confirmed=True)
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     async def test_stale_store_does_not_wipe_populated_slots_on_load(
         self, hass: HomeAssistant
     ) -> None:
@@ -5963,6 +5362,7 @@ class TestStaleStorePhysicalReconciliation:
         assert hass.states.get("text.stale_lock_code_slot_6_pin").state == "1234"  # type: ignore[union-attr]
         assert hass.states.get("text.stale_lock_code_slot_7_pin").state == "5678"  # type: ignore[union-attr]
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     async def test_stale_store_current_reservations_reclaim_slots(
         self, hass: HomeAssistant
     ) -> None:
@@ -6052,6 +5452,7 @@ class TestStaleStorePhysicalReconciliation:
         assert mappings[current_key]["slot"] == 6
         assert "stale-carol" not in mappings
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     async def test_genuine_departure_still_clears_after_miss_tolerance(
         self, hass: HomeAssistant
     ) -> None:
@@ -6109,6 +5510,7 @@ class TestStaleStorePhysicalReconciliation:
         clear_mock.assert_awaited()
         assert any(call.args[1] == 6 for call in clear_mock.await_args_list)
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     async def test_coded_slot_is_not_reassigned_to_different_reservation(
         self, hass: HomeAssistant
     ) -> None:
@@ -6190,6 +5592,7 @@ class TestStaleStorePhysicalReconciliation:
         assert coordinator._latest_plan.selected.get(new_key) is None
         assert coordinator._latest_plan.overflow[new_key] == "code_unavailable"
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     async def test_exact_store_identity_yields_to_conflicting_physical_slot(
         self, hass: HomeAssistant
     ) -> None:
@@ -6287,6 +5690,7 @@ class TestStaleStorePhysicalReconciliation:
         assert coordinator._latest_plan.selected[alice_key] == 7
         assert coordinator._latest_plan.selected[bob_key] == 6
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     async def test_exact_conflict_without_rematch_is_quarantined(
         self, hass: HomeAssistant
     ) -> None:
@@ -6376,6 +5780,7 @@ class TestStaleStorePhysicalReconciliation:
             for key in coordinator._slot_mappings["mappings"]
         )
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     async def test_physical_reclaim_replaces_stale_empty_exact_mapping(
         self, hass: HomeAssistant
     ) -> None:
@@ -6457,6 +5862,7 @@ class TestStaleStorePhysicalReconciliation:
         assert coordinator._slot_mappings["mappings"][current_key]["slot"] == 6
         assert "stale-alice" not in coordinator._slot_mappings["mappings"]
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     async def test_rematch_preserves_conflicting_fresh_target_mapping(
         self, hass: HomeAssistant
     ) -> None:
@@ -7730,6 +7136,7 @@ class TestCoordinatorPersistenceUpdate:
         assert coordinator._slot_mappings["mappings"][key]["missing_count"] == 0
         assert "old-identity" not in coordinator._slot_mappings["mappings"]
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     async def test_unconfirmed_clear_cannot_be_reused(
         self, hass: HomeAssistant
     ) -> None:
@@ -8032,6 +7439,7 @@ class TestCoordinatorPersistenceUpdate:
             },
         }
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     async def test_no_wipe_when_adopted_slots_fail_rematch(
         self, hass: "HomeAssistant"
     ) -> None:
@@ -8100,6 +7508,7 @@ class TestCoordinatorPersistenceUpdate:
 
         assert mock_clear.await_count == 3
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     def test_pending_clear_self_heals_when_physically_empty(
         self, hass: "HomeAssistant"
     ) -> None:
@@ -8167,6 +7576,7 @@ class TestCoordinatorPersistenceUpdate:
             assert set(plan.selected) == {"new-10", "new-11"}
             assert sorted(plan.selected.values()) == [10, 11]
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     async def test_wedge_self_heals_when_slots_are_unknown(
         self, hass: "HomeAssistant"
     ) -> None:
@@ -8242,6 +7652,7 @@ class TestCoordinatorPersistenceUpdate:
 
             assert mock_set.call_count == 2
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     def test_wedge_self_heals_when_unknown_state_mixed_case(
         self, hass: "HomeAssistant"
     ) -> None:
@@ -8301,6 +7712,7 @@ class TestCoordinatorPersistenceUpdate:
         assert plan.overflow == {}
         assert plan.selected == {"new-mixed-case-unknown": 10}
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     async def test_wedge_self_heals_with_mixed_unknown_and_empty(
         self, hass: "HomeAssistant"
     ) -> None:
@@ -8377,6 +7789,7 @@ class TestCoordinatorPersistenceUpdate:
 
         assert mock_set.call_count == 3
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     def test_slot_with_unknown_pin_not_treated_as_occupied(
         self, hass: "HomeAssistant"
     ) -> None:
@@ -8425,6 +7838,7 @@ class TestCoordinatorPersistenceUpdate:
         assert plan.overflow == {}
         assert plan.selected == {"new-unknown-pin": 10}
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     def test_slot_with_real_pin_stays_fenced(self, hass: "HomeAssistant") -> None:
         """A pending-clear slot with a real PIN remains fenced."""
         from custom_components.rental_control.reconciliation import Reservation
@@ -8481,6 +7895,7 @@ class TestCoordinatorPersistenceUpdate:
         assert plan.selected == {}
         assert plan.overflow == {"new-real-pin": "no_empty_slot"}
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     async def test_adoption_fences_unnamed_real_pin(
         self, hass: "HomeAssistant"
     ) -> None:
@@ -8500,6 +7915,7 @@ class TestCoordinatorPersistenceUpdate:
         assert mapping["identity"]["slot_name"] == "Adopted Slot 10"
         assert mapping["last_observed_actual"]["has_code"] is True
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     def test_unavailable_slot_not_freed(self, hass: "HomeAssistant") -> None:
         """Unavailable pending-clear slots stay fenced until reset states load."""
         from custom_components.rental_control.reconciliation import Reservation
@@ -8689,6 +8105,7 @@ class TestCoordinatorPersistenceUpdate:
         assert adopted_a in mappings
         assert adopted_b in mappings
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     def test_empty_slot_not_adopted_as_occupied(self, hass: "HomeAssistant") -> None:
         """Physically empty unmapped slots stay free, not adopted occupied."""
         from custom_components.rental_control.reconciliation import SlotStatus
@@ -8709,6 +8126,7 @@ class TestCoordinatorPersistenceUpdate:
         assert slot10.status is SlotStatus.FREE
         assert coordinator.get_persisted_slot_mappings() == {}
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     def test_readopt_is_idempotent(self, hass: "HomeAssistant") -> None:
         """Repeated observation adoption keeps one stable rematched mapping."""
         from custom_components.rental_control.reconciliation import compute_desired_plan
@@ -8755,6 +8173,7 @@ class TestCoordinatorPersistenceUpdate:
         assert plan.selected == {reservations[0].identity_key: 10}
         assert plan.overflow == {}
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     def test_unavailable_slot_not_adopted_until_readable(
         self, hass: "HomeAssistant"
     ) -> None:
@@ -8804,6 +8223,7 @@ class TestCoordinatorPersistenceUpdate:
 
         assert display_name == "VeryLong"
 
+    @pytest.mark.usefixtures("fake_verified_keymaster")
     async def test_wedged_350_store_recovers_on_load(
         self, hass: "HomeAssistant"
     ) -> None:
