@@ -332,7 +332,9 @@ you, even one with the same name.
 
 Switching an entry to another lock, or to no lock, stops tracking the codes it
 placed on the old lock but does not remove them. A one-time notice reminds you
-to remove them in Keymaster if that lock is still in use.
+to remove them in Keymaster if that lock is still in use. When you switch to no
+lock, guests who are already checked in keep their codes. If you later add a
+lock again, Rental Control programs those same codes on it.
 
 The shared registry protects code ownership, pending operations, and clear
 fences. If Rental Control reports that it cannot verify this history:

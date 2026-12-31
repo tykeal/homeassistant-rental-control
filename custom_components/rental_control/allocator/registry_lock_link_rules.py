@@ -7,7 +7,9 @@ releases or re-keys one RC entry's lock-bound records without contacting the
 old lock, so there is no ``owner_released`` proof for them. These rules let
 the protected validator accept exactly that change: only the entry whose
 association change is newly appended, with every other entry's owners and
-fences left byte-identical.
+fences left byte-identical. A switch to lockless may also carry an owner
+over as a lockless owner of the same record, so a checked-in guest keeps
+their code (#1027).
 """
 
 from __future__ import annotations
@@ -156,8 +158,12 @@ def _check_change(
         return False
     legacy_slug = _confirm_slug(change)
     rekey_from = legacy_slug if legacy_slug is not None and not prior_fences else None
+    carry = (
+        change.new.mode is AssociationMode.EXPLICIT_LOCKLESS
+        and change.old.mode is not AssociationMode.EXPLICIT_LOCKLESS
+    )
     return _target_owners_are_valid(
-        prior_mine, target_mine, target_key, rekey_from
+        prior_mine, target_mine, target_key, rekey_from, carry=carry
     ) and all(
         ref in target_mine
         for ref, (_rec, owner) in prior_mine.items()
@@ -242,8 +248,10 @@ def _target_owners_are_valid(
     target_mine: _OwnerIndex,
     target_key: str | None,
     rekey_from: str | None,
+    *,
+    carry: bool = False,
 ) -> bool:
-    """Every remaining owner is unchanged or an exact re-key into the target."""
+    """Every remaining owner is unchanged, re-keyed or carried into the target."""
     used: set[str] = set()
     for reference, (record, owner) in target_mine.items():
         lockname = owner.get("lockname")
@@ -251,13 +259,46 @@ def _target_owners_are_valid(
             return False
         if reference in prior_mine:
             continue
-        if rekey_from is None or target_key is None:
+        if carry and lockname is None:
+            source = _carry_source(prior_mine, record, owner)
+        elif rekey_from is None or target_key is None:
             return False
-        source = _rekey_source(prior_mine, record, owner, rekey_from, target_key)
+        else:
+            source = _rekey_source(prior_mine, record, owner, rekey_from, target_key)
         if source is None or source in used:
             return False
         used.add(source)
     return True
+
+
+def _same_record(prior_record: dict[str, Any], record: dict[str, Any]) -> bool:
+    """Return whether two serialized records hold the same code record."""
+    return all(
+        prior_record.get(field) == record.get(field)
+        for field in (
+            "encoded_code",
+            "encoding_salt_value",
+            "encoding_salt_source",
+            "code_length",
+            "created_at",
+        )
+    )
+
+
+def _carry_source(
+    prior_mine: _OwnerIndex, record: dict[str, Any], owner: dict[str, Any]
+) -> str | None:
+    """Find the lock-bound owner this lockless one was carried over from."""
+    for reference, (prior_record, prior_owner) in prior_mine.items():
+        if prior_owner.get("lockname") is None or not _same_record(
+            prior_record, record
+        ):
+            continue
+        expected = dict(prior_owner)
+        expected.update(lockname=None, slot=None, lock_observed=False)
+        if expected == owner:
+            return reference
+    return None
 
 
 def _rekey_source(
@@ -269,15 +310,8 @@ def _rekey_source(
 ) -> str | None:
     """Find the prior owner this one was re-keyed from, changing only the lock."""
     for reference, (prior_record, prior_owner) in prior_mine.items():
-        if prior_owner.get("lockname") != old_key or any(
-            prior_record.get(field) != record.get(field)
-            for field in (
-                "encoded_code",
-                "encoding_salt_value",
-                "encoding_salt_source",
-                "code_length",
-                "created_at",
-            )
+        if prior_owner.get("lockname") != old_key or not _same_record(
+            prior_record, record
         ):
             continue
         expected = dict(prior_owner)

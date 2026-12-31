@@ -39,8 +39,9 @@ def owner_transition_slots(
 ) -> list[OwnerTransitionLock] | ProtectionLoadResult:
     """Lock each released or moved owner's exact original allocation slot.
 
-    ``unlocked_released_refs`` names released owners whose old lock is being
-    abandoned; their slots are never locked, so a dead lock cannot block it.
+    ``unlocked_released_refs`` names owners whose old lock is being
+    abandoned, whether released or carried off it as lockless owners; their
+    slots are never locked, so a dead lock cannot block it.
     """
     try:
         prior = ledger_owner_references(prior_data)
@@ -55,7 +56,7 @@ def owner_transition_slots(
         prior_by_identity[key]
         for key in moved
         if prior_by_identity[key] != target_by_identity[key]
-    }
+    } - unlocked_released_refs
     new_refs = {
         target_by_identity[key]
         for key in moved
