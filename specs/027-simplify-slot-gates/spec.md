@@ -409,10 +409,12 @@ linked entry, with no name-derived entity IDs anywhere in the integration.
   that stay (cancelling the clear and updating it in place, even if its
   dates are outdated) instead of relocating it, so such a stay's only
   working code is never cleared. Each stay keeps exactly one selected
-  slot. Otherwise, including when the read shows an ended guest's code or
-  the stay's code is confirmed in a different selected slot, FR-010
-  clears the slot without waiting on any other slot. If the slot is
-  unreadable, FR-013 applies.
+  slot. At full capacity, a current stay kept this way takes precedence
+  over upcoming stays: the latest-starting upcoming stay overflows instead,
+  and gets its slot when one frees. Otherwise, including when the read
+  shows an ended guest's code or the stay's code is confirmed in a
+  different selected slot, FR-010 clears the slot without waiting on any
+  other slot. If the slot is unreadable, FR-013 applies.
 - **FR-012**: A clear the lock does not confirm MUST be retried on every
   later refresh, escalating through the available clear steps (reset, then
   clearing name and PIN directly), until a read shows the slot empty. The
@@ -779,6 +781,7 @@ Keymaster override setup in the coordinator setup shell.
 
 - New operator services, options or Repairs beyond FR-053.
 - Changes to code generation, slot planning order, or check-in tracking,
-  except where FR-023 requires matching by held code.
+  except where FR-011 keeps a current stay's working code and FR-023
+  requires matching by held code.
 - Lock backends other than Keymaster.
 - Code continuity for a direct switch from one lock to another (FR-041).
