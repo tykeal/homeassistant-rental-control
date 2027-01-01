@@ -21,7 +21,9 @@ The evidence lives in two places:
 - **Memory**: `DoorCodeAllocator._read_locks[entry_id]`, which already
   exists and keeps its shape (`ObservedLock`, codes per slot, unknown
   slots), plus `EventOverrides._pending_clear_slots`, extended as shown
-  below.
+  below. A new shared map, `DoorCodeAllocator._retained_reads`, keyed
+  by `(lock_key, slot)` and not by entry, holds the evidence an entry
+  keeps for slots it no longer covers after a link or range change.
 - **Persisted**: the `read_evidence` key of
   `rental_control.slot_mappings.<entry_id>`, which is new.
 
@@ -29,17 +31,19 @@ The evidence lives in two places:
 
 | Field | Type | Meaning |
 |-------|------|---------|
+| `salt` | str | Random salt generated when the key is first written and kept for the entry's lifetime. Every persisted code is encoded with `code_codec.encode_code(code, salt)`. The salt is stored here, so evidence decodes without the protected registry, even after registry loss. |
 | `lock_key` | str | Keymaster config entry ID of the linked lock the read covered |
 | `start_slot`, `max_slots` | int | Managed range the read covered |
 | `slots` | map slot → object | One entry per managed, non-excluded slot that was read or is pending clear |
-| `slots[n].code` | str or null | Last code read in the slot, encoded with `allocator/code_codec` as the registry does. Null means read empty. |
+| `slots[n].code` | str or null | Last code read in the slot, encoded with `salt`. Null means read empty. |
 | `slots[n].unreadable` | bool | The latest read could not prove the slot's content |
 | `slots[n].read_at` | ISO time | When `code` was last read |
 | `slots[n].pending_clear` | object or absent | Present while a clear is retained for retry (FR-012, FR-013) |
 | `pending_clear.identity_key` | str or null | Reservation identity the slot held when the clear was planned |
 | `pending_clear.since` | ISO time | First refresh that planned the clear |
 | `pending_clear.attempts` | int | Dispatches so far. This drives escalation (reset, then name and PIN) and the FR-053 count. |
-| `in_flight` | map slot → object | In-flight write reservations (FR-032), see below |
+| `retained` | list of objects | Evidence kept for slots the entry no longer covers (FR-040). Each item has `lock_key`, `slot`, `code` (encoded with `salt`) and `read_at`. |
+| `in_flight` | list of objects | In-flight write reservations this entry dispatched (FR-032), see below |
 
 <!-- markdownlint-enable MD013 -->
 
@@ -52,14 +56,29 @@ The evidence lives in two places:
 - **When a reservation ends.** Each `code` (and each handoff copy) stays
   in `recovery.unrecorded_lock_codes`, reserved against issuance, until
   one of these happens:
-  1. a read of the same lock shows the slot without it;
-  2. no entry's managed range on that lock covers the slot any more.
-     This is R0: a reservation outside every managed range is dropped.
+  1. any entry's read of the same `lock_key` shows that slot readable
+     and without the code. The end does not depend on which entry made
+     the read;
+  2. no entry's managed range on that `lock_key` covers the slot any
+     more. This is R0: a reservation outside every managed range is
+     dropped. "Every entry" means every configured RC config entry
+     linked to that lock, read from its merged config entry data and
+     options, whether or
+     not it has set up yet. Load order at startup therefore cannot
+     drop a reservation (SC-008).
 - **Reloads and link changes.** A reload or restart never drops evidence
   (SC-008). A lock-link or range change releases owner and link
-  bookkeeping as it does today. It keeps `slots[n].code` for slots that
-  are no longer covered until rule 1 or 2 above ends it. RC never reads
-  a lock that is no longer linked (FR-070).
+  bookkeeping as it does today. Codes for slots the entry no longer
+  covers move from its `slots` to `_retained_reads` (persisted in its
+  `retained`) until rule 1 or 2 ends them. RC never reads a lock that
+  is no longer linked (FR-070), so after a switch only another entry
+  linked to the old lock can end a retained code by rule 1. If no entry
+  covers the slot, rule 2 drops it at once. `track_read_lock` applies
+  rule 1 to `_retained_reads` on every read, and the range check in
+  `unrecorded_lock_codes` applies rule 2, so a retained code cannot
+  outlive every reader of its lock. When an entry is removed, its
+  retained items go with its Store. Any entry that still covers the
+  slot holds the code in its own evidence.
 - **Ending a pending clear.** `pending_clear` is removed in either case:
   - a read independent of RC's own write shows the slot empty (FR-012);
   - the plan selects the stay whose code the slot shows, so the slot
@@ -76,9 +95,13 @@ The evidence lives in two places:
 ## In-flight write reservation (FR-032)
 
 In memory the reservations live in a new field,
-`DoorCodeAllocator._in_flight: dict[str, InFlightWrite]`, keyed by
-code. They are persisted in the `read_evidence.in_flight` map of the
-entry that dispatched the write.
+`DoorCodeAllocator._in_flight: dict[str, InFlightWrite]`, keyed by the
+plain code, because the reservation is global across entries. Each entry
+persists the reservations it dispatched as a list in its
+`read_evidence.in_flight`, with each code encoded with that entry's
+`salt`. On setup each item is decoded and inserted by code. If two
+entries restore the same code, the later `dispatched_at` wins. The code
+stays reserved either way.
 
 | Field | Type | Meaning |
 |-------|------|---------|
@@ -98,6 +121,8 @@ Rules:
   evidence rule takes over) or shown it absent.
 - It is added whatever the state of the protected registry snapshot. A
   record change held back by FR-032 never removes it.
+- A reload or restart restores it from the Store before the entry's
+  first cycle, so an unsettled write's code stays reserved (SC-008).
 
 ## Held record change (FR-032)
 

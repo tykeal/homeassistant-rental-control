@@ -224,22 +224,28 @@ lines.
 
 ### Phase 2: Persist read evidence (FR-040)
 
-**PR 2: Persist slot read evidence and pending clears**, about 350
+**PR 2: Persist slot read evidence and pending clears**, about 390
 lines.
 
 - Scope:
   - Add the `read_evidence` key to the slot-mappings Store
     (`store_sync` build and normalise, `coordinator_store_shell` load)
     per [data-model.md](data-model.md).
-  - Restore it into `allocator._read_locks` and the pending clears on
-    setup.
-  - Apply the range and link retirement rules, including dropping
-    reservations outside every managed range (R0).
+  - Persist codes encoded with the per-entry `salt` stored in the key.
+  - Restore it into `allocator._read_locks`, the shared
+    `_retained_reads` and the pending clears on setup.
+  - Apply the retirement rules: a read of the same lock by any entry
+    ends a retained code, and a reservation outside every managed range
+    is dropped (R0). The range check reads every configured entry's
+    range from merged config data and options, loaded or not.
   - A save failure is logged and recorded as `storage_unavailable`.
 - Dependencies: 1c.
-- Tests: scenarios 14, 19 (storage part) and 20. Add a downgrade round
-  trip in `test_registry_downgrade.py`, and a v2 payload without the
-  key.
+- Tests: scenarios 14, 19 (storage part) and 20. Entry A switches away
+  from a lock that entry B still covers. B's read showing the slot empty
+  ends A's retained code. If A sets up before B at startup, A's
+  retained code survives until B reads. A restore after registry loss
+  decodes with the stored salt. Add a downgrade round trip in
+  `test_registry_downgrade.py`, and a v2 payload without the key.
 
 ### Phase 3: Isolate uncertainty (FR-030, FR-031, FR-033)
 
@@ -454,11 +460,13 @@ lines.
 **PR 5d: Reserve codes of in-flight writes**, about 250 lines.
 
 - Scope: add the shared `_in_flight` reservation before dispatch. It is
-  persisted with the read evidence and ended by the next read after the
-  write settles (FR-032).
+  persisted as the `read_evidence.in_flight` list, restored on setup
+  before the first cycle, and ended by the next read after the write
+  settles (FR-032, SC-008).
 - Dependencies: 5c.
 - Tests: scenario 19 (write part). A concurrent cycle of another entry
-  cannot issue the code.
+  cannot issue the code. A reload and a restart during an unsettled
+  write keep the code reserved.
 
 **PR 5e: Never drop a re-issue**, about 250 lines.
 

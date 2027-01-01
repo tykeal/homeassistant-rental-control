@@ -339,17 +339,22 @@ protects the same working code.
 
 ## R5: Phase 2, persist read evidence
 
-**Decision**: persist two things per entry, in that entry's
-slot-mappings Store (`rental_control.slot_mappings.<entry_id>`) under a
-new optional `read_evidence` key:
+**Decision**: persist these per entry, in that entry's slot-mappings
+Store (`rental_control.slot_mappings.<entry_id>`) under a new optional
+`read_evidence` key:
 
 - the allocator's in-memory `_read_locks` entry for that entry (lock,
   managed range, codes per slot, unreadable slots);
-- the entry's pending clears, with last-read identity and content.
+- the entry's pending clears, with last-read identity and content;
+- codes retained for slots the entry no longer covers, and the entry's
+  in-flight writes (PR 5d).
 
-Codes use the registry's `code_codec` encoding. On setup, the
-coordinator restores them into `allocator._read_locks` and
-`event_overrides._pending_clear_slots`. Details are in
+Codes use `code_codec` encoding with a per-entry salt stored in the
+same key, so they decode without the protected registry. On setup, the
+coordinator restores them into `allocator._read_locks`, the shared
+`_retained_reads` and `_in_flight` maps, and
+`event_overrides._pending_clear_slots`. Retained codes end on any
+entry's read of the same lock, not only the retiring entry's. Details are in
 [data-model.md](data-model.md).
 
 **Rationale**:
