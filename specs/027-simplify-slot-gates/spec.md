@@ -75,8 +75,9 @@ from them, and any rule that conflicts with them is a defect.
 
 - Q: Should entries on a lock not yet read since registry loss or a
   lock-link change wait for that lock's first read? → A: No. They issue
-  immediately; collisions with unseen codes are resolved by the existing
-  duplicate-code handling after the first read (FR-031).
+  immediately; collisions with unseen codes are detected by the existing
+  duplicate-code handling after the first read and resolved as FR-031
+  states.
 - Q: At full capacity, who yields when a current stay's working code is
   kept? → A: Confirmed: the latest-starting upcoming stay overflows until
   a slot frees (FR-011).
@@ -236,6 +237,10 @@ planned code in the same refresh.
 4. **Given** an entry with no lock, **When** the registry is not ready or
    any lock on the system is uncertain, **Then** the entry still publishes
    its codes (#1073).
+5. **Given** a lock not yet read after a lock-link change, **When** an
+   entry issues a code that the first read then finds in another slot,
+   **Then** issuance was not delayed, and the collision is resolved by the
+   next refresh without rotating a current stay's working code (FR-031).
 
 ---
 
@@ -509,8 +514,13 @@ linked entry, with no name-derived entity IDs anywhere in the integration.
   first read, on that lock or any other, and lockless entries are never
   affected (P4, P6). Codes are issued immediately and FR-014 reservations
   apply as each slot is read. A new code that collides with a code no read
-  has seen yet is resolved by the existing duplicate-code handling after
-  the first read. This adds no exception to the FR-003 grounds
+  has seen yet is detected by the existing duplicate-code handling after
+  the first read and MUST then resolve without operator action: stale
+  content holding it clears (FR-010, FR-016); otherwise the colliding code
+  that is not yet any current stay's working code is regenerated on the
+  next refresh. Only when both codes are current stays' working codes is
+  the collision reported and left to an operator re-issue (FR-025,
+  FR-042). This adds no exception to the FR-003 grounds
   (maintainer decision, see [Clarifications](#clarifications)).
 - **FR-032**: A code-record change that fails the registry's consistency
   check MUST hold back only that record's change, together with any changes
