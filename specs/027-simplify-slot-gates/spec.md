@@ -528,6 +528,10 @@ linked entry, with no name-derived entity IDs anywhere in the integration.
   - if both are current stays' working codes, neither changes; the
     collision is reported and stays until an operator re-issue (FR-025).
 
+  Each such report MUST appear per slot in diagnostics and as one
+  operator notification, shown once, and MUST stay until the reuse is
+  resolved or the affected current stays end.
+
   This adds no exception to the FR-003 grounds
   (maintainer decision, see [Clarifications](#clarifications)).
 - **FR-032**: A code-record change that fails the registry's consistency
