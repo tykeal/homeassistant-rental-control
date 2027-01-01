@@ -403,15 +403,16 @@ linked entry, with no name-derived entity IDs anywhere in the integration.
   staleness is decided again against the new plan.
 - **FR-011**: A slot pending clear MUST be judged by its fresh read, not
   by its recorded identity alone. If the read shows the code of an
-  eligible (current or upcoming) stay and no different slot is confirmed
-  holding that code as the stay's selected slot, the plan MUST select this
-  slot for that stay (cancelling the clear and updating it in place, even
-  if its dates are outdated) instead of relocating it, so an eligible
-  stay's only working code is never cleared. Each stay keeps exactly one
-  selected slot. Otherwise, including when the read shows an ended guest's
-  code or the stay's code is confirmed in a different selected slot,
-  FR-010 clears the slot without waiting on any other slot. If the slot is unreadable,
-  FR-013 applies.
+  eligible (current or upcoming) stay, or of any current stay whatever
+  the capacity selection, and no different slot is confirmed holding that
+  code as the stay's selected slot, the plan MUST select this slot for
+  that stay (cancelling the clear and updating it in place, even if its
+  dates are outdated) instead of relocating it, so such a stay's only
+  working code is never cleared. Each stay keeps exactly one selected
+  slot. Otherwise, including when the read shows an ended guest's code or
+  the stay's code is confirmed in a different selected slot, FR-010
+  clears the slot without waiting on any other slot. If the slot is
+  unreadable, FR-013 applies.
 - **FR-012**: A clear the lock does not confirm MUST be retried on every
   later refresh, escalating through the available clear steps (reset, then
   clearing name and PIN directly), until a read shows the slot empty. The
