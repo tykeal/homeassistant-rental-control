@@ -38,9 +38,8 @@ SPDX-License-Identifier: Apache-2.0
 
 ## Notes
 
-- The maintainer resolved FR-031 (no first-read wait; collisions are
-  detected by the existing duplicate-code handling and resolved as FR-031
-  states) and confirmed the capacity overflow, storage-failure and
+- The maintainer resolved FR-031 (no first-read wait; collisions found
+  by the first read are resolved as FR-031 states) and confirmed the capacity overflow, storage-failure and
   reservation-retirement decisions; see the spec's Clarifications section
   and the decision record on PR #1077
   (https://github.com/tykeal/homeassistant-rental-control/pull/1077#issuecomment-8282852429). The policy already answered

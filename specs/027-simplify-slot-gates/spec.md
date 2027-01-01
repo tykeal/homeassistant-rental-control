@@ -75,9 +75,8 @@ from them, and any rule that conflicts with them is a defect.
 
 - Q: Should entries on a lock not yet read since registry loss or a
   lock-link change wait for that lock's first read? → A: No. They issue
-  immediately; collisions with unseen codes are detected by the existing
-  duplicate-code handling after the first read and resolved as FR-031
-  states.
+  immediately; collisions with unseen codes are found by comparing the
+  first reads with issued codes and resolved as FR-031 states.
 - Q: At full capacity, who yields when a current stay's working code is
   kept? → A: Confirmed: the latest-starting upcoming stay overflows until
   a slot frees (FR-011).
@@ -238,9 +237,11 @@ planned code in the same refresh.
    any lock on the system is uncertain, **Then** the entry still publishes
    its codes (#1073).
 5. **Given** a lock not yet read after a lock-link change, **When** an
-   entry issues a code that the first read then finds in another slot,
-   **Then** issuance was not delayed, and the collision is resolved by the
-   next refresh without rotating a current stay's working code (FR-031).
+   upcoming guest's issued code is found by the first read in another
+   slot, **Then** issuance was not delayed, and the upcoming guest's code
+   is regenerated before it is written, in that same refresh. If both
+   codes are current stays' working codes, neither changes and the
+   collision is reported for an operator re-issue (FR-031).
 
 ---
 
@@ -513,14 +514,21 @@ linked entry, with no name-derived entity IDs anywhere in the integration.
   failed setup before reading it), issuance MUST NOT wait for that lock's
   first read, on that lock or any other, and lockless entries are never
   affected (P4, P6). Codes are issued immediately and FR-014 reservations
-  apply as each slot is read. A new code that collides with a code no read
-  has seen yet is detected by the existing duplicate-code handling after
-  the first read and MUST then resolve without operator action: stale
-  content holding it clears (FR-010, FR-016); otherwise the colliding code
-  that is not yet any current stay's working code is regenerated on the
-  next refresh. Only when both codes are current stays' working codes is
-  the collision reported and left to an operator re-issue (FR-025,
-  FR-042). This adds no exception to the FR-003 grounds
+  apply as each slot is read. Once slots are read, RC MUST compare every
+  code read on the lock with the codes it has issued, independently of
+  registry owners or aliases, and resolve each collision in the refresh
+  that finds it, before dispatching any write of the colliding code:
+  - if one of the codes is not yet a current stay's working code, that
+    code is regenerated before it is written (code generation, not a
+    refusal; FR-020 then writes the new code);
+  - if stale content holds a current stay's code, the stale slot clears
+    (FR-010, FR-016), and the reuse is reported for an operator re-issue,
+    because the former guest's PIN still opens the door; the current
+    code is not rotated automatically (FR-042);
+  - if both are current stays' working codes, neither changes; the
+    collision is reported and stays until an operator re-issue (FR-025).
+
+  This adds no exception to the FR-003 grounds
   (maintainer decision, see [Clarifications](#clarifications)).
 - **FR-032**: A code-record change that fails the registry's consistency
   check MUST hold back only that record's change, together with any changes
@@ -539,8 +547,8 @@ linked entry, with no name-derived entity IDs anywhere in the integration.
   not a refusal ground: it never withholds the write and is reported in
   diagnostics. If storage failed and the slot is also unreadable after a
   restart, the code is unknown until that slot is read; a new code that
-  collides with it is resolved by the existing collision handling, as for
-  any code no read has seen. The held change MUST be retried from a fresh
+  collides with it is resolved by the FR-031 comparison, as for any code
+  no read has seen. The held change MUST be retried from a fresh
   read or superseded by it on the next refresh (#1054, #1056, #1059).
 - **FR-033**: Entries without a lock MUST never be gated by registry or lock
   state (P6, #1073).
