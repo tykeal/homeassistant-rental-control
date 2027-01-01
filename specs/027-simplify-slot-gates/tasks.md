@@ -1226,8 +1226,9 @@ numbering.
   `custom_components/rental_control/allocator/issuance.py`, and end each
   item in `track_read_lock` in
   `custom_components/rental_control/allocator/issuance_observation.py` on
-  the first read taken after the item's in-memory `settled_at` (a read
-  concurrent with an unsettled write never ends it). A restored item is
+  the first read of the item's own `lock_key` that reads its `slot`,
+  taken after the item's in-memory `settled_at` (a read of another lock
+  or slot, or one concurrent with an unsettled write, never ends it). A restored item is
   settled at restore, since no write survives the process.
 - [ ] T178 [US6] Add the reservation under the allocator lock before
   `async_fire_set_code` is dispatched from
