@@ -339,42 +339,77 @@ protects the same working code.
 
 ## R5: Phase 2, persist read evidence
 
-**Decision**: persist these per entry, in that entry's slot-mappings
-Store (`rental_control.slot_mappings.<entry_id>`) under a new optional
-`read_evidence` key:
+**Decision**: persist the read evidence in one new shared Store,
+`rental_control.read_evidence`, owned by the allocator and independent of
+every entry's slot-mappings Store and lifecycle. It holds:
 
-- the allocator's in-memory `_read_locks` entry for that entry (lock,
-  managed range, codes per slot, unreadable slots);
-- the entry's pending clears, with last-read identity and content;
-- codes retained for slots the entry no longer covers, and the entry's
-  in-flight writes (PR 5d).
+- a section per entry with the allocator's `_read_locks` data for that
+  entry (lock, managed range, codes per slot, unreadable slots) and the
+  entry's pending clears, with last-read identity and content;
+- codes retained for slots no entry's current link and range cover;
+- the in-flight write reservations of every entry (PR 5d);
+- the open FR-031 collision reports (PR 3b).
 
-Codes use `code_codec` encoding with a per-entry salt stored in the
-same key, so they decode without the protected registry. On setup, the
-coordinator restores them into `allocator._read_locks`, the shared
-`_retained_reads` and `_in_flight` maps, and
-`event_overrides._pending_clear_slots`. Retained codes end on any
-entry's read of the same lock, not only the retiring entry's. Details are in
-[data-model.md](data-model.md).
+Codes use `code_codec` encoding with one salt stored in the same Store,
+so they decode without the protected registry. The Store is loaded once
+per process in `allocator/singleton.async_get_or_create_allocator`,
+after `allocator.async_load()` returns whatever its activation outcome,
+and before the allocator is published, so before any entry's first
+cycle. That restores `_retained_reads`, `_in_flight` and the collision
+reports, and reserves every entry section's codes at once as retained
+codes, so a late, failed or disabled entry's codes stay reserved. Each
+entry's section is applied when the entry sets up: into
+`_read_locks` and `event_overrides._pending_clear_slots` when its lock
+key is the entry's current lock, or into `_retained_reads` when the link
+changed. Retained codes end on any entry's read of the same lock, not
+only the retiring entry's. Details are in [data-model.md](data-model.md).
+
+**What survives what**:
+
+- *Lock-link switch while loaded*: `lock_link.async_rebind_slot_cache`
+  still removes the slot-mappings Store. The evidence is not in it. On
+  the reload, the entry's section no longer matches its lock and its
+  codes move to `_retained_reads`. A same-lock confirm re-keys the
+  section with the cache.
+- *Link change committed while unloaded, or a discarded slot cache*:
+  `coordinator_store_shell._async_load_slot_store_impl` still empties the
+  slot cache on `cache_lock_changed`, `cache_corrupt` and
+  `cache_load_failed`. The evidence is applied by lock key, independently
+  of that outcome.
+- *Unload or removal*: the Store belongs to no entry. Removal moves the
+  entry's codes to `retained`, where rule 2 drops any code no remaining
+  entry covers. In-flight reservations stay until their read, or until
+  rule 2 finds their slot outside every managed range (R0).
+- *Evidence Store load failure or corruption*: logged and reported as
+  `storage_unavailable`, and the Store starts empty. The startup read
+  reserves codes again (FR-014), and the FR-031 comparison handles codes
+  no read has seen. Nothing waits on storage (R0).
 
 **Rationale**:
 
-- The slot-mappings Store is per entry and already saved every refresh
-  (`store_sync`).
-- It sits outside the protected registry snapshot. Its save can never
-  fail the registry's consistency check, and a failed save is only
-  reported (R0).
-- An optional key needs no `STORE_SCHEMA_VERSION` bump. On a downgrade,
-  the older loader rebuilds metadata and drops the key. A bump would
-  make the older loader reject the whole payload
-  (`normalize_loaded_store` returns `None` for a newer schema).
+- The slot-mappings Store is per entry, and main deletes or empties it on
+  a link switch, a link change found at load, an unreadable or corrupt
+  cache, and entry removal. Evidence kept there would be lost in exactly
+  the cases FR-040 and SC-008 cover.
+- The new Store sits outside the protected registry snapshot. Its save
+  can never fail the registry's consistency check, and a failed save or
+  load is only reported (R0). It adds no gate.
+- The slot-mappings payload is unchanged, so no `STORE_SCHEMA_VERSION`
+  bump is needed and a downgrade loads it as before. An older release
+  never reads the new Store. After a later upgrade, every restored item
+  is ended or re-judged by the next read.
+- One writer, the allocator, matches the in-memory maps, which are
+  already global rather than per entry.
 
 **Alternatives rejected**:
 
+- *An optional `read_evidence` key in each entry's slot-mappings Store.*
+  The rebind removal and the load discards above would drop it, and it
+  would go with a removed entry's Store. Salvaging it on each of those
+  paths adds more code than a separate Store.
 - *The protected registry snapshot.* Its transitions are what FR-032
   isolates, and storing evidence there couples reads to the consistency
   checks.
-- *A new Store file.* It adds a second lifecycle with no benefit.
 
 ## R6: Phase 3, isolate uncertainty
 
@@ -463,8 +498,11 @@ would keep the refusal kinds alive (FR-061).
 - **Shared in-flight reservations.** Before a write is dispatched, its
   code is added to a shared in-flight reservation on the allocator,
   which every allocation honours (`select_code` exclusion). It is also
-  persisted with the read evidence (R5). A read taken after the write
-  settles ends the reservation.
+  persisted with the read evidence (R5). The first read of its lock and
+  slot taken after the write settles (acknowledged, failed or raised)
+  ends the reservation, and so does rule 2 once it is settled: no
+  managed range on its lock covers its slot (R0). Unloading or removing
+  the entry that wrote it does not.
 - **Re-issue requests are never dropped.** They are retained across
   refreshes until they apply, and are reported with a catalog kind when
   refused. Holds reserve codes and never block (R01 to R05).

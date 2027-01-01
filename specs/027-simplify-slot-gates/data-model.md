@@ -5,13 +5,14 @@ SPDX-License-Identifier: Apache-2.0
 
 # Data Model: Simplify Slot Gates
 
-This feature adds no new Store file and no schema version bump. It adds
-two things:
+This feature bumps no existing schema. It adds:
 
-- one optional section to each entry's existing slot-mappings Store;
+- one shared Store file, `rental_control.read_evidence`, owned by the
+  allocator (research R5);
 - two in-memory structures on the shared allocator.
 
-It also removes several structures (see
+The per-entry slot-mappings Store (`rental_control.slot_mappings.<entry_id>`)
+is unchanged. The feature also removes several structures (see
 [Removed state](#removed-state)).
 
 ## Slot read evidence (FR-040, FR-014, FR-013)
@@ -22,19 +23,40 @@ The evidence lives in two places:
   exists and keeps its shape (`ObservedLock`, codes per slot, unknown
   slots), plus `EventOverrides._pending_clear_slots`, extended as shown
   below. A new shared map, `DoorCodeAllocator._retained_reads`, keyed
-  by `(lock_key, slot)` and not by entry, holds the evidence an entry
-  keeps for slots it no longer covers after a link or range change.
-- **Persisted**: the `read_evidence` key of
-  `rental_control.slot_mappings.<entry_id>`, which is new.
+  by `(lock_key, slot)` and not by entry, holds the evidence kept for
+  slots no entry's current link and range cover any more. The evidence
+  Store keeps an in-memory mirror of the payload it saves.
+- **Persisted**: the shared evidence Store `rental_control.read_evidence`
+  (one file for all entries, Store version 1), which is new.
+
+### Why a shared Store
+
+The evidence must outlive the structures that main deletes:
+
+- A lock-link switch runs `__init__._async_rebind_lock_link`, which
+  calls `lock_link.async_rebind_slot_cache`, which calls
+  `store.async_remove()` on the entry's slot-mappings Store.
+- `coordinator_store_shell._async_load_slot_store_impl` replaces the
+  loaded slot cache with an empty one on `cache_lock_changed`,
+  `cache_corrupt` and `cache_load_failed`.
+- Removing an entry ends its slot-mappings lifecycle, and no other entry
+  loads that Store.
+
+Each of these would drop what FR-040 and SC-008 keep. The evidence is
+therefore split off into one Store that no entry's lifecycle, link
+change or slot-cache outcome removes or replaces. Only the allocator
+writes it, under the allocator lock. It adds no gate: its failures are
+only reported (R0).
 
 <!-- markdownlint-disable MD013 -->
 
 | Field | Type | Meaning |
 |-------|------|---------|
-| `salt` | str | Random salt generated when the key is first written and kept for the entry's lifetime. Every persisted code is encoded with `code_codec.encode_code(code, salt)`. The salt is stored here, so evidence decodes without the protected registry, even after registry loss. |
-| `lock_key` | str | Keymaster config entry ID of the linked lock the read covered |
-| `start_slot`, `max_slots` | int | Managed range the read covered |
-| `slots` | map slot → object | One entry per managed, non-excluded slot that was read or is pending clear |
+| `salt` | str | Random salt generated when the Store is first written and kept for the Store's lifetime. Every persisted code is encoded with `code_codec.encode_code(code, salt)`. The salt is stored here, so evidence decodes without the protected registry, even after registry loss. |
+| `entries` | map entry ID → object | One section per entry with a lock, holding the evidence of its current link and range |
+| `entries[e].lock_key` | str | Keymaster config entry ID of the linked lock the read covered |
+| `entries[e].start_slot`, `entries[e].max_slots` | int | Managed range the read covered |
+| `entries[e].slots` | map slot → object | One entry per managed, non-excluded slot that was read or is pending clear |
 | `slots[n].code` | str or null | Last code read in the slot, encoded with `salt`. Null means read empty. |
 | `slots[n].unreadable` | bool | The latest read could not prove the slot's content |
 | `slots[n].read_at` | ISO time | When `code` was last read |
@@ -42,8 +64,9 @@ The evidence lives in two places:
 | `pending_clear.identity_key` | str or null | Reservation identity the slot held when the clear was planned |
 | `pending_clear.since` | ISO time | First refresh that planned the clear |
 | `pending_clear.attempts` | int | Dispatches so far. This drives escalation (reset, then name and PIN) and the FR-053 count. |
-| `retained` | list of objects | Evidence kept for slots the entry no longer covers (FR-040). Each item has `lock_key`, `slot`, `code` (encoded with `salt`) and `read_at`. |
-| `in_flight` | list of objects | In-flight write reservations this entry dispatched (FR-032), see below |
+| `retained` | list of objects | Evidence kept for slots no entry's current link and range cover (FR-040). Each item has `lock_key`, `slot`, `code` (encoded with `salt`) and `read_at`. It belongs to no entry. |
+| `in_flight` | list of objects | In-flight write reservations of every entry (FR-032), see below |
+| `collisions` | list of objects | Open collision reports (FR-031), see below |
 
 <!-- markdownlint-enable MD013 -->
 
@@ -52,7 +75,8 @@ The evidence lives in two places:
 - **Writing the evidence.** `issuance_observation.track_read_lock` writes
   the evidence from every cycle's observation. A read-back after a reset
   counts as a read (FR-014). An unreadable slot keeps its prior `code`
-  and gets `unreadable: true`.
+  and gets `unreadable: true`. The allocator saves the Store with
+  `async_delay_save` after a cycle changes it.
 - **When a reservation ends.** Each `code` (and each handoff copy) stays
   in `recovery.unrecorded_lock_codes`, reserved against issuance, until
   one of these happens:
@@ -66,42 +90,73 @@ The evidence lives in two places:
      options, whether or
      not it has set up yet. Load order at startup therefore cannot
      drop a reservation (SC-008).
-- **Reloads and link changes.** A reload or restart never drops evidence
-  (SC-008). A lock-link or range change releases owner and link
+- **Restoring.** The Store is loaded once per process, in
+  `allocator/singleton.async_get_or_create_allocator`, after
+  `allocator.async_load()` returns, whatever its activation outcome, and
+  before the allocator is published. Every entry's first cycle runs after
+  that. `_retained_reads`, `_in_flight` and the collision reports are
+  restored there. Every entry section's codes are also reserved there at
+  once, as retained codes under the section's `lock_key`, so an entry
+  that sets up late, fails setup or is disabled never leaves its codes
+  unreserved during another entry's cycles; rules 1 and 2 apply to them
+  meanwhile. Each entry's section is applied when the entry sets up
+  (including a reload), from the Store's in-memory mirror, and takes its
+  codes back from `_retained_reads`:
+  - if the section's `lock_key` is the entry's current lock, or a
+    same-lock confirm explains the old key (`lock_link.slot_cache_confirmed`),
+    it is restored into `_read_locks` and the pending clears, and slots
+    outside the current range move to `_retained_reads`;
+  - otherwise (the link changed, or the entry is now lockless) every
+    code in it moves to `_retained_reads` under the section's
+    `lock_key`, and its pending clears are released, because RC never
+    reads or clears a lock that is no longer linked (FR-070).
+- **Slot-cache outcomes never touch evidence.** The slot cache's
+  `cache_missing`, `cache_corrupt`, `cache_load_failed` and
+  `cache_lock_changed` outcomes, and the `store.async_remove()` in
+  `async_rebind_slot_cache`, replace or delete only the slot-mappings
+  Store. A same-lock confirm re-keys the entry's section to the
+  confirmed lock key, as `async_rekey_slot_store` does for the cache.
+- **Reloads, link changes and removal.** A reload or restart never drops
+  evidence (SC-008). A lock-link or range change releases owner and link
   bookkeeping as it does today. Codes for slots the entry no longer
-  covers move from its `slots` to `_retained_reads` (persisted in its
-  `retained`) until rule 1 or 2 ends them. RC never reads a lock that
-  is no longer linked (FR-070), so after a switch only another entry
-  linked to the old lock can end a retained code by rule 1. If no entry
-  covers the slot, rule 2 drops it at once. `track_read_lock` applies
-  rule 1 to `_retained_reads` on every read, and the range check in
+  covers move to `_retained_reads` (persisted in `retained`) until rule
+  1 or 2 ends them. RC never reads a lock that is no longer linked
+  (FR-070), so after a switch only another entry linked to the old lock
+  can end a retained code by rule 1. If no entry covers the slot, rule 2
+  drops it at once. `track_read_lock` applies rule 1 to
+  `_retained_reads` on every read, and the range check in
   `unrecorded_lock_codes` applies rule 2, so a retained code cannot
-  outlive every reader of its lock. When an entry is removed, its
-  retained items go with its Store. Any entry that still covers the
-  slot holds the code in its own evidence.
+  outlive every reader of its lock. Unloading an entry changes nothing
+  in the Store. Removing an entry moves its section's codes to
+  `retained` and drops the section and its pending clears; rule 2 then
+  drops any code no remaining entry covers. Neither unload nor removal
+  ends an `in_flight` item (see below).
 - **Ending a pending clear.** `pending_clear` is removed in either case:
   - a read independent of RC's own write shows the slot empty (FR-012);
   - the plan selects the stay whose code the slot shows, so the slot
     is updated in place (FR-011, FR-013).
 - **Storage failure.** A save failure is logged and shown in diagnostics
-  (`storage_unavailable`). It never withholds a write (R0). After a
-  restart with lost evidence, the startup read reserves codes again
-  (FR-014). Codes that no read has seen are handled by the FR-031
-  comparison.
-- **Downgrade.** An older release ignores the key and drops it on its
-  next save. The slot-mappings schema stays at `STORE_SCHEMA_VERSION`
-  2, so `normalize_loaded_store` still accepts the payload.
+  (`storage_unavailable`). A load that fails or finds the Store corrupt
+  is logged and shown the same way, and the Store starts empty; the next
+  save writes the evidence then in memory. Neither ever withholds a
+  write (R0). After a restart with lost evidence, the startup read
+  reserves codes again (FR-014). Codes that no read has seen are handled
+  by the FR-031 comparison.
+- **Downgrade.** An older release never reads the new Store and leaves
+  the file in place. The slot-mappings Store is unchanged, so it loads
+  as before. After a later upgrade the file may be stale, so every
+  restored item is ended or re-judged by the next read (rules 1 and 2,
+  FR-011), and stale content never clears an eligible stay's code.
 
 ## In-flight write reservation (FR-032)
 
 In memory the reservations live in a new field,
 `DoorCodeAllocator._in_flight: dict[str, InFlightWrite]`, keyed by the
-plain code, because the reservation is global across entries. Each entry
-persists the reservations it dispatched as a list in its
-`read_evidence.in_flight`, with each code encoded with that entry's
-`salt`. On setup each item is decoded and inserted by code. If two
-entries restore the same code, the later `dispatched_at` wins. The code
-stays reserved either way.
+plain code, because the reservation is global across entries. They are
+persisted in the shared evidence Store's `in_flight` list, with each code
+encoded with the Store's `salt`. Because that Store belongs to no entry,
+unloading or removing the entry that dispatched a write never deletes its
+reservation.
 
 | Field | Type | Meaning |
 |-------|------|---------|
@@ -110,19 +165,36 @@ stays reserved either way.
 | `slot` | int | Target slot |
 | `code` | str | Encoded code (persisted form) |
 | `dispatched_at` | ISO time | When the write was dispatched |
+| `settled_at` | time or null | In memory only, never persisted. When the dispatch settled (acknowledged, failed or raised). Null while the write is unsettled. |
 
 Rules:
 
 - The reservation is added under the allocator lock before
   `async_fire_set_code` is dispatched. `issuance.select_code` excludes
   it for every entry.
-- It ends on the first read taken after the write settles (acknowledged
-  or failed). By then, that read has either recorded the code (the
-  evidence rule takes over) or shown it absent.
+- `settled_at` is set in a `finally` around the `async_fire_set_code`
+  call, so an acknowledged, failed or raising dispatch all settle it.
+- It ends at the first read of its own `lock_key` that reads its `slot`,
+  taken after `settled_at`. By then, that read has either recorded the
+  code (the evidence rule takes over) or shown it absent. A read of
+  another lock or slot, or a read taken while the write is unsettled,
+  never ends it.
 - It is added whatever the state of the protected registry snapshot. A
   record change held back by FR-032 never removes it.
-- A reload or restart restores it from the Store before the entry's
-  first cycle, so an unsettled write's code stays reserved (SC-008).
+- Unloading or removing the entry that dispatched it does not end it.
+- Rule 2 of the evidence applies once it is settled: it is dropped when
+  no configured entry's managed range on its `lock_key` covers its
+  `slot` (R0), using the same range check over merged config data and
+  options. RC never reads a lock no entry links (FR-070), so without
+  this an item whose writer was removed or switched away could never
+  end. Nothing else ends it.
+- A restart restores every reservation in the Store, whichever entry
+  wrote it, in `async_get_or_create_allocator` after
+  `allocator.async_load()` returns, whatever its activation outcome. This
+  runs before any entry's first cycle, so setup order cannot let one
+  entry issue another's unsettled code (SC-008). A restored item counts
+  as settled at restore, because no write survives the process. A reload
+  keeps the item in memory.
 
 ## Held record change (FR-032)
 
@@ -167,22 +239,41 @@ Rules:
 
 ## Collision report (FR-031)
 
-This is in memory and rebuilt from reads. One report is kept per slot.
+A read creates the report. It is kept in memory on the allocator and
+persisted in the shared evidence Store's `collisions` list, so it is not
+rebuilt from reads and outlives the read that found it. One report is
+kept per slot.
+
+<!-- markdownlint-disable MD013 -->
 
 | Field | Type | Meaning |
 |-------|------|---------|
+| `entry_id` | str | Entry whose managed slot the report names |
 | `lock_key` | str | Lock |
 | `slot` | int | Slot whose content reuses a current stay's code |
 | `rule` | `stale_copy_cleared` or `both_current` | Which R0 rule applied |
+| `identity_keys` | list of str | The affected current stays: the stay whose code the stale slot held, or both current stays |
+| `code` | str | The reused code, encoded with the Store's `salt`. It is never shown. |
 | `since` | ISO time | First refresh that found it |
+| `notified` | bool | The notification for this report was shown |
+
+<!-- markdownlint-enable MD013 -->
 
 Rules:
 
 - The report appears in that slot's diagnostics.
 - It raises one persistent notification per entry, shown once, that
   names slots and never codes or guests.
-- It ends when the reuse is resolved (re-issue or clear) or the affected
-  current stays end.
+- It ends only when the reuse is resolved by an operator re-issue (an
+  affected stay no longer holds the reported `code` because it was
+  re-issued) or when every affected current stay has ended (FR-031).
+  Clearing the stale slot does not end a `stale_copy_cleared` report,
+  because the former guest's PIN still opens the door, and no later read
+  ends it.
+- A restart restores it in `async_get_or_create_allocator` with the rest
+  of the Store. Diagnostics show it again, and `notified` keeps the
+  notification from being shown twice. Its end is checked against the
+  stays on every refresh. A stay of a removed entry counts as ended.
 - The regenerate rule is not reported. It is ordinary code generation.
 
 ## Removed state

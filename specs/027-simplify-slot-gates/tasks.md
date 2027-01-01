@@ -20,13 +20,17 @@ is dropped (FR-040). No task adds a refusal kind, gate, proof or fallback
 (FR-004).
 
 **Delivery**: 26 implementation PRs in the plan's merge order: 1a, 1b, 1c,
-2, 3a to 3e, 4a to 4i, 5a to 5e, 6a, 6b and 7 (FR-080, SC-011). PR 7 may
-land at any time. Each PR group below lists its tests first, then its
-implementation, its research R2 status update (FR-062), its reno note when
-users see a change (FR-081) and its validation step. Paths are relative to
-the repository root and were checked against `main` at f5f8084. Only the
-files a task creates do not exist yet. Symbols follow research R2; line
-numbers there go stale as PRs land, symbol names do not.
+2, 3a to 3e, 4a to 4i, 5a, 5b, 5d, 5c, 5e, 6a, 6b and 7 (FR-080, SC-011).
+PR 7 may land at any time. Each PR group below lists its tests first, then
+its implementation, its research R2 status update (FR-062), its reno note
+when users see a change (FR-081) and its validation step. Paths are
+relative to the repository root and were checked against `main` at
+f5f8084; the anchors of T222 to T227 and the reworded T043, T044, T177 and
+T179 were checked at 2de561d. Only the files a task creates do not exist
+yet. Tasks T222 to T227 were appended after the analysis pass; each runs
+in the position of the group section (tests or implementation) it sits in.
+Symbols follow research R2; line numbers there go stale as PRs land,
+symbol names do not.
 
 **Organization**: groups follow the plan's PRs rather than one phase per
 user story, because each story spans several PRs (see "User story
@@ -316,9 +320,11 @@ lines. **Depends on**: PR 1b.
 FR-032 (storage part), SC-008 (#1067 item 2). **Size**: about 390 lines.
 **Depends on**: PR 1c.
 
-**Goal**: reserved codes, retained codes and pending clears survive a reload
-and a restart, stored in the optional `read_evidence` key of the
-slot-mappings Store with no schema bump (data-model.md).
+**Goal**: reserved codes, retained codes and pending clears survive a
+reload, a restart, a lock-link change, a discarded slot cache and entry
+removal, stored in the new shared evidence Store
+`rental_control.read_evidence`, which no entry's lifecycle removes. The
+slot-mappings Store is unchanged (data-model.md, research R5).
 
 ### Tests (PR 2)
 
@@ -338,20 +344,33 @@ slot-mappings Store with no schema bump (data-model.md).
   nothing; entry A switches away from a lock entry B still covers, and B's
   read showing the slot empty ends A's retained code; if A sets up before B
   at startup, A's retained code survives until B reads.
-- [ ] T037 [P] [US6] Extend `tests/unit/test_coordinator_store_sync.py`:
-  `read_evidence` build and normalise round trip (salt, lock key, range,
-  per-slot `code`, `unreadable`, `read_at`, `pending_clear` with
-  `identity_key`, `since`, `attempts`, and `retained`); a v2 payload
-  without the key loads; a restore after registry loss decodes with the
-  stored salt.
+- [ ] T037 [P] [US6] Create `tests/unit/test_evidence_store.py` (SPDX
+  header): build and normalise round trip (salt, per-entry sections with
+  lock key, range, per-slot `code`, `unreadable`, `read_at`,
+  `pending_clear` with `identity_key`, `since`, `attempts`, and
+  `retained`); an absent Store loads empty; a corrupt or unreadable Store
+  starts empty and is reported; a restore after registry loss decodes
+  with the stored salt.
 - [ ] T038 [P] [US6] Extend `tests/unit/test_coordinator_store_privacy.py`:
-  no plain PIN appears in the persisted `read_evidence`.
+  no plain PIN appears in the persisted evidence Store.
 - [ ] T039 [P] [US6] Extend `tests/integration/test_registry_downgrade.py`
-  with a downgrade round trip: an older loader accepts the payload and drops
-  the key (schema version stays 2).
+  with a downgrade round trip: the slot-mappings payload is unchanged
+  (schema version stays 2) and an older loader accepts it; the evidence
+  Store is a separate file the older release never reads.
 - [ ] T040 [P] Extend `tests/integration/test_verified_identity_performance.py`
-  to bound the saved `read_evidence` size for 30 managed slots
+  to bound the saved evidence Store size for 30 managed slots
   (Constitution VII).
+- [ ] T222 [US6] In `tests/integration/test_lock_link_transition.py` (after
+  T036, same file) add the evidence-survival cases: a lock switch through
+  `async_rebind_slot_cache` keeps the old lock's codes reserved as
+  retained; a same-lock confirm keeps the entry's slots and pending clears;
+  a link change committed while the entry was unloaded
+  (`cache_lock_changed`) retains its codes; a `cache_corrupt` or
+  `cache_load_failed` slot cache still restores the evidence; removing
+  entry A keeps A's code reserved for a slot entry B covers and drops the
+  codes no entry covers; after a restart, B's codes (including one B has
+  a pending clear for) stay unissuable to A when A sets up first or B
+  never sets up.
 
 ### Implementation (PR 2)
 
@@ -364,16 +383,23 @@ slot-mappings Store with no schema bump (data-model.md).
   `custom_components/rental_control/event_overrides.py` with the
   `identity_key`, `since`, `attempts` and last-read content fields of
   data-model.md.
-- [ ] T043 [US6] In
-  `custom_components/rental_control/coordinator_helpers/store_sync.py` build
-  and normalise the optional `read_evidence` key, encoding codes with
-  `code_codec.encode_code` and a per-entry `salt` kept in the key; keep
-  `STORE_SCHEMA_VERSION` at 2 (research R5).
-- [ ] T044 [US6] In
-  `custom_components/rental_control/coordinator_helpers/coordinator_store_shell.py`
-  restore `read_evidence` on setup into `allocator._read_locks`,
-  `_retained_reads` and `_pending_clear_slots`, before the entry's first
-  cycle.
+- [ ] T043 [US6] Create
+  `custom_components/rental_control/allocator/evidence_store.py` (SPDX
+  header): the shared Store `rental_control.read_evidence` of data-model.md,
+  with build and normalise, codes encoded with `code_codec.encode_code`
+  and one Store `salt`, an in-memory mirror of the payload, and saves
+  through `async_delay_save` under the allocator lock. Leave
+  `custom_components/rental_control/coordinator_helpers/store_sync.py` and
+  `STORE_SCHEMA_VERSION` unchanged (research R5).
+- [ ] T044 [US6] Load the evidence Store once in
+  `async_get_or_create_allocator` in
+  `custom_components/rental_control/allocator/singleton.py`, after
+  `allocator.async_load()` returns, whatever its activation outcome, and
+  before the allocator is published in `hass.data`, so before any entry's
+  first cycle. Restore `_retained_reads` there, and reserve every entry
+  section's codes at once as retained codes under the section's lock key,
+  so a late, failed or disabled entry's codes stay reserved (SC-008). A
+  failed or corrupt load is logged, starts empty and never raises.
 - [ ] T045 [US6] Apply the retirement rules: in
   `custom_components/rental_control/allocator/issuance_observation.py`
   (`track_read_lock`) any entry's read of the same lock ends a retained
@@ -385,12 +411,43 @@ slot-mappings Store with no schema bump (data-model.md).
 - [ ] T046 [US6] On a lock-link or range change in
   `custom_components/rental_control/coordinator_helpers/coordinator_config_shell.py`,
   release owner and link bookkeeping as today, and move codes for slots the
-  entry no longer covers into `_retained_reads` and its persisted
+  entry no longer covers into `_retained_reads` and the evidence Store's
   `retained` list (FR-040). Never read the old lock and never wait for it.
-- [ ] T047 [US6] Log a Store save failure and expose `storage_unavailable`
-  (bool) in the entry section of
+- [ ] T047 [US6] Log an evidence Store save failure, and a failed or
+  corrupt load, and expose `storage_unavailable` (bool) in the entry
+  section of
   `custom_components/rental_control/coordinator_helpers/diagnostics.py`;
   the failure never withholds a write (FR-032, R0).
+- [ ] T223 [US6] In `async_rebind_slot_cache` in
+  `custom_components/rental_control/coordinator_helpers/lock_link.py`, on a
+  same-lock confirm re-key the entry's evidence section to the confirmed
+  lock key alongside `coordinator.async_rekey_slot_store`. On a switch,
+  `store.async_remove()` keeps removing only the slot-mappings Store: the
+  entry's section stays in the allocator and the evidence Store, and the
+  reload applies it by lock key (T224). A failed evidence save is logged
+  and never delays the reload.
+- [ ] T224 [US6] In `_async_load_slot_store_impl` in
+  `custom_components/rental_control/coordinator_helpers/coordinator_store_shell.py`,
+  apply the entry's evidence section from the evidence Store's mirror
+  after the slot-cache outcome, whatever it is (`cache_missing`,
+  `cache_corrupt`, `cache_load_failed` or `cache_lock_changed`), before the
+  entry's first cycle. If the section's lock key is the entry's current
+  lock, or `slot_cache_confirmed` explains the old key, restore it into
+  `allocator._read_locks` and `_pending_clear_slots`, and move slots
+  outside the current range to `_retained_reads`. Otherwise, or when the
+  entry is now lockless, move every code to `_retained_reads` under the
+  section's lock key and release its pending clears (FR-040, FR-070).
+  Either way the section's codes leave the retained set they were seeded
+  into at load (T044) only when they move into `_read_locks`.
+- [ ] T225 [US6] When an entry is removed (`async_remove_entry` in
+  `custom_components/rental_control/__init__.py` calling
+  `async_mark_entry_removed`, which runs `_mark_entry_removed_unlocked` in
+  `custom_components/rental_control/allocator/allocator_lifecycle.py`),
+  move its section's codes to `_retained_reads` and `retained`, drop the
+  section and its pending clears, and save. Rule 2 (T045) then drops any
+  code no remaining entry covers. Unload (`async_unregister_entry` in
+  `custom_components/rental_control/allocator/allocator.py`) changes
+  nothing in the evidence Store.
 
 ### Status, release note and validation (PR 2)
 
@@ -482,11 +539,18 @@ stand. **Depends on**: PR 3a.
 - [ ] T060 [P] [US3] Create `tests/unit/test_code_reuse.py` (SPDX header):
   the comparison ignores registry owners and aliases; the report is kept
   per slot, raises one notification per entry shown once, names slots and
-  never codes or guests, and ends when the reuse resolves or the affected
-  current stays end.
+  never codes or guests, and ends only when an operator re-issue resolves
+  the reuse or every affected current stay ends (FR-031); clearing the
+  stale copy and later reads do not end it.
 - [ ] T061 [P] Extend `tests/integration/test_verified_identity_performance.py`
   with a 30-slot, three-entry comparison within the refresh budget
   (Constitution VII).
+- [ ] T226 [US3] In `tests/integration/test_slot_gate_incidents.py` extend
+  `test_followup_first_read_collision_stale_copy` (after T059, same file):
+  the `stale_copy_cleared` report stays after the stale slot clears and
+  on later reads; it survives a restart, shows again in diagnostics and
+  raises no second notification; it ends on an operator re-issue of the
+  affected stay, or when that stay ends.
 
 ### Implementation (PR 3b)
 
@@ -494,8 +558,8 @@ stand. **Depends on**: PR 3a.
   (SPDX header): after each read, intersect the lock's read codes with the
   registry's issued codes, independently of owners and aliases, and apply
   the three R0 rules before any write of a colliding code is dispatched;
-  keep the per-slot collision report of data-model.md (`lock_key`, `slot`,
-  `rule`, `since`). It adds no refusal kind (FR-004).
+  keep the per-slot collision report with the fields and lifetime of
+  data-model.md. It adds no refusal kind (FR-004).
 - [ ] T063 [US3] Call it from `custom_components/rental_control/allocator/issuance.py`
   after `track_read_lock`, and regenerate a code that is not yet a current
   stay's working code through `select_code` with the read code excluded.
@@ -504,6 +568,15 @@ stand. **Depends on**: PR 3a.
   `custom_components/rental_control/allocator/conflict_notices.py`, and add
   the optional `code_reuse` cause to the slot rows in
   `custom_components/rental_control/coordinator_helpers/slot_write_diagnostics.py`.
+- [ ] T227 [US3] Persist the collision reports in the evidence Store's
+  `collisions` list (`custom_components/rental_control/allocator/evidence_store.py`,
+  code encoded with the Store salt, with `entry_id`, `identity_keys` and
+  `notified`), restore them with the Store in `async_get_or_create_allocator`
+  in `custom_components/rental_control/allocator/singleton.py`, and end a
+  report in `custom_components/rental_control/allocator/code_reuse.py` only
+  when an affected stay's code was re-issued or every affected current
+  stay has ended, never on a clear or a read (FR-031). A stay of a removed
+  entry counts as ended.
 
 ### Status, release note and validation (PR 3b)
 
@@ -1143,9 +1216,9 @@ SC-004. **Incidents**: #1038, #1054, #1056. **Size**: about 250 lines.
 
 **Note**: this PR lets a write proceed while its record change is held.
 FR-032 requires the shared in-flight reservation to exist before such a
-write is dispatched, so PR 5d merges before this PR (a deviation from the
-plan's 5c → 5d order, kept for FR-081 and Constitution II: additive safety
-lands before the gate it replaces). PR labels and task IDs keep the plan's
+write is dispatched, so PR 5d merges before this PR, as the plan's merge
+order also states (FR-081 and Constitution II: additive safety lands
+before the gate it replaces). PR labels and task IDs keep the plan's
 numbering.
 
 ### Tests (PR 5c)
@@ -1214,12 +1287,14 @@ numbering.
   read after the write settles ends it, a read taken while the write is
   unsettled does not, a failed or raising dispatch settles it, and
   unloading or removing the dispatching entry before the read keeps the
-  code reserved; after a restart, the other entry's code stays reserved
+  code reserved while another entry's range covers the slot, and removing
+  the only entry that covers it drops the settled reservation; after a
+  restart, the other entry's code stays reserved
   when the entries set up in either order.
-- [ ] T176 [P] [US6] Extend `tests/unit/test_coordinator_store_sync.py` for
-  the `read_evidence.in_flight` list (encoded code, `entry_id`,
-  `lock_key`, `slot`, `dispatched_at`; the later `dispatched_at` wins when
-  two entries restore one code).
+- [ ] T176 [P] [US6] Extend `tests/unit/test_evidence_store.py` (T037) for
+  the `in_flight` list: encoded code, `entry_id`, `lock_key`, `slot` and
+  `dispatched_at` round trip, one item per code, and `settled_at` never
+  persisted.
 
 ### Implementation (PR 5d)
 
@@ -1235,8 +1310,11 @@ numbering.
   Unloading or removing the dispatching entry
   (`_forget_removed_entry_gate`, `_mark_entry_removed_unlocked` in
   `custom_components/rental_control/allocator/allocator_lifecycle.py`)
-  does not drop its `_in_flight` items; only that read ends them. A restored item is
-  settled at restore, since no write survives the process.
+  drops none of its `_in_flight` items, in memory or in the evidence Store,
+  which belongs to no entry. Besides that read, only rule 2 (T045) ends a
+  settled item: no configured entry's managed range on its `lock_key`
+  covers its `slot` (R0). A restored item is settled at restore, since no
+  write survives the process.
 - [ ] T178 [US6] Add the reservation under the allocator lock before
   `async_fire_set_code` is dispatched from
   `custom_components/rental_control/event_overrides_helpers/shell_apply.py`,
@@ -1244,16 +1322,18 @@ numbering.
   in a `finally` around the `async_fire_set_code` call, so an
   acknowledged, failed or raising dispatch settles it; the reservation
   itself stays until the next eligible read.
-- [ ] T179 [US6] Persist the entry's reservations in
-  `read_evidence.in_flight` in
-  `custom_components/rental_control/coordinator_helpers/store_sync.py`, and
-  restore them in
-  `custom_components/rental_control/coordinator_helpers/coordinator_store_shell.py`.
-  Because `_in_flight` is global, load the `read_evidence.in_flight` of
-  every configured entry's Store once, in
-  `custom_components/rental_control/allocator/activation.py`
-  (`async_activate_protected_store`), before any entry's first cycle, so
-  setup order cannot let one entry issue another's unsettled code.
+- [ ] T179 [US6] Persist every entry's reservations in the evidence
+  Store's `in_flight` list in
+  `custom_components/rental_control/allocator/evidence_store.py`, and
+  restore them once in `async_get_or_create_allocator` in
+  `custom_components/rental_control/allocator/singleton.py`, after
+  `allocator.async_load()` returns, whatever its activation outcome (valid,
+  migrated, absent, failed or protective-unknown), and before the allocator
+  is published. Do not restore inside `async_activate_protected_store` in
+  `custom_components/rental_control/allocator/activation.py`, whose
+  outcomes return early. Every entry's reservations are then restored
+  before any entry's first cycle, so setup order cannot let one entry
+  issue another's unsettled code.
 
 ### Status and validation (PR 5d)
 
@@ -1547,7 +1627,7 @@ constants, and T002 then extends it. **Release note**: none (FR-072).
     delete their old modules.
   - 4e needs 4d's code-owned match, so relocation no longer needs
     `code_observed`.
-  - 5d's in-flight reservation reuses 2's `read_evidence` persistence,
+  - 5d's in-flight reservation reuses 2's evidence Store persistence,
     and it merges before 5c, which lets held-record writes proceed
     (FR-032, FR-081).
   - 6a documents the final set, so it follows every removal; 6b needs 6a's
@@ -1585,10 +1665,10 @@ constants, and T002 then extends it. **Release note**: none (FR-072).
 |---|---|
 | US1 (stale slots always clear) | T002-T004, T006-T011, T015-T023, T027-T030 |
 | US2 (every eligible guest gets a code) | T078, T097-T100, T103, T104, T107, T108, T111-T114, T118-T122, T136-T140, T144, T145, T148, T149, T152-T155, T182-T186 |
-| US3 (uncertainty stays isolated) | T051-T055, T059-T064, T068-T077, T082-T084, T088-T093, T159-T163, T167-T171 |
+| US3 (uncertainty stays isolated) | T051-T055, T059-T064, T068-T077, T082-T084, T088-T093, T159-T163, T167-T171, T226, T227 |
 | US4 (protection stays) | T005, T036, T126-T132 |
 | US5 (small documented refusal set) | T190-T196, T201-T208 |
-| US6 (evidence survives reload) | T034, T035, T037-T039, T041-T047, T175-T179 |
+| US6 (evidence survives reload) | T034, T035, T037-T039, T041-T047, T175-T179, T222-T225 |
 | US7 (no name-based addressing) | T212-T217 |
 
 ## Requirement coverage
@@ -1614,10 +1694,10 @@ constants, and T002 then extends it. **Release note**: none (FR-072).
 | FR-025 | T182-T185 |
 | FR-026 | T183, T186 |
 | FR-030 | T009, T051-T055 |
-| FR-031 | T059-T064, T068, T070-T076, T082-T084, T088-T093 |
+| FR-031 | T059-T064, T068, T070-T076, T082-T084, T088-T093, T226, T227 |
 | FR-032 | T035, T047, T159-T163, T167-T171, T175-T179 |
 | FR-033 | T059, T069, T074 |
-| FR-040 | T034, T036, T041-T046 |
+| FR-040 | T034, T036, T041-T046, T222-T225 |
 | FR-041 | T036 |
 | FR-042 | T002, T006, T010, T015, T059, T128, T132 |
 | FR-050 | T190, T194 |
@@ -1628,7 +1708,7 @@ constants, and T002 then extends it. **Release note**: none (FR-072).
 | FR-060 | Met by the plan stage (research R2); T220 confirms the statuses |
 | FR-061 | The removed-refusal convention; T006, T018, T052, T070-T073, T083, T090, T107, T119, T127, T137, T138, T144, T160, T168, T183, T203, T213 |
 | FR-062 | T012, T024, T031, T048, T056, T065, T079, T085, T094, T101, T105, T109, T115, T123, T133, T141, T146, T150, T156, T164, T172, T180, T187, T198, T209, T218, T220 |
-| FR-070 | T212, T213, T215, T216 |
+| FR-070 | T212, T213, T215, T216, T224 |
 | FR-071 | T213, T217 |
 | FR-072 | T212, T213 (no reno note) |
 | FR-080 | Delivery conventions, T221 |
@@ -1641,7 +1721,7 @@ constants, and T002 then extends it. **Release note**: none (FR-072).
 | SC-005 | T191, T192, T201 |
 | SC-006 | T190 |
 | SC-007 | T197, T220 |
-| SC-008 | T034, T175 |
+| SC-008 | T034, T175, T179, T222 |
 | SC-009 | T002, T005 |
 | SC-010 | T214 |
 | SC-011 | T221 |

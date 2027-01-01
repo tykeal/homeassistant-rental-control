@@ -45,18 +45,22 @@ See these artifacts:
 - **Language/Version**: Python >=3.14.2.
 - **Primary Dependencies**: Home Assistant 2026.11 and Keymaster
   (unchanged).
-- **Storage**: the existing per-entry slot-mappings `Store` gains an
-  optional `read_evidence` key, with no schema version bump (research
-  R5). The protected code registry v2 snapshot keeps its format. Its
-  `adoption_barriers` section is ignored, then dropped.
+- **Storage**: one new shared `Store`, `rental_control.read_evidence`,
+  owned by the allocator and independent of every entry's slot-mappings
+  Store and lifecycle, holds the read evidence, retained codes, in-flight
+  reservations and collision reports (research R5). The slot-mappings
+  Store is unchanged, with no schema version bump. The protected code
+  registry v2 snapshot keeps its format. Its `adoption_barriers` section
+  is ignored, then dropped.
 - **Testing**: pytest with pytest-homeassistant-custom-component
   (`uv run pytest tests/`), mypy, ruff and interrogate through `prek`.
 - **Target Platform**: the Home Assistant async runtime.
 - **Project Type**: Home Assistant custom integration
   (`custom_components/rental_control/`).
-- **Performance Goals**: no extra lock reads. Read evidence rides on
-  the existing per-refresh Store save. The FR-031 comparison is one set
-  intersection per lock per refresh.
+- **Performance Goals**: no extra lock reads. The evidence Store is
+  saved with `async_delay_save`, so the refreshes of every entry
+  coalesce into at most one small write per save delay. The FR-031
+  comparison is one set intersection per lock per refresh.
 - **Constraints**:
   - No PINs or guest names in logs, diagnostics, Repairs or
     notifications.
@@ -101,14 +105,14 @@ specs/027-simplify-slot-gates/
 └── quickstart.md
 ```
 
-### Source code touched (all paths exist on `main`)
+### Source code touched (all paths exist on `main` unless marked new)
 
 ```text
 custom_components/rental_control/
 ├── coordinator_helpers/
 │   ├── coordinator_reservation_shell.py   # 1a: unreadable pending clear
-│   ├── store_sync.py                      # 2: read_evidence persistence
-│   ├── coordinator_store_shell.py         # 2: load/restore evidence
+│   ├── coordinator_store_shell.py         # 2: apply evidence by lock key
+│   ├── lock_link.py                       # 2: rebind keeps evidence
 │   ├── code_allocation.py                 # 3a: no cycle gate
 │   ├── adoption_gate.py                   # 3a: reduced to diagnostics
 │   ├── unreadable_slots.py                # 3a, 6b
@@ -139,8 +143,11 @@ custom_components/rental_control/
 ├── keymaster_feedback_listener.py         # 7
 ├── startup_readability.py                 # 7
 ├── state_handlers.py                      # 7
+├── __init__.py                            # 2: removal retains codes
 ├── strings.json, translations/*.json      # 6b
 └── allocator/
+    ├── evidence_store.py                  # 2: new, shared evidence Store
+    ├── singleton.py                       # 2, 3b, 5d: restore at creation
     ├── issuance.py, issuance_observation.py  # 1c, 3a, 3b, 5d
     ├── recovery.py                        # 3a, 3c
     ├── lock_holds.py                      # 3d: removed
@@ -173,7 +180,11 @@ estimate. Every PR does five things:
 - keeps `uv run pytest tests/` green.
 
 Each PR is releasable on its own. The order below is also the merge
-order, except that Phase 7 may land at any time.
+order, except that Phase 7 may land at any time: 1a → 1b → 1c → 2 →
+3a → 3b → 3c → 3d → 3e → 4a → 4b → 4c → 4d → 4e → 4f → 4g → 4h → 4i →
+5a → 5b → 5d → 5c → 5e → 6a → 6b. PR 5d merges before 5c, because 5c
+lets a write proceed while its record change is held, and FR-032 needs
+the in-flight reservation to exist before such a write is dispatched.
 
 ### Phase 1: Clears always land (FR-010 to FR-016)
 
@@ -225,27 +236,47 @@ lines.
 ### Phase 2: Persist read evidence (FR-040)
 
 **PR 2: Persist slot read evidence and pending clears**, about 390
-lines.
+lines. If the evidence Store and its survival paths run well over, the
+PR splits into further Phase 2 PRs (FR-082).
 
 - Scope:
-  - Add the `read_evidence` key to the slot-mappings Store
-    (`store_sync` build and normalise, `coordinator_store_shell` load)
-    per [data-model.md](data-model.md).
-  - Persist codes encoded with the per-entry `salt` stored in the key.
-  - Restore it into `allocator._read_locks`, the shared
-    `_retained_reads` and the pending clears on setup.
+  - Add the shared evidence Store `rental_control.read_evidence`
+    (new `allocator/evidence_store.py`: build, normalise, delayed save)
+    per [data-model.md](data-model.md). The slot-mappings Store is
+    unchanged.
+  - Persist codes encoded with the Store's `salt`.
+  - Load it once in `singleton.async_get_or_create_allocator`, after
+    `allocator.async_load()` returns whatever its outcome and before any
+    entry's first cycle, restoring `_retained_reads` and reserving every
+    entry section's codes at once, so an entry that sets up late, fails
+    or is disabled never leaves its codes unreserved.
+  - Apply each entry's section on setup in `coordinator_store_shell`, by
+    lock key and independently of the slot-cache outcome
+    (`cache_lock_changed`, `cache_corrupt`, `cache_load_failed`): the
+    current lock restores `_read_locks` and the pending clears; another
+    lock moves the codes to `_retained_reads`.
+  - `lock_link.async_rebind_slot_cache` keeps removing only the slot
+    cache, and a same-lock confirm re-keys the entry's section with it.
+  - Removing an entry moves its section's codes to `retained` and drops
+    its pending clears.
   - Apply the retirement rules: a read of the same lock by any entry
     ends a retained code, and a reservation outside every managed range
     is dropped (R0). The range check reads every configured entry's
     range from merged config data and options, loaded or not.
-  - A save failure is logged and recorded as `storage_unavailable`.
+  - A save failure, or a failed or corrupt load, is logged and recorded
+    as `storage_unavailable`. It never withholds a write.
 - Dependencies: 1c.
 - Tests: scenarios 14, 19 (storage part) and 20. Entry A switches away
   from a lock that entry B still covers. B's read showing the slot empty
-  ends A's retained code. If A sets up before B at startup, A's
-  retained code survives until B reads. A restore after registry loss
+  ends A's retained code. If A sets up before B at startup, A's retained
+  code survives until B reads. A link switch through the rebind, a link
+  change found at load, and a corrupt or unreadable slot cache each keep
+  the evidence, and a same-lock confirm keeps slots and pending clears.
+  After a restart, B's persisted codes stay unissuable to A when A sets up
+  first or B never sets up. Removing an entry keeps its codes reserved
+  where another entry covers the slot. A restore after registry loss
   decodes with the stored salt. Add a downgrade round trip in
-  `test_registry_downgrade.py`, and a v2 payload without the key.
+  `test_registry_downgrade.py`: the slot-mappings payload loads unchanged.
 
 ### Phase 3: Isolate uncertainty (FR-030, FR-031, FR-033)
 
@@ -273,11 +304,15 @@ purely additive.
     a code is not yet a current stay's working code, it is regenerated
     through `select_code` with the read code excluded.
   - It emits the `code_reuse` report (diagnostics and one
-    notification).
+    notification). The report is persisted in the evidence Store and
+    restored with it, so it survives a restart. It ends only on an
+    operator re-issue or when every affected current stay ends (FR-031);
+    clearing the stale copy does not end it.
   - The gates still stand, so this is safe alone.
 - Dependencies: 3a.
 - Tests: scenario 18, with one test per rule and a lockless entry
-  unaffected. Extend the performance test.
+  unaffected. A report survives the stale slot's clear and a restart,
+  without a second notification. Extend the performance test.
 
 **PR 3c: Remove the first-read wait**, about 300 lines.
 
@@ -447,6 +482,35 @@ lines.
 - Tests: scenario 9 (record part). Rewrite
   `test_registry_transactions.py` whole-transaction rejections.
 
+**PR 5d: Reserve codes of in-flight writes**, about 250 lines. It
+merges before 5c; the labels keep their numbering.
+
+- Scope:
+  - Add the shared `_in_flight` reservation under the allocator lock
+    before `async_fire_set_code` is dispatched, whatever the protected
+    snapshot's state.
+  - Set the item's in-memory `settled_at` in a `finally` around the
+    dispatch, so an acknowledged, failed or raising write settles it.
+  - End the item at the first read of its own lock and slot taken after
+    `settled_at`. No other read ends it. Once settled, it is also
+    dropped when no managed range on its lock covers its slot (R0).
+  - Persist it in the evidence Store's `in_flight` list. Unloading or
+    removing the entry that wrote it keeps it, because that Store
+    belongs to no entry.
+  - Restore every entry's items once, in
+    `singleton.async_get_or_create_allocator` after
+    `allocator.async_load()` returns whatever its activation outcome
+    (not inside `async_activate_protected_store`), so all are restored
+    before any entry's first cycle. A restored item counts as settled
+    at restore (FR-032, SC-008).
+- Dependencies: 5b.
+- Tests: scenario 19 (write part). A concurrent cycle of another entry
+  cannot issue the code. A reload and a restart during an unsettled
+  write keep the code reserved, in either setup order. A read during
+  the unsettled write keeps it, and a raising dispatch settles it.
+  Unloading or removing the writer keeps it while another entry covers
+  the slot, and drops it once no managed range does.
+
 **PR 5c: Stop withholding whole cycles**, about 250 lines.
 
 - Scope:
@@ -454,19 +518,10 @@ lines.
     return per-record results.
   - Storage and snapshot readiness are reported, not withheld, and
     `protective_unknown` is retired (I09 to I11, W21).
-- Dependencies: 5b.
+- Dependencies: 5d. It lets a write proceed while its record change is
+  held, so the in-flight reservation (5d) must exist first (FR-032,
+  FR-081).
 - Tests: scenario 9. Rewrite `test_registry_protective_unknown.py`.
-
-**PR 5d: Reserve codes of in-flight writes**, about 250 lines.
-
-- Scope: add the shared `_in_flight` reservation before dispatch. It is
-  persisted as the `read_evidence.in_flight` list, restored on setup
-  before the first cycle, and ended by the next read after the write
-  settles (FR-032, SC-008).
-- Dependencies: 5c.
-- Tests: scenario 19 (write part). A concurrent cycle of another entry
-  cannot issue the code. A reload and a restart during an unsettled
-  write keep the code reserved.
 
 **PR 5e: Never drop a re-issue**, about 250 lines.
 
@@ -478,7 +533,7 @@ lines.
   - Holds and `reissue_pending` reserve the code only (W15, A02, R05).
   - The preview refusals inherited from the removed gates are dropped
     (R02).
-- Dependencies: 5d.
+- Dependencies: 5c.
 - Tests: scenario 10. Update the `test_reissue_*.py` modules.
 
 ### Phase 6: Refusal catalog (FR-050 to FR-054)
@@ -558,7 +613,7 @@ Repairs and notifications. No PR is a breaking change.
 
 ## Complexity Tracking
 
-No constitution violation needs justifying. The plan adds one optional
-Store key and two allocator maps. Each replaces larger structures that
+No constitution violation needs justifying. The plan adds one shared
+evidence Store and two allocator maps. Each replaces larger structures that
 are removed, as listed in
 [data-model.md](data-model.md#removed-state).

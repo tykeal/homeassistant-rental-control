@@ -43,7 +43,7 @@ ones marked "notification" also raise one notification.
 | `code_reuse` | slot diagnostics; notification | The FR-031 comparison found a current stay's code reused in a second slot. Cause `stale_copy_cleared`: the stale copy is cleared, and an operator re-issue is advised because the former guest's PIN still opens the door. Cause `both_current`: neither code changes until an operator re-issue. |
 | `registry_change_held` | entry diagnostics | One record group failed the registry consistency check and is retried from the next read (FR-032) |
 | `clear_unconfirmed` | slot diagnostics; Repair (FR-053) | A stale slot's clear was dispatched, but no independent read confirms it yet. It is retried with escalation every refresh. It resolves when a read shows the slot empty. |
-| `storage_unavailable` | entry diagnostics | Saving read evidence or reservations failed. Writes continue (R0). |
+| `storage_unavailable` | entry diagnostics | Saving or loading the read evidence Store (evidence, reservations and collision reports) failed. Writes continue (R0). |
 | `no_empty_slot` | plan diagnostics | Over capacity. The latest-starting upcoming stay waits for a slot. |
 | `code_unavailable` | plan diagnostics; existing exhausted notification | The code space is exhausted, so no code can be generated |
 | `identity_code_mismatch` | log (existing) | A different code was adopted for a known stay (an operator override) |
