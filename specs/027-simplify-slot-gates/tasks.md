@@ -1212,7 +1212,9 @@ numbering.
   another entry cannot issue a code whose write is in flight; a reload and
   a restart during an unsettled write keep the code reserved; the first
   read after the write settles ends it, a read taken while the write is
-  unsettled does not, and a failed or raising dispatch settles it.
+  unsettled does not, a failed or raising dispatch settles it, and
+  unloading or removing the dispatching entry before the read keeps the
+  code reserved.
 - [ ] T176 [P] [US6] Extend `tests/unit/test_coordinator_store_sync.py` for
   the `read_evidence.in_flight` list (encoded code, `entry_id`,
   `lock_key`, `slot`, `dispatched_at`; the later `dispatched_at` wins when
@@ -1228,14 +1230,19 @@ numbering.
   `custom_components/rental_control/allocator/issuance_observation.py` on
   the first read of the item's own `lock_key` that reads its `slot`,
   taken after the item's in-memory `settled_at` (a read of another lock
-  or slot, or one concurrent with an unsettled write, never ends it). A restored item is
+  or slot, or one concurrent with an unsettled write, never ends it).
+  Unloading or removing the dispatching entry
+  (`_forget_removed_entry_gate`, `_mark_entry_removed_unlocked` in
+  `custom_components/rental_control/allocator/allocator_lifecycle.py`)
+  does not drop its `_in_flight` items; only that read ends them. A restored item is
   settled at restore, since no write survives the process.
 - [ ] T178 [US6] Add the reservation under the allocator lock before
   `async_fire_set_code` is dispatched from
   `custom_components/rental_control/event_overrides_helpers/shell_apply.py`,
   whatever the state of the protected snapshot, and set its `settled_at`
-  when `async_fire_set_code` returns, whether it is acknowledged, fails or
-  raises.
+  in a `finally` around the `async_fire_set_code` call, so an
+  acknowledged, failed or raising dispatch settles it; the reservation
+  itself stays until the next eligible read.
 - [ ] T179 [US6] Persist the entry's reservations in
   `read_evidence.in_flight` in
   `custom_components/rental_control/coordinator_helpers/store_sync.py`, and
