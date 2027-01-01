@@ -84,7 +84,9 @@ from them, and any rule that conflicts with them is a defect.
   for example an ended guest's code or an unplanned leftover. Content of a
   selected stay with outdated or already-ended dates (for example after an
   extension) is not stale: it is updated in place, keeping any allowed
-  time override, and never cleared first.
+  time override, and never cleared first. A slot holding a current stay's
+  code that no other selected slot confirms is never stale, whatever the
+  capacity selection (FR-042).
 - **Uncertain slot**: a managed slot whose content cannot be read, or
   whose read cannot prove whether a code is present.
 - **Operator override**: a PIN or check-in/check-out time of the current
@@ -301,8 +303,8 @@ reserved and the clear is retried on the first refresh after the reload.
 2. **Given** persisted read evidence for a lock the entry no longer links
    to, **When** the entry loads, **Then** its owner and link bookkeeping
    is released by the lock-switch release rules, its code reservations stay
-   until a read of that lock shows them absent, and the reload itself
-   releases nothing.
+   until a read shows them absent or no entry's managed range on that lock
+   covers the slot, and the reload itself releases nothing.
 
 ---
 
@@ -525,8 +527,12 @@ linked entry, with no name-derived entity IDs anywhere in the integration.
   slot range changes, owner and link bookkeeping for slots no longer
   covered is released as the lock-switch release rules already do, but
   code reservations for those slots stay until a read of that lock shows
-  the code absent or the lock leaves Home Assistant. The link change never
-  waits for the old lock, and a reload alone never drops a reservation.
+  the code absent, or until no entry's managed range on that lock covers
+  the slot. A slot outside every managed range is the operator's (P1), and
+  a new code colliding with its content is handled like any out-of-range
+  code. The link change never waits for the old lock, no read of a lock
+  outside the linked locks is added (FR-070), and a reload alone never
+  drops a reservation.
 - **FR-041**: A current protected stay's code MUST carry across a switch to
   lockless and a later lock add, as delivered in #1075. Direct lock-to-lock
   switches keep their current behaviour.
