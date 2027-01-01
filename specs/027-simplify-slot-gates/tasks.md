@@ -283,8 +283,8 @@ lines. **Depends on**: PR 1b.
   read shows it gone, and the clear continues.
 - [ ] T028 [P] [US1] Extend `tests/unit/test_registry_recovery.py`:
   `unrecorded_lock_codes` keeps a read code reserved until a read of the
-  same lock shows the slot readable without it, or no loaded entry's
-  managed range on that lock covers the slot.
+  same lock shows the slot readable without it. Range retirement is
+  tested in PR 2 (T036), once every configured entry's range is known.
 
 ### Implementation (PR 1c)
 
@@ -295,9 +295,9 @@ lines. **Depends on**: PR 1b.
   (`track_read_lock`) like any read (FR-014).
 - [ ] T030 [US1] In `custom_components/rental_control/allocator/recovery.py`
   make `unrecorded_lock_codes` reserve each read code until a read of the
-  same lock shows it absent, or until no loaded entry's managed range on
-  that lock covers the slot (R0). PR 2 extends the range check to entries
-  that have not set up yet.
+  same lock shows it absent. Do not retire by managed range here: an entry
+  that has not set up yet may still cover the slot. PR 2 (T045) adds the
+  R0 range retirement over every configured entry.
 
 ### Status, release note and validation (PR 1c)
 
@@ -665,10 +665,19 @@ lines. **Depends on**: PR 3d.
   (`_allocator_refusal`, if PR 4a has not yet moved it); remove the
   `restore_adoption_barriers` call from
   `custom_components/rental_control/allocator/activation.py` (A06).
-- [ ] T092 [US3] Remove the barrier Repair from
-  `custom_components/rental_control/allocator/barrier_repairs.py`, its
+- [ ] T092 [US3] Delete
+  `custom_components/rental_control/allocator/barrier_repairs.py` (it holds
+  only the barrier Repair) and its callers: `sync_barrier_repairs`,
+  `dismiss_barrier_repairs` and `unload_barrier_repairs` in
+  `custom_components/rental_control/__init__.py`, and
+  `sync_barrier_repairs` in `allocator/activation.py`,
+  `allocator/allocator_lifecycle.py`, `allocator/issuance.py`,
+  `allocator/lock_link_transition.py` and `allocator/registry_mutation.py`.
+  On setup, delete any leftover `adoption_barrier_*` issues from the issue
+  registry once. Remove the
   `ADOPTION_BARRIER_ISSUE_PREFIX` import, barrier lookup and fix flow from
-  `custom_components/rental_control/repairs.py`, and its keys from `custom_components/rental_control/strings.json`,
+  `custom_components/rental_control/repairs.py`, and its keys from
+  `custom_components/rental_control/strings.json`,
   `custom_components/rental_control/translations/en.json` and
   `custom_components/rental_control/translations/fr.json`.
 - [ ] T093 [US3] In
@@ -1202,7 +1211,8 @@ numbering.
   scenario 19 and add `test_in_flight_reservation`: a concurrent cycle of
   another entry cannot issue a code whose write is in flight; a reload and
   a restart during an unsettled write keep the code reserved; the first
-  read after the write settles ends it.
+  read after the write settles ends it, a read taken while the write is
+  unsettled does not, and a failed or raising dispatch settles it.
 - [ ] T176 [P] [US6] Extend `tests/unit/test_coordinator_store_sync.py` for
   the `read_evidence.in_flight` list (encoded code, `entry_id`,
   `lock_key`, `slot`, `dispatched_at`; the later `dispatched_at` wins when
@@ -1216,11 +1226,15 @@ numbering.
   `custom_components/rental_control/allocator/issuance.py`, and end each
   item in `track_read_lock` in
   `custom_components/rental_control/allocator/issuance_observation.py` on
-  the first read after the write settles.
+  the first read taken after the item's in-memory `settled_at` (a read
+  concurrent with an unsettled write never ends it). A restored item is
+  settled at restore, since no write survives the process.
 - [ ] T178 [US6] Add the reservation under the allocator lock before
   `async_fire_set_code` is dispatched from
   `custom_components/rental_control/event_overrides_helpers/shell_apply.py`,
-  whatever the state of the protected snapshot.
+  whatever the state of the protected snapshot, and set its `settled_at`
+  when `async_fire_set_code` returns, whether it is acknowledged, fails or
+  raises.
 - [ ] T179 [US6] Persist the entry's reservations in
   `read_evidence.in_flight` in
   `custom_components/rental_control/coordinator_helpers/store_sync.py`, and
@@ -1395,11 +1409,20 @@ FR-053, SC-005. **Size**: about 300 lines. **Depends on**: PR 6a.
   (FR-053).
 - [ ] T206 [US5] Delete
   `custom_components/rental_control/coordinator_helpers/withheld_cycles.py`
-  and its `adoption_withheld` Repair (I19); delete the notifications in
+  and its `adoption_withheld` Repair (I19), with its callers: the
+  `withheld_cycles.report` call in
+  `custom_components/rental_control/coordinator_helpers/code_allocation.py`,
+  the `forget_entry` calls in `custom_components/rental_control/__init__.py`,
+  and the `withheld_cycles` section (`_blocked_cycle_reports`) in
+  `custom_components/rental_control/allocator/diagnostics.py`. Delete the
+  notifications in
   `custom_components/rental_control/coordinator_helpers/unreadable_slots.py`
-  (I20); delete `record_retry_failure` and `DEFAULT_MAX_RETRY_CYCLES` from
-  `custom_components/rental_control/event_overrides_helpers/shell_compat.py`,
-  its uses in `custom_components/rental_control/keymaster_service_helpers.py`
+  and the `report_unreadable_slots` call in `code_allocation.py` (I20).
+  Delete `record_retry_failure` from
+  `custom_components/rental_control/event_overrides_helpers/shell_compat.py`
+  (and its `EventOverrides` alias), `DEFAULT_MAX_RETRY_CYCLES` from
+  `custom_components/rental_control/const.py`, their uses in
+  `custom_components/rental_control/keymaster_service_helpers.py`
   and `custom_components/rental_control/keymaster_services.py` (the
   `_escalated` read), the `_retry_counts` read in
   `custom_components/rental_control/diagnostics.py` and
