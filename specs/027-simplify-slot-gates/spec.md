@@ -498,7 +498,10 @@ linked entry, with no name-derived entity IDs anywhere in the integration.
   reservation is also persisted (FR-040); after a restart, the startup
   read of the lock reserves the code under FR-014. A storage failure is
   not a refusal ground: it never withholds the write and is reported in
-  diagnostics. The held change MUST be retried from a fresh read or
+  diagnostics. If storage failed and the slot is also unreadable after a
+  restart, the code is unknown until that slot is read; a new code that
+  collides with it is resolved by the existing collision handling, as for
+  any code no read has seen. The held change MUST be retried from a fresh read or
   superseded by it on the next refresh (#1054, #1056, #1059).
 - **FR-033**: Entries without a lock MUST never be gated by registry or lock
   state (P6, #1073).
@@ -644,8 +647,8 @@ relocation refusals separately from the release proofs they feed).
   drops to at most 10, each with a documented resolution.
 - **SC-007**: The rules in Appendix A shrink by at least 30% in size, and
   no new gate is added.
-- **SC-008**: Across a reload or restart during a pending clear, 0 reserved
-  codes and 0 pending clears are lost.
+- **SC-008**: Across a reload or restart during a pending clear, with
+  writable storage, 0 reserved codes and 0 pending clears are lost.
 - **SC-009**: Across all phases' regression scenarios, 0 current stay
   codes, operator overrides, out-of-range codes or excluded slots are
   overwritten or cleared.
