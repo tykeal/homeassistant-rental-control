@@ -55,6 +55,8 @@ from them, and any rule that conflicts with them is a defect.
 - **P3 - Stale slots always clear**: An RC-owned slot with no current
   reservation (expired window, or stale) is cleared unconditionally. No
   gate may block it, and a failed clear keeps retrying rather than stall.
+  (A slot planned for an upcoming guest is not stale; see
+  [Definitions](#definitions).)
 - **P4 - Isolation**: One stale or uncertain slot never withholds codes
   for other slots or other entries. At most it reserves its own code.
 - **P5 - Fail toward operation**: A refusal that repeats on every refresh
@@ -62,7 +64,9 @@ from them, and any rule that conflicts with them is a defect.
 - **P6 - Lockless entries**: Entries without a lock are never gated by
   code-registry state (#1073).
 - **P7 - Continuity**: A guest's code carries across lock-link switches
-  (#1027, #1075).
+  (#1027, #1075). As delivered in #1075 this covers a switch to lockless
+  and a later lock add; a direct switch from one lock to another is out of
+  scope here.
 
 ## Definitions
 
@@ -75,7 +79,9 @@ from them, and any rule that conflicts with them is a defect.
   for a managed slot.
 - **Stale slot**: a managed slot that holds content (PIN, name or dates)
   but is planned for no current or upcoming reservation, or whose
-  programmed access window has ended.
+  programmed access window has ended and that the plan does not select for
+  a current stay. A selected stay's outdated dates (for example after an
+  extension) are corrected in place, keeping any allowed time override.
 - **Uncertain slot**: a managed slot whose content cannot be read, or
   whose read cannot prove whether a code is present.
 - **Operator override**: a PIN or check-in/check-out time of the current
@@ -199,9 +205,10 @@ planned code in the same refresh.
    **When** any entry on the lock refreshes, **Then** no entry's issuance
    waits for that clear.
 3. **Given** a change to one code record fails the registry's consistency
-   check, **When** the cycle commits, **Then** only that record's change is
-   held back (and retried from a fresh read or replaced by it), and all
-   other records and entries commit normally (#1054, #1056, #1059).
+   check, **When** the cycle commits, **Then** only that record's change
+   and changes that depend on it are held back (and retried from a fresh
+   read or replaced by it), and all other records and entries commit
+   normally (#1054, #1056, #1059).
 4. **Given** an entry with no lock, **When** the registry is not ready or
    any lock on the system is uncertain, **Then** the entry still publishes
    its codes (#1073).
@@ -228,14 +235,14 @@ slot, run refreshes through every removal phase. None of them changes.
    override and does not rotate or rewrite it; after the stay ends the slot
    is cleared as stale.
 2. **Given** an operator changes a managed slot other than the current
-   stay's PIN or times (for example a next stay's PIN, or a date),
-   **When** the refresh runs, **Then** RC restores the planned state.
+   stay's PIN or times (for example a date, or a slot's name), **When**
+   the refresh runs, **Then** RC restores the planned state.
 3. **Given** codes outside every managed range and excluded slots, **When**
    any refresh, clear or adoption runs, **Then** RC never writes, clears or
    adopts them.
-4. **Given** an entry switches its lock link while a guest is checked in,
-   **When** the switch completes, **Then** the guest's code carries over
-   (#1027, #1075).
+4. **Given** an entry switches to lockless while a guest is checked in and
+   later adds a lock again, **When** the lock is added, **Then** the guest's
+   code carries over (#1027, #1075).
 
 ---
 
@@ -287,7 +294,9 @@ reserved and the clear is retried on the first refresh after the reload.
    reloads or Home Assistant restarts, **Then** the reservation and the
    pending clear survive and the clear is retried on the next refresh.
 2. **Given** persisted read evidence for a lock the entry no longer links
-   to, **When** the entry loads, **Then** that evidence is discarded.
+   to, **When** the entry loads, **Then** that evidence is released only as
+   the lock-switch release rules already release those slots, never by the
+   reload itself.
 
 ---
 
@@ -356,6 +365,8 @@ linked entry, with no name-derived entity IDs anywhere in the integration.
   The only operator changes it MUST preserve are the current stay's PIN and
   its check-in/check-out times on the same dates, and only until that stay
   ends. Any other change inside the range MUST be corrected to the plan.
+  A PIN that RC has already adopted as a reservation's code is part of the
+  plan; this feature does not change how observed codes are adopted.
 - **FR-003**: A write, clear, relocation or adoption MAY be refused only on
   these grounds (the **permitted grounds**):
   1. it would act outside the managed range or on an excluded slot;
@@ -366,8 +377,9 @@ linked entry, with no name-derived entity IDs anywhere in the integration.
      for a write, relocation or adoption only, the target slot cannot be
      read to confirm it is safe. An unreadable slot never stops its own
      clear from being attempted (FR-013);
-  4. the plan changed between deciding and dispatching the operation (the
-     next refresh decides again).
+  4. the plan changed between deciding and dispatching the operation, or
+     another operation on the same slot is still in flight (the operation
+     waits for it, then the plan and slot are checked again).
 
   Disagreement between RC's persisted records and a fresh read MUST NOT be
   a ground for refusal.
@@ -379,12 +391,16 @@ linked entry, with no name-derived entity IDs anywhere in the integration.
 - **FR-010**: A stale slot MUST be cleared on the refresh that finds it
   stale, whatever code records, seen flags, pending-operation markers,
   holds, adoption state or persisted identity exist for it. Only permitted
-  grounds 1 and 3 MAY stop the clear.
+  grounds 1, 3 and 4 MAY stop or delay the clear; under ground 4 the slot's
+  staleness is decided again against the new plan.
 - **FR-011**: A slot pending clear whose recorded identity is a current
   stay that the current plan selects for this same slot MUST be resolved by
   restoring that stay's code, not left blocked. If the plan places that
-  stay elsewhere, or nowhere, the slot is stale and FR-010 clears it; the
-  recorded identity decides nothing else.
+  stay in another slot, this slot is cleared once the stay's code is
+  confirmed in its planned slot. If the stay is no longer current, FR-010
+  clears the slot. The recorded identity alone never decides that a slot
+  holding another current stay's code is stale; the fresh read and
+  FR-023 do.
 - **FR-012**: A clear the lock does not confirm MUST be retried on every
   later refresh, escalating through the available clear steps (reset, then
   clearing name and PIN directly), until a read shows the slot empty. A
@@ -423,7 +439,10 @@ linked entry, with no name-derived entity IDs anywhere in the integration.
 - **FR-023**: A slot already holding an eligible guest's own code (the code
   issued to, adopted for or carried by that reservation) MUST be matched to
   that guest before any name, identity or date heuristic, and that code
-  MUST NOT be written into a second managed slot (#1044). A code reserved
+  MUST NOT be written into a second managed slot (#1044). The only
+  exception is a copy left in the guest's previous slot while that slot's
+  clear is still pending (for example it is unreadable); that copy is not a
+  second assignment and is removed by FR-012 and FR-013. A code reserved
   under FR-014 for another holder MUST NOT be issued to a new guest.
 - **FR-024**: A pending-operation marker that no in-flight operation backs
   MUST be resolved from the fresh read within the refresh that finds it. No
@@ -445,15 +464,18 @@ linked entry, with no name-derived entity IDs anywhere in the integration.
   or since an entry's lock link changed (or a sibling entry on that lock
   failed setup before reading it), issuance MUST [NEEDS CLARIFICATION:
   wait only for entries on that same lock until the lock's first complete
-  read, accepting that those entries' guests wait, or not wait at all and
-  rely on FR-014 reservations as each slot is read, accepting a small
-  chance that a new guest briefly shares a code with an unread slot?].
+  read (an explicit, bounded exception to P4 for that lock), or not wait
+  at all and rely on FR-014 reservations as each slot is read, accepting
+  that a new code may collide with a code no read has seen yet, which the
+  existing collision handling then resolves?].
   Entries on other locks and lockless entries MUST NOT wait (P4, P6).
   Whatever the choice, the wait MUST end on its own once the lock is read
   and MUST NOT depend on clearing or matching any slot.
 - **FR-032**: A code-record change that fails the registry's consistency
-  check MUST hold back only that record's change. Every other record and
-  entry in the cycle MUST commit. The held change MUST be retried from a
+  check MUST hold back only that record's change, together with any changes
+  that depend on it (for example both records of a forced re-issue), so
+  that dependent changes commit or are held back as one. Every other record
+  and entry in the cycle MUST commit. The held change MUST be retried from a
   fresh read or superseded by it on the next refresh (#1054, #1056, #1059).
 - **FR-033**: Entries without a lock MUST never be gated by registry or lock
   state (P6, #1073).
@@ -462,10 +484,13 @@ linked entry, with no name-derived entity IDs anywhere in the integration.
 
 - **FR-040**: The last read evidence per managed slot (codes seen, which
   slots were unreadable, clears pending) MUST persist across entry reloads
-  and Home Assistant restarts, and MUST be discarded when the entry's lock
-  link or slot range no longer covers it (#1067 item 2).
-- **FR-041**: A current protected stay's code MUST carry across lock-link
-  switches as delivered in #1075.
+  and Home Assistant restarts (#1067 item 2). When the entry's lock link or
+  slot range changes, evidence for slots no longer covered is released
+  only as the lock-switch release rules already release those slots; a
+  reload alone never drops a code reservation.
+- **FR-041**: A current protected stay's code MUST carry across a switch to
+  lockless and a later lock add, as delivered in #1075. Direct lock-to-lock
+  switches keep their current behaviour.
 - **FR-042**: Nothing in this feature MAY rotate, re-issue or clear a code
   that a current stay is using, except through FR-025 at the operator's
   request.
@@ -486,7 +511,9 @@ linked entry, with no name-derived entity IDs anywhere in the integration.
   entry, the slot and the resolution, and never a guest or a code. The
   Repair MUST be removed once the refusal resolves. Any other refusal MUST
   be logged as a warning (FR-054) and shown in diagnostics (FR-052), and
-  MUST raise the Repair once its guest becomes due.
+  MUST raise the Repair once its guest becomes due. A stale slot whose
+  clear is dispatched but stays unconfirmed counts as refused for this
+  rule, and its Repair is removed once a read confirms the clear.
 - **FR-054**: Each refusal MUST be logged once per slot, operation and kind
   change, not on every refresh.
 
@@ -583,7 +610,8 @@ relocation refusals separately from the release proofs they feed).
   guest has their code on the lock within one refresh, unless the lock
   rejects the write or a permitted ground applies.
 - **SC-004**: With one uncertain or uncleared slot, or one failing record
-  change, 0 codes are withheld from other slots or other entries.
+  change, 0 codes are withheld from other slots or other entries, apart
+  from changes that depend on the failing one (FR-032).
 - **SC-005**: No refusal affecting a due guest or a stale slot applies for
   more than two consecutive refreshes without a Repair; every other refusal
   is visible in the log and diagnostics from its first refresh. 0 refusals
@@ -688,9 +716,9 @@ Keymaster override setup in the coordinator setup shell.
   condition, given a readable lock that accepts the operation.
 - The existing two-refresh Repair threshold stays the threshold for
   FR-053.
-- A duplicate copy of a guest's code in a stale slot for up to one refresh
-  is acceptable; it opens the door only for the same code's holder and is
-  cleared by FR-010.
+- A copy of a guest's own code left in its previous slot while that
+  slot's clear is pending is acceptable (FR-023); it opens the door only
+  for the same guest and is cleared by FR-012 and FR-013.
 - Baselines for SC-006 and SC-007 are measured on main at `d6a5aa4`
   (the write and clear catalog lists 29 kinds; the Appendix A modules total
   about 6,300 lines).
@@ -704,3 +732,4 @@ Keymaster override setup in the coordinator setup shell.
 - Changes to code generation, slot planning order, or check-in tracking,
   except where FR-023 requires matching by held code.
 - Lock backends other than Keymaster.
+- Code continuity for a direct switch from one lock to another (FR-041).
