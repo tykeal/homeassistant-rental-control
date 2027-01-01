@@ -69,6 +69,23 @@ from them, and any rule that conflicts with them is a defect.
   and a later lock add; a direct switch from one lock to another is out of
   scope here.
 
+## Clarifications
+
+### Session 2027-01-01
+
+- Q: Should entries on a lock not yet read since registry loss or a
+  lock-link change wait for that lock's first read? → A: No. They issue
+  immediately; collisions with unseen codes are resolved by the existing
+  duplicate-code handling after the first read (FR-031).
+- Q: At full capacity, who yields when a current stay's working code is
+  kept? → A: Confirmed: the latest-starting upcoming stay overflows until
+  a slot frees (FR-011).
+- Q: May a storage failure block a write? → A: Confirmed: never; the
+  restart guarantee assumes writable storage (FR-032, SC-008).
+- Q: When do reservations for slots no longer covered end? → A:
+  Confirmed: once a read shows the code absent or no entry's managed range
+  on that lock covers the slot (FR-040).
+
 ## Definitions
 
 - **Managed slot**: a Keymaster code slot inside an entry's configured
@@ -488,17 +505,13 @@ linked entry, with no name-derived entity IDs anywhere in the integration.
   other slot of the entry or for any other entry.
 - **FR-031**: When a lock has never been read since the registry was lost
   or since an entry's lock link changed (or a sibling entry on that lock
-  failed setup before reading it), issuance MUST [NEEDS CLARIFICATION:
-  wait only for entries on that same lock until the lock's first complete
-  read (an explicit, bounded exception to P4 for that lock), or not wait
-  at all and rely on FR-014 reservations as each slot is read, accepting
-  that a new code may collide with a code no read has seen yet, which the
-  existing collision handling then resolves?].
-  Entries on other locks and lockless entries MUST NOT wait (P4, P6).
-  Whatever the choice, the wait MUST end on its own once the lock is read
-  and MUST NOT depend on clearing or matching any slot. If the wait is
-  chosen, the catalog MUST list it as the one bounded exception to the
-  FR-003 grounds.
+  failed setup before reading it), issuance MUST NOT wait for that lock's
+  first read, on that lock or any other, and lockless entries are never
+  affected (P4, P6). Codes are issued immediately and FR-014 reservations
+  apply as each slot is read. A new code that collides with a code no read
+  has seen yet is resolved by the existing duplicate-code handling after
+  the first read. This adds no exception to the FR-003 grounds
+  (maintainer decision, see [Clarifications](#clarifications)).
 - **FR-032**: A code-record change that fails the registry's consistency
   check MUST hold back only that record's change, together with any changes
   that depend on it (for example both records of a forced re-issue), so
@@ -636,7 +649,7 @@ but MUST keep them separate.
 |-------|-------|--------------|-----------|
 | 1. Clears always land | Stale clear unconditional, retry with escalation (also when unreadable), read-back reservation, stale copy of a live code, read-back-only confirmation | FR-010 to FR-016 | #1042, #1049, #1059, #1066 |
 | 2. Persist read evidence | Reserved codes and pending clears survive reload and restart | FR-040 | #1067 item 2 |
-| 3. Isolate uncertainty | Unreadable slot, uncleared slot and first-read waits affect only their own scope | FR-030, FR-031, FR-033 | #1054, #1066 |
+| 3. Isolate uncertainty | Unreadable and uncleared slots affect only their own scope; no first-read wait | FR-030, FR-031, FR-033 | #1054, #1066 |
 | 4. Fresh read decides writes | Remove bookkeeping refusals on relocation and writes; fold the fallback path into the single decision | FR-020 to FR-023 | #1034, #1036, #1039, #1044, #1046 |
 | 5. Markers and registry scope | Unbacked pending markers resolve; registry check failures scope to one record; requests never dropped | FR-024 to FR-026, FR-032 | #1038, #1054, #1056, #1059 |
 | 6. Refusal catalog | Catalog, diagnostics, Repairs, docs | FR-050 to FR-054 | all |
@@ -694,8 +707,8 @@ defaults the plan may revise, with justification.
 
 | Kind | Guards against | Seen | Blocked in production | Proposed |
 |------|----------------|------|-----------------------|----------|
-| `adoption_pending` | Issuing a code that may sit on an unread lock | After registry loss or link change | #1038, #1054, #1066 | Simplify (FR-030, FR-031) |
-| `adoption_barrier` | Issuing before a re-linked lock is read | After link change | None reported | Simplify into FR-031 |
+| `adoption_pending` | Issuing a code that may sit on an unread lock | After registry loss or link change | #1038, #1054, #1066 | Remove; per-slot reservation only (FR-030, FR-031) |
+| `adoption_barrier` | Issuing before a re-linked lock is read | After link change | None reported | Remove (FR-031) |
 | `adoption_conflict` | Two entries recording the same code | Rare, manual copying | None reported | Simplify: reserve for both, block nothing else |
 | `target_fenced` | Writing over an operation in flight | Only as leftover markers | #1036, #1038 | Simplify (FR-024) |
 | `target_claimed` | Writing a slot another record claims | Only as stale records | #1036, #1038, #1046 | Remove (FR-021) |
@@ -737,7 +750,7 @@ defaults the plan may revise, with justification.
 |------|----------------|------|-----------------------|----------|
 | Adoption gate on unreadable slot | Issuing a code hidden in an unreadable slot | Yes | #1066 | Simplify to that slot (FR-030) |
 | Adoption gate on unmatched code | Issuing over an unknown code | Yes | #1066 | Removed in #1067; keep removed |
-| Lock hold for unread sibling | Issuing while a sibling never read its lock | Setup failures | None reported | Per FR-031 |
+| Lock hold for unread sibling | Issuing while a sibling never read its lock | Setup failures | None reported | Remove (FR-031) |
 | `protective_unknown` cycle withhold | Committing unprovable registry changes | Yes | #1038, #1054, #1056 | Simplify to one record (FR-032) |
 | `snapshot_transition_invalid`, `owner_transition_*` | Invalid record moves in a snapshot | Yes | #1056, #1059 | Simplify to one record (FR-032) |
 | Release guard: `unverifiable_original_keymaster`, `unverifiable_lock` | Releasing a record without proof of its lock | Yes | #1042, #1059 | Simplify: fresh read decides (FR-021) |

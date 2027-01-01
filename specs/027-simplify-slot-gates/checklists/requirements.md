@@ -20,7 +20,7 @@ SPDX-License-Identifier: Apache-2.0
 
 ## Requirement Completeness
 
-- [ ] No [NEEDS CLARIFICATION] markers remain
+- [x] No [NEEDS CLARIFICATION] markers remain
 - [x] Requirements are testable and unambiguous
 - [x] Success criteria are measurable
 - [x] Success criteria are technology-agnostic (no implementation details)
@@ -38,10 +38,10 @@ SPDX-License-Identifier: Apache-2.0
 
 ## Notes
 
-- One `[NEEDS CLARIFICATION]` marker remains for the maintainer: FR-031
-  (whether entries on a lock that has not been read since registry loss or
-  a lock-link change wait for its first read). Resolve it with
-  `/speckit.clarify` before `/speckit.plan`. The policy already answered
+- The maintainer resolved FR-031 (no first-read wait; collisions are
+  handled by the existing duplicate-code handling) and confirmed the
+  capacity overflow, storage-failure and reservation-retirement decisions;
+  see the spec's Clarifications section. The policy already answered
   the legacy Keymaster question (FR-015).
 - Refusal kind identifiers (for example `target_fenced`) appear because
   operators see them in logs, diagnostics and Repairs, and the incidents
