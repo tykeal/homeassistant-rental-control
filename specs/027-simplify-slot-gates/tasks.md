@@ -42,9 +42,8 @@ infrastructure or delivery steps.
 ## Conventions for every PR group
 
 - **Branch and worktree**: each PR gets its own branch from fresh `main`
-  after the previous PR in the order merges, in a worktree under
-  `/home/tykeal/repos/personal/homeassistant/worktrees/rental-control/`
-  (AGENTS.md "Git Worktrees"). Example branch name:
+  after the previous PR in the order merges, in a worktree under the
+  sibling `worktrees/` directory as AGENTS.md "Git Worktrees" describes. Example branch name:
   `027-1a-retry-pending-clears`.
 - **Tests first**: write the group's tests before its implementation. New
   behaviour tests must fail on the branch before the implementation and
@@ -847,8 +846,9 @@ W26. **Requirements**: FR-020, FR-021, FR-022. **Incidents**: #1034,
   `custom_components/rental_control/keymaster_owner_relocation_evidence.py`
   reduce `evaluate_relocation` to the ground 3 checks and the target
   observation; delete the owner, claim, source, slot and safety refusals
-  W07, W09 to W14, W16, W17, W19, W20, W22 and W24 (keep W15 for PR 5e);
-  an unreadable other slot only keeps its last-read code reserved (W20).
+  W07, W09 to W14, W16, W17, W19, W22 and W24 (keep W15 for PR 5e).
+  Simplify W20: remove its `slots_unreadable` refusal but keep the
+  unreadable slot's last-read code reserved (FR-014, FR-030).
 - [ ] T121 [US2] In `custom_components/rental_control/keymaster_owner_relocation.py`
   remove `relocation_evidence_failed` (W25) and `relocation_commit_refused`
   (W26); a commit failure is logged and the write proceeds, with the
