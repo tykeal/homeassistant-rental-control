@@ -259,6 +259,12 @@ PR splits into further Phase 2 PRs (FR-082).
     cache, and a same-lock confirm re-keys the entry's section with it.
   - Removing an entry moves its section's codes to `retained` and drops
     its pending clears.
+  - Add `_retained_reads` and the collision reports to
+    `registry_mutation._PROJECTED_FIELDS`, so staged cycles clone them
+    and publish them only after an acknowledged commit; a staged change
+    queues the Store save with `after_commit`, and the save serialises
+    only live state. `_in_flight` (PR 5d) stays live-only (data-model.md,
+    Staged cycles).
   - Apply the retirement rules: a read of the same lock by any entry
     ends a retained code, and a reservation outside every managed range
     is dropped (R0). The range check reads every configured entry's
@@ -494,6 +500,9 @@ merges before 5c; the labels keep their numbering.
   - End the item at the first read of its own lock and slot taken after
     `settled_at`. No other read ends it. Once settled, it is also
     dropped when no managed range on its lock covers its slot (R0).
+  - Keep `_in_flight` live only, outside `_PROJECTED_FIELDS`, so a
+    staged publish never overwrites a dispatch or settle; a staged
+    cycle ends an item through `after_commit`.
   - Persist it in the evidence Store's `in_flight` list. Unloading or
     removing the entry that wrote it keeps it, because that Store
     belongs to no entry.

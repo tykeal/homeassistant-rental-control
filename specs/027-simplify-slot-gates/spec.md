@@ -545,8 +545,10 @@ linked entry, with no name-derived entity IDs anywhere in the integration.
   reserved in shared state that every entry's allocation honours, so a
   concurrent cycle cannot issue it elsewhere; the reservation ends only
   when a read taken after the write has settled (acknowledged or failed)
-  records the code or shows it absent (FR-014). The
-  reservation is also persisted (FR-040); after a restart, the startup
+  records the code or shows it absent (FR-014), or, once settled, when
+  no configured entry's managed range on that lock covers the slot
+  (the R0 reserve-drop rule). The reservation is also persisted
+  (FR-040); after a restart, the startup
   read of the lock reserves the code under FR-014. A storage failure is
   not a refusal ground: it never withholds the write and is reported in
   diagnostics. If storage failed and the slot is also unreadable after a

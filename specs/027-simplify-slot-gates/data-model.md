@@ -142,6 +142,23 @@ only reported (R0).
   write (R0). After a restart with lost evidence, the startup read
   reserves codes again (FR-014). Codes that no read has seen are handled
   by the FR-031 comparison.
+- **Staged cycles.** `_retained_reads` and the collision reports join
+  `_read_locks` in `registry_mutation._PROJECTED_FIELDS`. Like
+  `_read_locks`, they change only in a read, a re-issue or entry removal,
+  which run on a staged allocator when the registry is protected, so
+  `clone_allocator` deep-copies them and `_publish_staged_state` copies
+  them back only once the commit is acknowledged; a discarded staged
+  allocator leaves them unchanged. `_in_flight` is not projected: a
+  dispatch adds an item and a settle sets `settled_at` on the live
+  allocator under `_lock`, outside any staged operation, and a wholesale
+  publish would overwrite those. The staged clone shares the live
+  `_in_flight` map, so a staged `select_code` honours every live
+  reservation, but a staged operation never changes it: it queues the
+  end of an item (a read or rule 2) with `after_commit`, and that
+  action removes the live item only if it is still there and settled
+  before that read. The Store is saved only from live state: a staged
+  change queues its save with `after_commit`, and a live change saves
+  at once. The delayed save serialises live state when it fires.
 - **Downgrade.** An older release never reads the new Store and leaves
   the file in place. The slot-mappings Store is unchanged, so it loads
   as before. After a later upgrade the file may be stale, so every

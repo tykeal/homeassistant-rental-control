@@ -379,6 +379,11 @@ slot-mappings Store is unchanged (data-model.md, research R5).
   and its declarations in
   `custom_components/rental_control/allocator/allocator_protocol.py` and
   `custom_components/rental_control/allocator/allocator_lifecycle.py`.
+  Add it to `_PROJECTED_FIELDS` in
+  `custom_components/rental_control/allocator/registry_mutation.py`, so
+  `clone_allocator` stages it and `_publish_staged_state` publishes it
+  only after an acknowledged commit; a staged change queues the evidence
+  Store save with `after_commit` (data-model.md, Staged cycles).
 - [ ] T042 [US6] Extend `EventOverrides._pending_clear_slots` in
   `custom_components/rental_control/event_overrides.py` with the
   `identity_key`, `since`, `attempts` and last-read content fields of
@@ -576,7 +581,8 @@ stand. **Depends on**: PR 3a.
   report in `custom_components/rental_control/allocator/code_reuse.py` only
   when an affected stay's code was re-issued or every affected current
   stay has ended, never on a clear or a read (FR-031). A stay of a removed
-  entry counts as ended.
+  entry counts as ended. Stage the reports through
+  `registry_mutation._PROJECTED_FIELDS`, as T041.
 
 ### Status, release note and validation (PR 3b)
 
@@ -1298,7 +1304,9 @@ numbering.
 
 ### Implementation (PR 5d)
 
-- [ ] T177 [US6] Add `_in_flight: dict[str, InFlightWrite]` to
+- [ ] T177 [US6] Add `_in_flight: dict[str, InFlightWrite]` (live only,
+  not in `registry_mutation._PROJECTED_FIELDS`; a staged operation ends
+  an item through `after_commit`, data-model.md Staged cycles) to
   `custom_components/rental_control/allocator/allocator.py` (with its
   protocol and lifecycle declarations), exclude it in `select_code` in
   `custom_components/rental_control/allocator/issuance.py`, and end each
