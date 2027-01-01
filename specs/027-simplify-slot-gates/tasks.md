@@ -1214,7 +1214,8 @@ numbering.
   read after the write settles ends it, a read taken while the write is
   unsettled does not, a failed or raising dispatch settles it, and
   unloading or removing the dispatching entry before the read keeps the
-  code reserved.
+  code reserved; after a restart, the other entry's code stays reserved
+  when the entries set up in either order.
 - [ ] T176 [P] [US6] Extend `tests/unit/test_coordinator_store_sync.py` for
   the `read_evidence.in_flight` list (encoded code, `entry_id`,
   `lock_key`, `slot`, `dispatched_at`; the later `dispatched_at` wins when
@@ -1247,8 +1248,12 @@ numbering.
   `read_evidence.in_flight` in
   `custom_components/rental_control/coordinator_helpers/store_sync.py`, and
   restore them in
-  `custom_components/rental_control/coordinator_helpers/coordinator_store_shell.py`
-  before the entry's first cycle.
+  `custom_components/rental_control/coordinator_helpers/coordinator_store_shell.py`.
+  Because `_in_flight` is global, load the `read_evidence.in_flight` of
+  every configured entry's Store once, in
+  `custom_components/rental_control/allocator/activation.py`
+  (`async_activate_protected_store`), before any entry's first cycle, so
+  setup order cannot let one entry issue another's unsettled code.
 
 ### Status and validation (PR 5d)
 
