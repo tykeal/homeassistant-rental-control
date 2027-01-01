@@ -399,14 +399,14 @@ linked entry, with no name-derived entity IDs anywhere in the integration.
   staleness is decided again against the new plan.
 - **FR-011**: A slot pending clear MUST be judged by its fresh read, not
   by its recorded identity alone. If the read shows the code of an
-  eligible (current or upcoming) stay that is not confirmed, with that
-  stay's access window, in the one slot the plan selects for it, the plan
-  MUST select this slot for that stay (cancelling the clear and updating
-  it in place) instead of relocating it, so an eligible stay's only
-  working code is never cleared. Each stay keeps exactly one selected
-  slot. Otherwise, including when the read shows an ended guest's code or
-  the stay's code is confirmed in its selected slot, FR-010 clears the
-  slot without waiting on any other slot. If the slot is unreadable,
+  eligible (current or upcoming) stay and no different slot is confirmed
+  holding that code as the stay's selected slot, the plan MUST select this
+  slot for that stay (cancelling the clear and updating it in place, even
+  if its dates are outdated) instead of relocating it, so an eligible
+  stay's only working code is never cleared. Each stay keeps exactly one
+  selected slot. Otherwise, including when the read shows an ended guest's
+  code or the stay's code is confirmed in a different selected slot,
+  FR-010 clears the slot without waiting on any other slot. If the slot is unreadable,
   FR-013 applies.
 - **FR-012**: A clear the lock does not confirm MUST be retried on every
   later refresh, escalating through the available clear steps (reset, then
@@ -492,10 +492,13 @@ linked entry, with no name-derived entity IDs anywhere in the integration.
   not a refusal ground: it MUST NOT by itself delay or withhold a lock write
   or clear that FR-003 permits, and the record is rebuilt from the read-back
   of that write. Before such a write is dispatched, its code MUST be
-  reserved in persisted state that every entry's allocation honours, so a
-  restart or a concurrent cycle cannot issue it elsewhere; the reservation
-  ends only when a read records the code or shows it absent (FR-014,
-  FR-040). The held change MUST be retried from a fresh read or
+  reserved in shared state that every entry's allocation honours, so a
+  concurrent cycle cannot issue it elsewhere; the reservation ends only
+  when a read records the code or shows it absent (FR-014). The
+  reservation is also persisted (FR-040); after a restart, the startup
+  read of the lock reserves the code under FR-014. A storage failure is
+  not a refusal ground: it never withholds the write and is reported in
+  diagnostics. The held change MUST be retried from a fresh read or
   superseded by it on the next refresh (#1054, #1056, #1059).
 - **FR-033**: Entries without a lock MUST never be gated by registry or lock
   state (P6, #1073).
