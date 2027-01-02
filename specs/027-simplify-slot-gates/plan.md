@@ -275,11 +275,16 @@ PR splits into further Phase 2 PRs (FR-082).
     the setup apply and the in-place re-apply hold `_mutation_lock`, so
     no staged cycle publishes older maps over them, and a retained code
     that another entry's read ends is also ended in the mirror's
-    section.
+    section. Rules 1 and 2 reconcile every waiting mirror section even
+    when no retained item remains; a staged cycle queues those mirror
+    edits with `after_commit`, since `clone_allocator` shares the Store.
+    A section keyed by a legacy slug that a committed same-lock confirm
+    explains is re-keyed at load, and rule 2 resolves keys the same way.
   - An in-place range change runs no setup, so after
     `coordinator_config_shell._sync_lock_config` rebuilds
-    `EventOverrides` the entry's evidence and pending clears are
-    re-applied against the new range by the setup rule.
+    `EventOverrides` the entry's evidence is re-applied against the new
+    range by the setup rule, with pending clears taken only from the
+    reconciled mirror section.
   - Add `_retained_reads` and the collision reports to
     `registry_mutation._PROJECTED_FIELDS`, so staged cycles clone them
     and publish them only after an acknowledged commit; a staged change
@@ -334,13 +339,16 @@ purely additive.
   - It applies the three R0 rules before any write of that code. Where
     a code is not yet a current stay's working code, it is regenerated
     through `select_code` with the read code excluded.
-  - It emits the `code_reuse` report, one per slot and reused code
-    with its own `report_id` (diagnostics and one notification per
+  - It emits the `code_reuse` report, one per slot, reused code and
+    set of affected stays, with its own `report_id` (diagnostics, also
+    on every other affected entry, and one notification per
     report, raised once; a staged cycle raises it and
     sets the report's `notified` in `after_commit`).
     `code_reuse.end_resolved_reports` ends a report on an operator
     re-issue, or once its stays are confirmed ended by their own
-    entry's cycle (buffered window passed) or by entry removal; unknown
+    entry's cycle (buffered window passed, matched through
+    `fingerprint_history` so an extension keeps it open) or by entry
+    removal; unknown
     status keeps it open, and registry ownership is not evidence. The report is
     persisted in the evidence Store and
     restored with it, so it survives a restart. It ends only on an

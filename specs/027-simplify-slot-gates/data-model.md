@@ -103,7 +103,15 @@ only reported (R0).
   once, as retained codes under the section's `lock_key`, so an entry
   that sets up late, fails setup or is disabled never leaves its codes
   unreserved during another entry's cycles; rules 1 and 2 apply to them
-  meanwhile. Each entry's section is applied when the entry sets up
+  meanwhile. A section still keyed by a legacy lock slug, because a
+  same-lock confirm committed while its entry was unloaded
+  (`lock_link.slot_cache_confirmed`), is re-keyed there to the
+  confirmed Keymaster ID before its codes are reserved. Rule 2 resolves
+  a retained code's or waiting section's `lock_key` the same way before
+  its range check, and never drops a code whose key it cannot resolve
+  yet because the protected snapshot is not ready, so a sibling that
+  sets up first cannot retire an unloaded entry's code under its old
+  key. Each entry's section is applied when the entry sets up
   (including a reload), from the Store's in-memory mirror, and takes its
   codes back from `_retained_reads`:
   - if the section's `lock_key` is the entry's current lock, or a
@@ -152,10 +160,15 @@ only reported (R0).
   `recovery.needs_readoption` is true (a widened range). Setup, and
   with it the section's apply, does not run. So after
   `_sync_lock_config` the entry's evidence is re-applied with the setup
-  rule above, against the new range. The pending clears the old
-  `EventOverrides` held, and the entry's codes (its `_read_locks` item,
-  or the codes the drop moved to `_retained_reads`), return to the new
-  `EventOverrides` and to `_read_locks` for slots the new range covers.
+  rule above, against the new range. The drop first writes the entry's
+  live state (its `_read_locks` item and its `EventOverrides` pending
+  clears) into its mirror section, so from then on rules 1 and 2
+  reconcile that section. The re-apply restores pending clears only
+  from the reconciled mirror section, never from the old
+  `EventOverrides`, so a clear a sibling's empty read ended in between
+  does not come back. The entry's codes (its `_read_locks` item, or the
+  codes the drop moved to `_retained_reads`) return to `_read_locks`
+  for slots the new range covers.
   The re-apply runs whenever the listener dropped the `_read_locks`
   item or `_sync_lock_config` rebuilt `EventOverrides`.
   Codes of slots outside it move to `_retained_reads`, and their
@@ -195,6 +208,14 @@ only reported (R0).
   before that read. The Store is saved only from live state: a staged
   change queues its save with `after_commit`, and a live change saves
   at once. The delayed save serialises live state when it fires.
+  `clone_allocator` copies the allocator shallowly, so a staged
+  allocator shares the live evidence Store and its mirror. A staged
+  operation therefore never edits the mirror directly: it queues its
+  mirror edits (the reconciliation of waiting sections below, and a
+  removal's section drop) with `after_commit`, ahead of its save.
+  `_publish_after_commit_actions` runs them only after
+  `_publish_staged_state`, so a rejected or discarded commit leaves
+  the mirror unchanged.
 - **Downgrade.** An older release never reads the new Store and leaves
   the file in place. The slot-mappings Store is unchanged, so it loads
   as before. After a later upgrade the file may be stale, so every
@@ -237,8 +258,10 @@ Rules:
   `track_read_lock` in a protected cycle run on a staged allocator, so
   their move follows the staged-cycle rule above: it is published with
   the projected fields, and its save is queued with `after_commit`.
-- A drop leaves the entry's section in the Store's mirror unchanged.
-  Until the section is applied again, a save writes the mirror's copy
+- Before it drops the item, a live drop writes the entry's live state
+  (its `_read_locks` item and pending clears) into its mirror section;
+  it otherwise leaves the section unchanged. Until the section is
+  applied again, a save writes the mirror's copy
   of it, with its pending clears, not the emptied `_read_locks` item:
   for an entry with no `_read_locks` item the mirror's section is its
   live state. A removal then drops the section (see Reloads, link
@@ -249,13 +272,18 @@ Rules:
   takes the slot's code back: `_carried_codes` carries it from
   `_retained_reads` as it does from a prior `_read_locks` item, so the
   section never loses an unreadable slot's code.
-- Rules 1 and 2 keep ending these codes while they are retained. When
-  one ends a retained code, it also removes that code from any entry
-  section in the mirror that holds it for the same `lock_key` and slot
-  and awaits its apply. When the ending read shows the slot empty, it
-  also ends that section's pending clear, since the read is independent
-  of RC's write (FR-012). The apply therefore never restores a code or
-  a clear that another entry's read has already ended.
+- Rules 1 and 2 keep ending these codes while they are retained. They
+  also reconcile every entry section in the mirror that awaits its
+  apply, whether or not a retained item for the slot remains (two
+  entries' sections can hold the same lock and slot, and applying one
+  removes the shared retained item). A readable read of a `lock_key`
+  removes from each such section a code for that slot the read does not
+  show, and when the read shows the slot empty it also ends the
+  section's pending clear, since the read is independent of RC's write
+  (FR-012). Rule 2 removes from such a section any slot no configured
+  entry's range covers. The apply therefore never restores a code or a
+  clear that another entry's read or a range retirement has already
+  ended.
 
 ## In-flight write reservation (FR-032)
 
@@ -352,9 +380,16 @@ Rules:
 A read creates the report. It is kept in memory on the allocator and
 persisted in the shared evidence Store's `collisions` list, so it is not
 rebuilt from reads and outlives the read that found it. One report is
-kept per slot and reused code, so a slot can hold more than one open
-report: a `stale_copy_cleared` report stays open after the slot clears,
-and a later collision in that slot adds a second report.
+kept per slot, reused code and set of affected stays, so a slot can
+hold more than one open report: a `stale_copy_cleared` report stays
+open after the slot clears, and a later collision in that slot adds a
+second report. A collision matches an open report only when the slot,
+the code and every affected current stay are already in it, each stay
+matched through its reservation's `fingerprint_history` so an
+extension or shortening is the same stay (the match also updates the
+stored `identity_key`); one that
+involves a new stay (for example after a PIN override gives a new stay
+the same code) adds its own report and notification.
 
 <!-- markdownlint-disable MD013 -->
 
@@ -375,7 +410,10 @@ and a later collision in that slot adds a second report.
 Rules:
 
 - Each open report appears in its slot's diagnostics (one `code_reuse`
-  cause per report).
+  cause per report). It also appears in the entry diagnostics of every
+  other existing entry that owns one of its stays, with its lock, slot
+  and cause, so removing the reported slot's entry never hides a report
+  another entry's current stay keeps open.
 - Each report raises one persistent notification of its own (FR-031:
   one notification per report), keyed by its `report_id`, so a second
   report on the same slot never replaces the first. The notification
@@ -402,10 +440,14 @@ Rules:
   reuse resolved:
   - the cycle of the stay's own `entry_id`, built from a successful
     calendar refresh, finds the stay's buffered window has passed, or
-    no longer lists the stay and its `ends_at` has passed. That cycle
-    also updates `ends_at` while it lists the stay. `allocator/issuance`
-    runs the check in each entry's cycle after the comparison, for that
-    entry's stays in every open report;
+    no longer lists the stay and its `ends_at` has passed. The stay is
+    first matched through the reservation's `fingerprint_history`, as
+    the existing rematch does, because an extension or shortening
+    changes `identity_key`; a match updates `identity_key` to the
+    current fingerprint. That cycle also updates `ends_at` while it
+    lists the stay, so an extended stay is never taken as unlisted.
+    `allocator/issuance` runs the check in each entry's cycle after the
+    comparison, for that entry's stays in every open report;
   - entry removal (`_mark_entry_removed_unlocked` and
     `_forget_removed_entry_gate`, whether or not the commit succeeds)
     marks every stay of the removed entry ended;

@@ -65,8 +65,10 @@ the cause of each open FR-031 report on the slot, one entry per report
 
 The existing `last_set_refusal`, `last_update_times_refusal` and
 `last_clear_refusal` fields are replaced by these fields. The entry
-section adds `registry_change_held` (a count) and `storage_unavailable`
-(a bool).
+section adds `registry_change_held` (a count), `storage_unavailable`
+(a bool) and, when present, `code_reuse_reports`: a list with the lock,
+slot and cause of each open report on another entry's slot that names
+one of this entry's current stays (no code).
 
 ## Logging (FR-054)
 

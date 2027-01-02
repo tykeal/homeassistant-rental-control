@@ -26,9 +26,9 @@ its implementation, its research R2 status update (FR-062), its reno note
 when users see a change (FR-081) and its validation step. Paths are
 relative to the repository root and were checked against `main` at
 f5f8084; the anchors of T222 to T227 and the reworded T043, T044, T177 and
-T179 were checked at 2de561d, and those of T228 to T231 and the reworded
+T179 were checked at 2de561d, and those of T228 to T232 and the reworded
 T046, T060, T064, T175, T177, T178 and T224 to T227 at 79e23b8. Only the
-files a task creates do not exist yet. Tasks T222 to T231 were appended after
+files a task creates do not exist yet. Tasks T222 to T232 were appended after
 analysis passes; each runs in the position of the group section (tests or
 implementation) it sits in, except T228, which runs before T046 and T224
 (see "Dependencies and execution order").
@@ -373,7 +373,10 @@ slot-mappings Store is unchanged (data-model.md, research R5).
   entry A keeps A's code reserved for a slot entry B covers and drops the
   codes no entry covers; after a restart, B's codes (including one B has
   a pending clear for) stay unissuable to A when A sets up first or B
-  never sets up.
+  never sets up. An entry B whose same-lock confirm committed while it
+  was unloaded keeps its section's codes reserved under the verified
+  Keymaster ID when sibling A sets up and reads first, and rule 2 does
+  not drop them (T044, T045).
 - [ ] T229 [US6] In `tests/integration/test_slot_gate_incidents.py` (after
   T034, same file) add `test_followup_range_widen_pending_clear`: an entry
   has a pending clear on an unreadable slot, and an options change widens
@@ -382,7 +385,9 @@ slot-mappings Store is unchanged (data-model.md, research R5).
   slot's code stays unissuable to another entry on the lock, the next
   read that still finds the slot unreadable keeps the code in the entry's
   evidence section, and the clear is retried on the next refresh (T046,
-  T228).
+  T228). If entry B reads the slot empty between the drop and the
+  re-apply, the re-apply restores neither A's code nor its pending
+  clear.
 - [ ] T230 [US6] In `tests/integration/test_slot_gate_incidents.py` (after
   T229, same file) add `test_followup_reload_window_reservation`: while
   entry A reloads with a pending clear on an unreadable slot, run entry
@@ -395,7 +400,12 @@ slot-mappings Store is unchanged (data-model.md, research R5).
   nor the pending clear, and A's next read finding the slot unreadable
   carries nothing. A protected cycle of B cloned before the drop and
   published after it leaves A's codes reserved, and A's next read of a
-  narrowed range does not drop a code B's range still covers.
+  narrowed range does not drop a code B's range still covers. With
+  sections of A and C both awaiting apply for the same lock and slot,
+  applying C's section and then B's empty read leaves neither A's code
+  nor its pending clear in A's section. A protected read by B that ends
+  A's retained code but whose commit is rejected leaves A's mirror
+  section and pending clear unchanged (T045).
 - [ ] T231 [P] [US6] In `tests/unit/test_allocator_lifecycle_guards.py`
   add the removal cases for `_forget_removed_entry_gate`: removing entry A
   when the protected snapshot is not ready, and when the registry commit
@@ -403,6 +413,16 @@ slot-mappings Store is unchanged (data-model.md, research R5).
   `retained` list, drops A's section and pending clears, keeps a code
   reserved while entry B's range covers its slot, and lets rule 2 drop it
   otherwise (T225, T228).
+- [ ] T232 [P] [US6] In `tests/unit/test_registry_mutation_transitions.py`
+  add the lockless-branch cases of `track_read_lock` (T228): an entry
+  whose `_read_locks` item holds a carried unreadable-slot code runs a
+  cycle whose observation has no lock. On a live cycle the code moves to
+  `_retained_reads` at once and the evidence Store saves; on a protected
+  cycle it reaches the live allocator and the save only after the commit
+  is acknowledged, and a discarded cycle changes no live state. When the
+  same lock is linked again and the slot is still unreadable,
+  `_carried_codes` carries the retained code back into the entry's
+  `_read_locks` item.
 
 ### Implementation (PR 2)
 
@@ -435,7 +455,11 @@ slot-mappings Store is unchanged (data-model.md, research R5).
   before the allocator is published in `hass.data`, so before any entry's
   first cycle. Restore `_retained_reads` there, and reserve every entry
   section's codes at once as retained codes under the section's lock key,
-  so a late, failed or disabled entry's codes stay reserved (SC-008). A
+  so a late, failed or disabled entry's codes stay reserved (SC-008).
+  First re-key a section whose legacy lock slug a committed same-lock
+  confirm explains (`slot_cache_confirmed` in
+  `custom_components/rental_control/coordinator_helpers/lock_link.py`)
+  to the confirmed Keymaster ID. A
   failed or corrupt load is logged, starts empty and never raises.
 - [ ] T045 [US6] Apply the retirement rules: in
   `custom_components/rental_control/allocator/issuance_observation.py`
@@ -444,7 +468,14 @@ slot-mappings Store is unchanged (data-model.md, research R5).
   `custom_components/rental_control/allocator/recovery.py`
   (`unrecorded_lock_codes`) drop a reservation no configured entry's range
   covers, reading every entry's range from merged config data and options,
-  loaded or not (rule 2, R0).
+  loaded or not (rule 2, R0). Rule 2 resolves a legacy lock key through a
+  committed same-lock confirm first, and skips a key it cannot resolve
+  while the protected snapshot is not ready. Both rules also reconcile
+  every mirror section awaiting its apply, whether or not a retained
+  item remains: a readable read removes a code for the slot it does not
+  show and, when it shows the slot empty, ends the section's pending
+  clear; rule 2 removes slots no range covers. A staged cycle queues
+  these mirror edits with `after_commit` (data-model.md, Staged cycles).
 - [ ] T046 [US6] On a lock-link or range change in
   `custom_components/rental_control/coordinator_helpers/coordinator_config_shell.py`,
   release owner and link bookkeeping as today, and move codes for slots the
@@ -452,11 +483,13 @@ slot-mappings Store is unchanged (data-model.md, research R5).
   `retained` list (FR-040). Never read the old lock and never wait for it.
   An in-place range change runs no setup, so T224 never runs for it:
   after `_sync_lock_config` rebuilds `EventOverrides`, re-apply the
-  entry's evidence against the new range with T224's rule, carrying the
-  old `EventOverrides`' pending clears and the entry's codes (its
-  `_read_locks` item, or the codes the drop in `async_register_entry`
-  moved to `_retained_reads`, T228) back for the slots the new range
-  covers (data-model.md, In-place config change). Re-apply whenever the
+  entry's evidence against the new range with T224's rule. Restore
+  pending clears only from the entry's reconciled mirror section (the
+  drop wrote the live clears there first, T228), never from the old
+  `EventOverrides`, and carry the entry's codes (its `_read_locks` item,
+  or the codes the drop in `async_register_entry` moved to
+  `_retained_reads`) back for the slots the new range covers
+  (data-model.md, In-place config change). Re-apply whenever the
   update listener dropped the `_read_locks` item or `_sync_lock_config`
   rebuilt `EventOverrides`, holding `allocator._mutation_lock` before
   `_lock` so a protected cycle cloned earlier cannot publish over it.
@@ -518,12 +551,13 @@ slot-mappings Store is unchanged (data-model.md, research R5).
   `custom_components/rental_control/allocator/allocator_lifecycle.py`;
   and the lockless branch of `track_read_lock` in
   `custom_components/rental_control/allocator/issuance_observation.py`.
-  A drop leaves the entry's section in the evidence Store's mirror
-  unchanged until T224 or T046 applies it again, or removal (T225) drops
-  it. In `_carried_codes`, also carry an unreadable slot's code back from
-  `_retained_reads` on the same lock key. A live move saves the evidence
-  Store at once; a staged one queues its save with `after_commit`
-  (data-model.md, Staged cycles).
+  A live drop first writes the entry's live state (its `_read_locks`
+  item and `EventOverrides` pending clears) into its mirror section, and
+  otherwise leaves the section unchanged until T224 or T046 applies it
+  again, or removal (T225) drops it. In `_carried_codes`, also carry an
+  unreadable slot's code back from `_retained_reads` on the same lock
+  key. A live move saves the evidence Store at once; a staged one queues
+  its save with `after_commit` (data-model.md, Staged cycles).
 
 ### Status, release note and validation (PR 2)
 
@@ -617,7 +651,12 @@ stand. **Depends on**: PR 3a.
   per slot and reused code, so a second collision in a slot whose
   `stale_copy_cleared` report is still open adds a second report with
   its own `report_id` and notification and replaces neither, and that
-  slot's diagnostics row lists both causes in `code_reuse`; each
+  slot's diagnostics row lists both causes in `code_reuse`; a later
+  `both_current` collision on the same slot and code that involves a new
+  stay adds its own report rather than reusing the open one, while an
+  extended stay (new `identity_key`, old one in `fingerprint_history`)
+  found again in the same cycle adds no second report or notification;
+  each
   report raises one notification shown once (on a staged
   cycle only after the commit, with `notified` set then), names its slot
   and never codes or guests, and ends only when an operator re-issue resolves
@@ -640,7 +679,9 @@ stand. **Depends on**: PR 3a.
   through
   `_forget_removed_entry_gate` (snapshot not ready, or the commit
   fails); a report that also names another entry's current stay stays
-  open.
+  open and still shows in that entry's `code_reuse_reports` diagnostics
+  with its lock, slot and cause. An extended stay (its `identity_key`
+  changes) keeps the report open past its old `ends_at`.
 
 ### Implementation (PR 3b)
 
@@ -648,7 +689,8 @@ stand. **Depends on**: PR 3a.
   (SPDX header): after each read, intersect the lock's read codes with the
   registry's issued codes, independently of owners and aliases, and apply
   the three R0 rules before any write of a colliding code is dispatched;
-  keep a collision report per slot and reused code with the fields and
+  keep a collision report per slot, reused code and set of affected stays
+  (stays matched through `fingerprint_history`) with the fields and
   lifetime of data-model.md. It adds no refusal kind (FR-004).
 - [ ] T063 [US3] Call it from `custom_components/rental_control/allocator/issuance.py`
   after `track_read_lock`, and regenerate a code that is not yet a current
@@ -660,12 +702,14 @@ stand. **Depends on**: PR 3a.
   once-per-announcement pattern of
   `custom_components/rental_control/allocator/conflict_notices.py`, and add
   the optional `code_reuse` list (one cause per open report) to the slot
-  rows in
+  rows, and the entry-level `code_reuse_reports` list to every other
+  existing entry that owns an affected stay, in
   `custom_components/rental_control/coordinator_helpers/slot_write_diagnostics.py`.
 - [ ] T227 [US3] Persist the collision reports in the evidence Store's
   `collisions` list (`custom_components/rental_control/allocator/evidence_store.py`,
   code encoded with the Store salt, with `report_id`, `entry_id`,
-  `stays` and `notified`; one report per slot and reused code), restore
+  `stays` and `notified`; one report per slot, reused code and set of
+  affected stays), restore
   them with the Store in `async_get_or_create_allocator` in
   `custom_components/rental_control/allocator/singleton.py`, and end a
   report in `end_resolved_reports` in
@@ -675,7 +719,9 @@ stand. **Depends on**: PR 3a.
   registry ownership as evidence. Mark a stay ended only from the cycle
   of its own entry with a successful calendar refresh (its buffered
   window has passed, or it is no longer listed and its `ends_at` has
-  passed), run from `custom_components/rental_control/allocator/issuance.py`
+  passed, matching the stay through the reservation's
+  `fingerprint_history` first and updating its `identity_key` and
+  `ends_at`), run from `custom_components/rental_control/allocator/issuance.py`
   after each cycle's comparison (T063), or from both removal paths,
   `_mark_entry_removed_unlocked` and `_forget_removed_entry_gate` in
   `custom_components/rental_control/allocator/allocator_lifecycle.py`
@@ -1754,7 +1800,7 @@ constants, and T002 then extends it. **Release note**: none (FR-072).
 ## Parallel examples
 
 - PR 1a: T006 and T007 (after T002 to T005, which share one file).
-- PR 2: T037, T038, T039, T040 and T231; then T049 with the
+- PR 2: T037, T038, T039, T040, T231 and T232; then T049 with the
   implementation.
 - PR 3c: T070, T071, T072 and T073.
 - PR 4f: T127 and T128.
@@ -1784,7 +1830,7 @@ constants, and T002 then extends it. **Release note**: none (FR-072).
 | US3 (uncertainty stays isolated) | T051-T055, T059-T064, T068-T077, T082-T084, T088-T093, T159-T163, T167-T171, T226, T227 |
 | US4 (protection stays) | T005, T036, T126-T132 |
 | US5 (small documented refusal set) | T190-T196, T201-T208 |
-| US6 (evidence survives reload) | T034, T035, T037-T039, T041-T047, T175-T179, T222-T225, T228-T231 |
+| US6 (evidence survives reload) | T034, T035, T037-T039, T041-T047, T175-T179, T222-T225, T228-T232 |
 | US7 (no name-based addressing) | T212-T217 |
 
 ## Requirement coverage
@@ -1813,7 +1859,7 @@ constants, and T002 then extends it. **Release note**: none (FR-072).
 | FR-031 | T059-T064, T068, T070-T076, T082-T084, T088-T093, T226, T227 |
 | FR-032 | T035, T047, T159-T163, T167-T171, T175-T179 |
 | FR-033 | T059, T069, T074 |
-| FR-040 | T034, T036, T041-T046, T222-T225, T228-T231 |
+| FR-040 | T034, T036, T041-T046, T222-T225, T228-T232 |
 | FR-041 | T036 |
 | FR-042 | T002, T006, T010, T015, T059, T128, T132 |
 | FR-050 | T190, T194 |
@@ -1837,7 +1883,7 @@ constants, and T002 then extends it. **Release note**: none (FR-072).
 | SC-005 | T191, T192, T201 |
 | SC-006 | T190 |
 | SC-007 | T197, T220 |
-| SC-008 | T034, T175, T179, T222, T228-T231 |
+| SC-008 | T034, T175, T179, T222, T228-T232 |
 | SC-009 | T002, T005 |
 | SC-010 | T214 |
 | SC-011 | T221 |
