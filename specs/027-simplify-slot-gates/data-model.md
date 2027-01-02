@@ -9,7 +9,8 @@ This feature bumps no existing schema. It adds:
 
 - one shared Store file, `rental_control.read_evidence`, owned by the
   allocator (research R5);
-- two in-memory structures on the shared allocator.
+- three in-memory structures on the shared allocator:
+  `_retained_reads`, `_in_flight` and the collision reports.
 
 The per-entry slot-mappings Store (`rental_control.slot_mappings.<entry_id>`)
 is unchanged. The feature also removes several structures (see
@@ -24,8 +25,11 @@ The evidence lives in two places:
   slots), plus `EventOverrides._pending_clear_slots`, extended as shown
   below. A new shared map, `DoorCodeAllocator._retained_reads`, keyed
   by `(lock_key, slot)` and not by entry, holds the evidence kept for
-  slots no entry's current link and range cover any more. The evidence
-  Store keeps an in-memory mirror of the payload it saves.
+  slots no entry's current link and range cover any more. It also holds
+  an entry's codes from the moment main drops its `_read_locks` item
+  until its section is applied again (see
+  [Dropping `_read_locks`](#dropping-_read_locks)). The evidence Store
+  keeps an in-memory mirror of the payload it saves.
 - **Persisted**: the shared evidence Store `rental_control.read_evidence`
   (one file for all entries, Store version 1), which is new.
 
@@ -110,6 +114,15 @@ only reported (R0).
     code in it moves to `_retained_reads` under the section's
     `lock_key`, and its pending clears are released, because RC never
     reads or clears a lock that is no longer linked (FR-070).
+
+  Setup applies the section only once. Main also drops the entry's
+  `_read_locks` item on a reload before setup, on an in-place config
+  change and on removal; each of those sites moves the codes to
+  `_retained_reads` instead, and an in-place config change re-applies
+  the section (see
+  [Dropping `_read_locks`](#dropping-_read_locks)). A code is therefore
+  reserved throughout a reload, including the window between the drop
+  and the section's apply.
 - **Slot-cache outcomes never touch evidence.** The slot cache's
   `cache_missing`, `cache_corrupt`, `cache_load_failed` and
   `cache_lock_changed` outcomes, and the `store.async_remove()` in
@@ -128,9 +141,27 @@ only reported (R0).
   `unrecorded_lock_codes` applies rule 2, so a retained code cannot
   outlive every reader of its lock. Unloading an entry changes nothing
   in the Store. Removing an entry moves its section's codes to
-  `retained` and drops the section and its pending clears; rule 2 then
-  drops any code no remaining entry covers. Neither unload nor removal
-  ends an `in_flight` item (see below).
+  `retained` and drops the section and its pending clears, on every
+  removal path, whether or not the registry commit succeeds; rule 2
+  then drops any code no remaining entry covers. Neither unload nor
+  removal ends an `in_flight` item (see below).
+- **In-place config change.** The options listener changes an entry's
+  range without a reload. `coordinator_config_shell._sync_lock_config`
+  then rebuilds `EventOverrides`, which drops its pending clears, and
+  `__init__`'s update listener calls `async_register_entry` when
+  `recovery.needs_readoption` is true (a widened range). Setup, and
+  with it the section's apply, does not run. So after
+  `_sync_lock_config` the entry's evidence is re-applied with the setup
+  rule above, against the new range. The pending clears the old
+  `EventOverrides` held, and the entry's codes (its `_read_locks` item,
+  or the codes the drop moved to `_retained_reads`), return to the new
+  `EventOverrides` and to `_read_locks` for slots the new range covers.
+  The re-apply runs whenever the listener dropped the `_read_locks`
+  item or `_sync_lock_config` rebuilt `EventOverrides`.
+  Codes of slots outside it move to `_retained_reads`, and their
+  pending clears are released. An unreadable slot with a pending clear
+  therefore keeps its code reserved and its clear retried across a
+  range widen (US6).
 - **Ending a pending clear.** `pending_clear` is removed in either case:
   - a read independent of RC's own write shows the slot empty (FR-012);
   - the plan selects the stay whose code the slot shows, so the slot
@@ -144,10 +175,15 @@ only reported (R0).
   by the FR-031 comparison.
 - **Staged cycles.** `_retained_reads` and the collision reports join
   `_read_locks` in `registry_mutation._PROJECTED_FIELDS`. Like
-  `_read_locks`, they change only in a read, a re-issue or entry removal,
-  which run on a staged allocator when the registry is protected, so
-  `clone_allocator` deep-copies them and `_publish_staged_state` copies
-  them back only once the commit is acknowledged; a discarded staged
+  `_read_locks`, they change in a read, a re-issue or entry removal,
+  which run on a staged allocator when the registry is protected. They
+  also change at the three live drop sites (see
+  [Dropping `_read_locks`](#dropping-_read_locks)), which move codes
+  from `_read_locks` to `_retained_reads` in one step under `_lock`, so
+  a staged publish before or after such a move leaves each code in one
+  of the two maps. `clone_allocator` deep-copies them and
+  `_publish_staged_state` copies them back only once the commit is
+  acknowledged; a discarded staged
   allocator leaves them unchanged. `_in_flight` is not projected: a
   dispatch adds an item and a settle sets `settled_at` on the live
   allocator under `_lock`, outside any staged operation, and a wholesale
@@ -164,6 +200,52 @@ only reported (R0).
   as before. After a later upgrade the file may be stale, so every
   restored item is ended or re-judged by the next read (rules 1 and 2,
   FR-011), and stale content never clears an eligible stay's code.
+
+### Dropping `_read_locks`
+
+Main drops an entry's `_read_locks` item at these sites. Each must move
+the item's codes, including those carried for unreadable slots, to
+`_retained_reads` under the lock key the read covered (the section's
+`lock_key`) instead of dropping them:
+
+<!-- markdownlint-disable MD013 -->
+
+| Site | When it runs |
+|------|--------------|
+| `allocator.DoorCodeAllocator.async_register_entry` (`allocator.py`) | Every setup or reload (`__init__.async_setup_entry`, before the coordinator loads its slot store), and an in-place config change when `recovery.needs_readoption` is true (the update listener in `__init__.py`) |
+| `lock_link_transition._Transition.publish_state` | Once a lock-link commit is acknowledged, before the entry reloads |
+| `allocator_lifecycle._forget_removed_entry_gate` | Entry removal when the operation or snapshot is not ready, or the registry commit fails |
+| `allocator_lifecycle._mark_entry_removed_unlocked` | Entry removal that commits |
+| `issuance_observation.track_read_lock` | A cycle whose observation has no lock |
+
+<!-- markdownlint-enable MD013 -->
+
+Rules:
+
+- The move runs where the drop runs today. `async_register_entry`,
+  `publish_state` and `_forget_removed_entry_gate` change the live
+  allocator under `_lock`, so their move is a live change and saves at
+  once. `_mark_entry_removed_unlocked` in a protected removal and
+  `track_read_lock` in a protected cycle run on a staged allocator, so
+  their move follows the staged-cycle rule above: it is published with
+  the projected fields, and its save is queued with `after_commit`.
+- A drop leaves the entry's section in the Store's mirror unchanged.
+  Until the section is applied again, a save writes the mirror's copy
+  of it, with its pending clears, not the emptied `_read_locks` item:
+  for an entry with no `_read_locks` item the mirror's section is its
+  live state. A removal then drops the section (see Reloads, link
+  changes and removal).
+- The codes return to `_read_locks` when the section is applied at
+  setup or re-applied after an in-place config change. A read that
+  finds one of the entry's slots unreadable on the same lock also
+  takes the slot's code back: `_carried_codes` carries it from
+  `_retained_reads` as it does from a prior `_read_locks` item, so the
+  section never loses an unreadable slot's code.
+- Rules 1 and 2 keep ending these codes while they are retained. The
+  section in the mirror is not rewritten meanwhile, so a code rule 1
+  ended can come back into `_read_locks` when the section is applied.
+  That is intended: it over-reserves only until the entry's own next
+  read of the slot, which ends it again.
 
 ## In-flight write reservation (FR-032)
 
@@ -191,11 +273,12 @@ Rules:
   it for every entry.
 - `settled_at` is set in a `finally` around the `async_fire_set_code`
   call, so an acknowledged, failed or raising dispatch all settle it.
-- It ends at the first read of its own `lock_key` that reads its `slot`,
-  taken after `settled_at`. By then, that read has either recorded the
-  code (the evidence rule takes over) or shown it absent. A read of
-  another lock or slot, or a read taken while the write is unsettled,
-  never ends it.
+- It ends at the first readable read of its own `lock_key` and `slot`
+  taken after `settled_at`: a read that either records the code (the
+  evidence rule takes over) or shows it absent. A read that leaves the
+  slot unreadable never ends it, however long after the settle it is
+  taken, and neither does a read of another lock or slot, or a read
+  taken while the write is unsettled.
 - It is added whatever the state of the protected registry snapshot. A
   record change held back by FR-032 never removes it.
 - Unloading or removing the entry that dispatched it does not end it.
@@ -279,8 +362,16 @@ kept per slot.
 Rules:
 
 - The report appears in that slot's diagnostics.
-- It raises one persistent notification per entry, shown once, that
-  names slots and never codes or guests.
+- Each report raises one persistent notification of its own (FR-031:
+  one notification per report), keyed by the report's `entry_id` and
+  `slot`, that names the slot and never codes or guests. It is shown
+  once: it is raised only while `notified` is false, and `notified` is
+  set true when it is raised. On a staged cycle the report is new on
+  the staged allocator, so the notification and the `notified` flag
+  are queued together with `after_commit`: the action raises the
+  notification and sets `notified` on the live report only once the
+  commit is acknowledged. A live cycle does both at once. Either way
+  setting `notified` saves the evidence Store.
 - It ends only when the reuse is resolved by an operator re-issue (an
   affected stay no longer holds the reported `code` because it was
   re-issued) or when every affected current stay has ended (FR-031).
@@ -289,8 +380,18 @@ Rules:
   ends it.
 - A restart restores it in `async_get_or_create_allocator` with the rest
   of the Store. Diagnostics show it again, and `notified` keeps the
-  notification from being shown twice. Its end is checked against the
-  stays on every refresh. A stay of a removed entry counts as ended.
+  notification from being shown twice. Its end is checked by
+  `code_reuse.end_resolved_reports`, which `allocator/issuance` runs
+  over every open report, whichever entry it names, after the
+  comparison in each entry's cycle, and which entry removal runs too
+  (`_mark_entry_removed_unlocked` and `_forget_removed_entry_gate`,
+  which pass it the removed entry's ID). A stay has ended when no
+  registry owner with the stay's `identity_key` remains whose
+  `entry_id` is a configured entry other than the one being removed,
+  and it was re-issued when its record's code is no longer the reported
+  `code`. A stay of a removed entry therefore counts as ended, even
+  while the release guard keeps its owner or the removal's commit
+  fails.
 - The regenerate rule is not reported. It is ordinary code generation.
 
 ## Removed state
