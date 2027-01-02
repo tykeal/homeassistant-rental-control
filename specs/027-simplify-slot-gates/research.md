@@ -376,9 +376,22 @@ only the retiring entry's. Details are in [data-model.md](data-model.md).
   slot cache on `cache_lock_changed`, `cache_corrupt` and
   `cache_load_failed`. The evidence is applied by lock key, independently
   of that outcome.
+- *Reload or in-place config change*: main drops the entry's
+  `_read_locks` item in `allocator.async_register_entry` (every setup or
+  reload, and an in-place change when `recovery.needs_readoption` is
+  true) and in `lock_link_transition._Transition.publish_state`. Each
+  drop, like those on removal below and the lockless branch of
+  `track_read_lock`, moves the codes to `_retained_reads` instead, so no
+  window between the drop and the section's apply leaves them
+  unreserved. An in-place range change runs no setup, so the entry's
+  evidence and pending clears are re-applied against the new range
+  after `_sync_lock_config` rebuilds `EventOverrides`. Details are in
+  data-model.md, Dropping `_read_locks`.
 - *Unload or removal*: the Store belongs to no entry. Removal moves the
-  entry's codes to `retained`, where rule 2 drops any code no remaining
-  entry covers. In-flight reservations stay until their read, or until
+  entry's codes to `retained` on every removal path, including
+  `allocator_lifecycle._forget_removed_entry_gate` when the snapshot is
+  not ready or the commit fails, and rule 2 drops any code no remaining
+  entry covers. In-flight reservations stay until a readable read, or until
   rule 2 finds their slot outside every managed range (R0).
 - *Evidence Store load failure or corruption*: logged and reported as
   `storage_unavailable`, and the Store starts empty. The startup read
@@ -498,9 +511,11 @@ would keep the refusal kinds alive (FR-061).
 - **Shared in-flight reservations.** Before a write is dispatched, its
   code is added to a shared in-flight reservation on the allocator,
   which every allocation honours (`select_code` exclusion). It is also
-  persisted with the read evidence (R5). The first read of its lock and
-  slot taken after the write settles (acknowledged, failed or raised)
-  ends the reservation, and so does rule 2 once it is settled: no
+  persisted with the read evidence (R5). The first readable read of its
+  lock and slot (one that records the code or shows it absent) taken
+  after the write settles (acknowledged, failed or raised) ends the
+  reservation; a read that leaves the slot unreadable does not. Rule 2
+  also ends it once it is settled: no
   managed range on its lock covers its slot (R0). Unloading or removing
   the entry that wrote it does not.
 - **Re-issue requests are never dropped.** They are retained across

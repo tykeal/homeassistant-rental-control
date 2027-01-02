@@ -258,7 +258,37 @@ PR splits into further Phase 2 PRs (FR-082).
   - `lock_link.async_rebind_slot_cache` keeps removing only the slot
     cache, and a same-lock confirm re-keys the entry's section with it.
   - Removing an entry moves its section's codes to `retained` and drops
-    its pending clears.
+    its pending clears, on every removal path, including a failed
+    commit or a snapshot that is not ready.
+  - Every site that drops an entry's `_read_locks` item moves its codes
+    to `_retained_reads` instead (data-model.md, Dropping
+    `_read_locks`): `allocator.async_register_entry` (every setup or
+    reload, and an in-place config change when
+    `recovery.needs_readoption` is true),
+    `lock_link_transition._Transition.publish_state`,
+    `allocator_lifecycle._forget_removed_entry_gate`,
+    `_mark_entry_removed_unlocked` and the lockless branch of
+    `track_read_lock`. Unload, a live drop and an `EventOverrides`
+    rebuild capture the entry's live state (codes and pending clears)
+    into its mirror section once; startup marks every loaded section
+    the same way. The section is then left unchanged except by rules 1
+    and 2 (ordered by an observation sequence, per distinct code) until
+    it is applied again, and `_carried_codes` takes an
+    unreadable slot's code back from `_retained_reads`. This closes the
+    reload window between the drop and the section's apply. Live moves,
+    the setup apply and the in-place re-apply hold `_mutation_lock`, so
+    no staged cycle publishes older maps over them, and a retained code
+    that another entry's read ends is also ended in the mirror's
+    section. Rules 1 and 2 reconcile every waiting mirror section even
+    when no retained item remains; a staged cycle queues those mirror
+    edits with `after_commit`, since `clone_allocator` shares the Store.
+    A section keyed by a legacy slug that a committed same-lock confirm
+    explains is re-keyed at load, and rule 2 resolves keys the same way.
+  - An in-place range change runs no setup, so after
+    `coordinator_config_shell._sync_lock_config` rebuilds
+    `EventOverrides` the entry's evidence is re-applied against the new
+    range by the setup rule, with pending clears taken only from the
+    reconciled mirror section.
   - Add `_retained_reads` and the collision reports to
     `registry_mutation._PROJECTED_FIELDS`, so staged cycles clone them
     and publish them only after an acknowledged commit; a staged change
@@ -278,6 +308,10 @@ PR splits into further Phase 2 PRs (FR-082).
   code survives until B reads. A link switch through the rebind, a link
   change found at load, and a corrupt or unreadable slot cache each keep
   the evidence, and a same-lock confirm keeps slots and pending clears.
+  An in-place range widen keeps an unreadable slot's reserved code and
+  pending clear. During a reload another entry's cycle cannot issue
+  the reloading entry's codes before its section is applied. Removing
+  an entry whose registry commit fails still keeps its codes reserved.
   After a restart, B's persisted codes stay unissuable to A when A sets up
   first or B never sets up. Removing an entry keeps its codes reserved
   where another entry covers the slot. A restore after registry loss
@@ -309,8 +343,18 @@ purely additive.
   - It applies the three R0 rules before any write of that code. Where
     a code is not yet a current stay's working code, it is regenerated
     through `select_code` with the read code excluded.
-  - It emits the `code_reuse` report (diagnostics and one
-    notification). The report is persisted in the evidence Store and
+  - It emits the `code_reuse` report, one per slot, reused code and
+    set of affected stays, with its own `report_id` (diagnostics, also
+    on every other affected entry, and one notification per
+    report, raised once; a staged cycle raises it and
+    sets the report's `notified` in `after_commit`).
+    `code_reuse.end_resolved_reports` ends a report on an operator
+    re-issue, or once its stays are confirmed ended by their own
+    entry's cycle (buffered window passed, matched through
+    `fingerprint_history` so an extension keeps it open) or by entry
+    removal; unknown
+    status keeps it open, and registry ownership is not evidence. The report is
+    persisted in the evidence Store and
     restored with it, so it survives a restart. It ends only on an
     operator re-issue or when every affected current stay ends (FR-031);
     clearing the stale copy does not end it.
@@ -497,8 +541,11 @@ merges before 5c; the labels keep their numbering.
     snapshot's state.
   - Set the item's in-memory `settled_at` in a `finally` around the
     dispatch, so an acknowledged, failed or raising write settles it.
-  - End the item at the first read of its own lock and slot taken after
-    `settled_at`. No other read ends it. Once settled, it is also
+  - End the item at the first readable read of its own lock and slot
+    observed after the settle (`observed_seq` after `settled_seq`, never
+    wall-clock time), one that records the code or shows it
+    absent. A read that leaves the slot unreadable does not end it, and
+    no other read ends it. Once settled, it is also
     dropped when no managed range on its lock covers its slot (R0).
   - Keep `_in_flight` live only, outside `_PROJECTED_FIELDS`, so a
     staged publish never overwrites a dispatch or settle; a staged
@@ -516,7 +563,8 @@ merges before 5c; the labels keep their numbering.
 - Tests: scenario 19 (write part). A concurrent cycle of another entry
   cannot issue the code. A reload and a restart during an unsettled
   write keep the code reserved, in either setup order. A read during
-  the unsettled write keeps it, and a raising dispatch settles it.
+  the unsettled write keeps it, and a raising dispatch settles it. A
+  read after the settle that still finds the slot unreadable keeps it.
   Unloading or removing the writer keeps it while another entry covers
   the slot, and drops it once no managed range does.
 
