@@ -59,8 +59,9 @@ to each managed-slot row of the config entry diagnostics:
 | `refusal_resolution` | str or null | The "Resolves when" text for the kind |
 | `refusal_refreshes` | int | Consecutive refreshes the kind has applied (0 when none) |
 
-It also adds one optional field, `code_reuse`, holding the FR-031
-report cause (no code).
+It also adds one optional field, `code_reuse`: a list of str holding
+the cause of each open FR-031 report on the slot, one entry per report
+(no code), absent when the slot has no open report.
 
 The existing `last_set_refusal`, `last_update_times_refusal` and
 `last_clear_refusal` fields are replaced by these fields. The entry

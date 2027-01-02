@@ -177,14 +177,14 @@ only reported (R0).
   `_read_locks` in `registry_mutation._PROJECTED_FIELDS`. Like
   `_read_locks`, they change in a read, a re-issue or entry removal,
   which run on a staged allocator when the registry is protected. They
-  also change at the three live drop sites (see
-  [Dropping `_read_locks`](#dropping-_read_locks)), which move codes
-  from `_read_locks` to `_retained_reads` in one step under `_lock`, so
-  a staged publish before or after such a move leaves each code in one
-  of the two maps. `clone_allocator` deep-copies them and
-  `_publish_staged_state` copies them back only once the commit is
-  acknowledged; a discarded staged
-  allocator leaves them unchanged. `_in_flight` is not projected: a
+  also change on the live allocator at the three live drop sites, the
+  setup apply and the in-place re-apply (see
+  [Dropping `_read_locks`](#dropping-_read_locks)). Each of those holds
+  `_mutation_lock`, which a protected cycle holds from its clone to its
+  publish, so no staged publish can restore maps cloned before a live
+  change. `clone_allocator` deep-copies them and `_publish_staged_state`
+  copies them back only once the commit is acknowledged; a discarded
+  staged allocator leaves them unchanged. `_in_flight` is not projected: a
   dispatch adds an item and a settle sets `settled_at` on the live
   allocator under `_lock`, outside any staged operation, and a wholesale
   publish would overwrite those. The staged clone shares the live
@@ -225,7 +225,15 @@ Rules:
 - The move runs where the drop runs today. `async_register_entry`,
   `publish_state` and `_forget_removed_entry_gate` change the live
   allocator under `_lock`, so their move is a live change and saves at
-  once. `_mark_entry_removed_unlocked` in a protected removal and
+  once. It must also hold `_mutation_lock`, taken before `_lock`, as
+  `issuance` does around a protected cycle's clone, commit and
+  publish. `publish_state` runs inside a commit that already holds it
+  (`operation_lock_held`), and so does a protected removal;
+  `async_register_entry` takes it. The setup apply and the in-place
+  re-apply, which move codes back, take it too. Otherwise a cycle
+  cloned before the move could publish the old maps over it, and the
+  entry's next read of a smaller range would drop a code a sibling
+  still covers. `_mark_entry_removed_unlocked` in a protected removal and
   `track_read_lock` in a protected cycle run on a staged allocator, so
   their move follows the staged-cycle rule above: it is published with
   the projected fields, and its save is queued with `after_commit`.
@@ -241,11 +249,13 @@ Rules:
   takes the slot's code back: `_carried_codes` carries it from
   `_retained_reads` as it does from a prior `_read_locks` item, so the
   section never loses an unreadable slot's code.
-- Rules 1 and 2 keep ending these codes while they are retained. The
-  section in the mirror is not rewritten meanwhile, so a code rule 1
-  ended can come back into `_read_locks` when the section is applied.
-  That is intended: it over-reserves only until the entry's own next
-  read of the slot, which ends it again.
+- Rules 1 and 2 keep ending these codes while they are retained. When
+  one ends a retained code, it also removes that code from any entry
+  section in the mirror that holds it for the same `lock_key` and slot
+  and awaits its apply. When the ending read shows the slot empty, it
+  also ends that section's pending clear, since the read is independent
+  of RC's write (FR-012). The apply therefore never restores a code or
+  a clear that another entry's read has already ended.
 
 ## In-flight write reservation (FR-032)
 
@@ -342,17 +352,20 @@ Rules:
 A read creates the report. It is kept in memory on the allocator and
 persisted in the shared evidence Store's `collisions` list, so it is not
 rebuilt from reads and outlives the read that found it. One report is
-kept per slot.
+kept per slot and reused code, so a slot can hold more than one open
+report: a `stale_copy_cleared` report stays open after the slot clears,
+and a later collision in that slot adds a second report.
 
 <!-- markdownlint-disable MD013 -->
 
 | Field | Type | Meaning |
 |-------|------|---------|
+| `report_id` | str | Stable random ID, generated when the report is created and persisted with it. It keys the report's notification. |
 | `entry_id` | str | Entry whose managed slot the report names |
 | `lock_key` | str | Lock |
 | `slot` | int | Slot whose content reuses a current stay's code |
 | `rule` | `stale_copy_cleared` or `both_current` | Which R0 rule applied |
-| `identity_keys` | list of str | The affected current stays: the stay whose code the stale slot held, or both current stays |
+| `stays` | list of objects | The affected current stays: the stay whose code the stale slot held, or both current stays. Each has `identity_key`, the `entry_id` whose calendar lists it, `ends_at` (the buffered end, its end plus `code_buffer_after`, that the entry's calendar last showed) and `ended` (bool). |
 | `code` | str | The reused code, encoded with the Store's `salt`. It is never shown. |
 | `since` | ISO time | First refresh that found it |
 | `notified` | bool | The notification for this report was shown |
@@ -361,10 +374,12 @@ kept per slot.
 
 Rules:
 
-- The report appears in that slot's diagnostics.
+- Each open report appears in its slot's diagnostics (one `code_reuse`
+  cause per report).
 - Each report raises one persistent notification of its own (FR-031:
-  one notification per report), keyed by the report's `entry_id` and
-  `slot`, that names the slot and never codes or guests. It is shown
+  one notification per report), keyed by its `report_id`, so a second
+  report on the same slot never replaces the first. The notification
+  names the slot and never codes or guests. It is shown
   once: it is raised only while `notified` is false, and `notified` is
   set true when it is raised. On a staged cycle the report is new on
   the staged allocator, so the notification and the `notified` flag
@@ -381,17 +396,26 @@ Rules:
 - A restart restores it in `async_get_or_create_allocator` with the rest
   of the Store. Diagnostics show it again, and `notified` keeps the
   notification from being shown twice. Its end is checked by
-  `code_reuse.end_resolved_reports`, which `allocator/issuance` runs
-  over every open report, whichever entry it names, after the
-  comparison in each entry's cycle, and which entry removal runs too
-  (`_mark_entry_removed_unlocked` and `_forget_removed_entry_gate`,
-  which pass it the removed entry's ID). A stay has ended when no
-  registry owner with the stay's `identity_key` remains whose
-  `entry_id` is a configured entry other than the one being removed,
-  and it was re-issued when its record's code is no longer the reported
-  `code`. A stay of a removed entry therefore counts as ended, even
-  while the release guard keeps its owner or the removal's commit
-  fails.
+  `code_reuse.end_resolved_reports`. Registry ownership is not used as
+  evidence, because an ended stay can keep an owner and a current stay
+  can lack one during recovery. Only these mark a stay ended or the
+  reuse resolved:
+  - the cycle of the stay's own `entry_id`, built from a successful
+    calendar refresh, finds the stay's buffered window has passed, or
+    no longer lists the stay and its `ends_at` has passed. That cycle
+    also updates `ends_at` while it lists the stay. `allocator/issuance`
+    runs the check in each entry's cycle after the comparison, for that
+    entry's stays in every open report;
+  - entry removal (`_mark_entry_removed_unlocked` and
+    `_forget_removed_entry_gate`, whether or not the commit succeeds)
+    marks every stay of the removed entry ended;
+  - an operator re-issue of an affected stay completes
+    (`allocator/reissue`), which resolves the reuse.
+
+  While a stay's entry has not set up, or its calendar refresh fails,
+  the stay's status is unknown and `ended` stays unchanged, so the
+  report stays open. The report ends when every stay is `ended` or the
+  reuse is resolved.
 - The regenerate rule is not reported. It is ordinary code generation.
 
 ## Removed state

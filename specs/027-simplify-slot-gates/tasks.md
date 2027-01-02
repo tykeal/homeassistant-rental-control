@@ -27,8 +27,8 @@ when users see a change (FR-081) and its validation step. Paths are
 relative to the repository root and were checked against `main` at
 f5f8084; the anchors of T222 to T227 and the reworded T043, T044, T177 and
 T179 were checked at 2de561d, and those of T228 to T231 and the reworded
-T046, T064, T177, T178, T224, T225 and T227 at 79e23b8. Only the files a
-task creates do not exist yet. Tasks T222 to T231 were appended after
+T046, T060, T064, T175, T177, T178 and T224 to T227 at 79e23b8. Only the
+files a task creates do not exist yet. Tasks T222 to T231 were appended after
 analysis passes; each runs in the position of the group section (tests or
 implementation) it sits in, except T228, which runs before T046 and T224
 (see "Dependencies and execution order").
@@ -390,7 +390,12 @@ slot-mappings Store is unchanged (data-model.md, research R5).
   `_read_locks` item and before A's section is applied (T224); B cannot
   issue A's code, and A's evidence section and pending clear are saved
   unchanged in that window. Repeat for a lock-link commit's
-  `publish_state` before the reload (T228).
+  `publish_state` before the reload (T228). If B's read shows the slot
+  empty in that window, A's applied section neither restores the code
+  nor the pending clear, and A's next read finding the slot unreadable
+  carries nothing. A protected cycle of B cloned before the drop and
+  published after it leaves A's codes reserved, and A's next read of a
+  narrowed range does not drop a code B's range still covers.
 - [ ] T231 [P] [US6] In `tests/unit/test_allocator_lifecycle_guards.py`
   add the removal cases for `_forget_removed_entry_gate`: removing entry A
   when the protected snapshot is not ready, and when the registry commit
@@ -453,7 +458,8 @@ slot-mappings Store is unchanged (data-model.md, research R5).
   moved to `_retained_reads`, T228) back for the slots the new range
   covers (data-model.md, In-place config change). Re-apply whenever the
   update listener dropped the `_read_locks` item or `_sync_lock_config`
-  rebuilt `EventOverrides`.
+  rebuilt `EventOverrides`, holding `allocator._mutation_lock` before
+  `_lock` so a protected cycle cloned earlier cannot publish over it.
 - [ ] T047 [US6] Log an evidence Store save failure, and a failed or
   corrupt load, and expose `storage_unavailable` (bool) in the entry
   section of
@@ -496,7 +502,11 @@ slot-mappings Store is unchanged (data-model.md, research R5).
 - [ ] T228 [US6] At every site that drops an entry's `_read_locks` item,
   move the item's codes (carried unreadable-slot codes included) to
   `_retained_reads` under the lock key the read covered, under `_lock`,
-  instead of dropping them (data-model.md, Dropping `_read_locks`):
+  instead of dropping them. Live moves also hold `_mutation_lock`:
+  `async_register_entry` takes it before `_lock`, and `publish_state`
+  and the protected removal paths already run with it held, so a
+  protected cycle cloned before the move cannot publish the old maps
+  over it; T224's apply takes it too (data-model.md, Dropping `_read_locks`):
   `async_register_entry` in
   `custom_components/rental_control/allocator/allocator.py` (called on
   every setup or reload from `async_setup_entry`, and on an in-place
@@ -603,8 +613,12 @@ stand. **Depends on**: PR 3a.
   code; two current stays' codes stay unchanged and report `both_current`.
   A lockless entry is unaffected throughout (FR-033).
 - [ ] T060 [P] [US3] Create `tests/unit/test_code_reuse.py` (SPDX header):
-  the comparison ignores registry owners and aliases; the report is kept
-  per slot, raises one notification per report shown once (on a staged
+  the comparison ignores registry owners and aliases; a report is kept
+  per slot and reused code, so a second collision in a slot whose
+  `stale_copy_cleared` report is still open adds a second report with
+  its own `report_id` and notification and replaces neither, and that
+  slot's diagnostics row lists both causes in `code_reuse`; each
+  report raises one notification shown once (on a staged
   cycle only after the commit, with `notified` set then), names its slot
   and never codes or guests, and ends only when an operator re-issue resolves
   the reuse or every affected current stay ends (FR-031); clearing the
@@ -617,9 +631,13 @@ stand. **Depends on**: PR 3a.
   the `stale_copy_cleared` report stays after the stale slot clears and
   on later reads; it survives a restart, shows again in diagnostics and
   raises no second notification; it ends on an operator re-issue of the
-  affected stay, or when that stay ends. Removing the entry that owns
-  every affected stay ends the report, both when the removal commits
-  (with an owner the release guard retains) and through
+  affected stay, or when that stay's buffered window has passed in its
+  entry's cycle, even if the stay's registry owner remains. A current
+  stay with no registry owner (recovery) does not end it, and neither
+  does an entry that has not set up or whose calendar refresh fails.
+  Removing the entry that owns every affected stay ends the report, both
+  when the removal commits (with an owner the release guard retains) and
+  through
   `_forget_removed_entry_gate` (snapshot not ready, or the commit
   fails); a report that also names another entry's current stay stays
   open.
@@ -630,8 +648,8 @@ stand. **Depends on**: PR 3a.
   (SPDX header): after each read, intersect the lock's read codes with the
   registry's issued codes, independently of owners and aliases, and apply
   the three R0 rules before any write of a colliding code is dispatched;
-  keep the per-slot collision report with the fields and lifetime of
-  data-model.md. It adds no refusal kind (FR-004).
+  keep a collision report per slot and reused code with the fields and
+  lifetime of data-model.md. It adds no refusal kind (FR-004).
 - [ ] T063 [US3] Call it from `custom_components/rental_control/allocator/issuance.py`
   after `track_read_lock`, and regenerate a code that is not yet a current
   stay's working code through `select_code` with the read code excluded.
@@ -641,26 +659,29 @@ stand. **Depends on**: PR 3a.
   on a live cycle) and saves the evidence Store, following the
   once-per-announcement pattern of
   `custom_components/rental_control/allocator/conflict_notices.py`, and add
-  the optional `code_reuse` cause to the slot rows in
+  the optional `code_reuse` list (one cause per open report) to the slot
+  rows in
   `custom_components/rental_control/coordinator_helpers/slot_write_diagnostics.py`.
 - [ ] T227 [US3] Persist the collision reports in the evidence Store's
   `collisions` list (`custom_components/rental_control/allocator/evidence_store.py`,
-  code encoded with the Store salt, with `entry_id`, `identity_keys` and
-  `notified`), restore them with the Store in `async_get_or_create_allocator`
-  in `custom_components/rental_control/allocator/singleton.py`, and end a
+  code encoded with the Store salt, with `report_id`, `entry_id`,
+  `stays` and `notified`; one report per slot and reused code), restore
+  them with the Store in `async_get_or_create_allocator` in
+  `custom_components/rental_control/allocator/singleton.py`, and end a
   report in `end_resolved_reports` in
   `custom_components/rental_control/allocator/code_reuse.py` only when an
-  affected stay's code was re-issued or every affected current stay has
-  ended, never on a clear or a read (FR-031). Run it over every open
-  report from `custom_components/rental_control/allocator/issuance.py`
-  after each cycle's comparison (T063), and from both removal paths,
+  affected stay's operator re-issue completed or every affected stay is
+  marked `ended`, never on a clear or a read (FR-031). Do not use
+  registry ownership as evidence. Mark a stay ended only from the cycle
+  of its own entry with a successful calendar refresh (its buffered
+  window has passed, or it is no longer listed and its `ends_at` has
+  passed), run from `custom_components/rental_control/allocator/issuance.py`
+  after each cycle's comparison (T063), or from both removal paths,
   `_mark_entry_removed_unlocked` and `_forget_removed_entry_gate` in
   `custom_components/rental_control/allocator/allocator_lifecycle.py`
-  (T225), passing the removed entry's ID. A stay of a removed entry
-  counts as ended: an owner whose `entry_id` is the removed entry, or no
-  longer a configured entry, does not keep the stay current, even when
-  the release guard retains it or the commit fails. Stage the reports through
-  `registry_mutation._PROJECTED_FIELDS`, as T041.
+  (T225), whether or not the commit succeeds. An entry that has not set
+  up, or whose calendar refresh fails, leaves its stays unchanged. Stage
+  the reports through `registry_mutation._PROJECTED_FIELDS`, as T041.
 
 ### Status, release note and validation (PR 3b)
 

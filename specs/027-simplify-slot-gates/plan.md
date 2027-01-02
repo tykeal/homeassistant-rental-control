@@ -271,7 +271,11 @@ PR splits into further Phase 2 PRs (FR-082).
     `track_read_lock`. A drop leaves the entry's section in the Store
     unchanged until it is applied again, and `_carried_codes` takes an
     unreadable slot's code back from `_retained_reads`. This closes the
-    reload window between the drop and the section's apply.
+    reload window between the drop and the section's apply. Live moves,
+    the setup apply and the in-place re-apply hold `_mutation_lock`, so
+    no staged cycle publishes older maps over them, and a retained code
+    that another entry's read ends is also ended in the mirror's
+    section.
   - An in-place range change runs no setup, so after
     `coordinator_config_shell._sync_lock_config` rebuilds
     `EventOverrides` the entry's evidence and pending clears are
@@ -330,11 +334,14 @@ purely additive.
   - It applies the three R0 rules before any write of that code. Where
     a code is not yet a current stay's working code, it is regenerated
     through `select_code` with the read code excluded.
-  - It emits the `code_reuse` report (diagnostics and one
-    notification per report, raised once; a staged cycle raises it and
+  - It emits the `code_reuse` report, one per slot and reused code
+    with its own `report_id` (diagnostics and one notification per
+    report, raised once; a staged cycle raises it and
     sets the report's `notified` in `after_commit`).
-    `code_reuse.end_resolved_reports` checks every open report's end
-    after each cycle's comparison and on entry removal. The report is
+    `code_reuse.end_resolved_reports` ends a report on an operator
+    re-issue, or once its stays are confirmed ended by their own
+    entry's cycle (buffered window passed) or by entry removal; unknown
+    status keeps it open, and registry ownership is not evidence. The report is
     persisted in the evidence Store and
     restored with it, so it survives a restart. It ends only on an
     operator re-issue or when every affected current stay ends (FR-031);
