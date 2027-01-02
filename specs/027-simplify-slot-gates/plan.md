@@ -270,8 +270,9 @@ PR splits into further Phase 2 PRs (FR-082).
     `_mark_entry_removed_unlocked` and the lockless branch of
     `track_read_lock`. Unload, a live drop and an `EventOverrides`
     rebuild capture the entry's live state (codes and pending clears)
-    into its mirror section once; the section is then left unchanged
-    except by rules 1 and 2 (read-time ordered, per distinct code) until
+    into its mirror section once; startup marks every loaded section
+    the same way. The section is then left unchanged except by rules 1
+    and 2 (ordered by an observation sequence, per distinct code) until
     it is applied again, and `_carried_codes` takes an
     unreadable slot's code back from `_retained_reads`. This closes the
     reload window between the drop and the section's apply. Live moves,
@@ -541,7 +542,8 @@ merges before 5c; the labels keep their numbering.
   - Set the item's in-memory `settled_at` in a `finally` around the
     dispatch, so an acknowledged, failed or raising write settles it.
   - End the item at the first readable read of its own lock and slot
-    taken after `settled_at`, one that records the code or shows it
+    observed after the settle (`observed_seq` after `settled_seq`, never
+    wall-clock time), one that records the code or shows it
     absent. A read that leaves the slot unreadable does not end it, and
     no other read ends it. Once settled, it is also
     dropped when no managed range on its lock covers its slot (R0).

@@ -21,16 +21,17 @@ is unchanged. The feature also removes several structures (see
 The evidence lives in two places:
 
 - **Memory**: `DoorCodeAllocator._read_locks[entry_id]`, which already
-  exists and keeps its shape (`ObservedLock`, codes per slot, unknown
-  slots), plus `EventOverrides._pending_clear_slots`, extended as shown
-  below. A new shared map, `DoorCodeAllocator._retained_reads`, keyed
-  by `(lock_key, slot)` and not by entry, with each distinct code kept
-  as its own item (with its `read_at`), holds the evidence kept for
-  slots no entry's current link and range cover any more. It also holds
-  an entry's codes from the moment main drops its `_read_locks` item
-  until its section is applied again (see
-  [Dropping `_read_locks`](#dropping-_read_locks)). The evidence Store
-  keeps an in-memory mirror of the payload it saves.
+  exists (`ObservedLock`, codes per slot, unknown slots) and gains a
+  per-slot read stamp (`read_at` and `read_seq`, see
+  [Observation order](#observation-order)), plus
+  `EventOverrides._pending_clear_slots`, extended as shown below. A new
+  shared map, `DoorCodeAllocator._retained_reads`, keyed by `(lock_key,
+  slot)` and not by entry, with each distinct code kept as its own item
+  (with its `read_at` and `read_seq`), holds the evidence kept for slots no
+  entry's current link and range cover any more. It also holds an entry's
+  codes from the moment main drops its `_read_locks` item until its section
+  is applied again (see [Dropping `_read_locks`](#dropping-_read_locks)).
+  The evidence Store keeps an in-memory mirror of the payload it saves.
 - **Persisted**: the shared evidence Store `rental_control.read_evidence`
   (one file for all entries, Store version 1), which is new.
 
@@ -67,7 +68,7 @@ only reported (R0).
 | `slots[n].read_at` | ISO time | When `code` was last read: the `observed_at` stamp of the `CycleObservation` that read it, taken when the slot states were sampled |
 | `slots[n].pending_clear` | object or absent | Present while a clear is retained for retry (FR-012, FR-013) |
 | `pending_clear.identity_key` | str or null | Reservation identity the slot held when the clear was planned |
-| `pending_clear.since` | ISO time | First refresh that planned the clear |
+| `pending_clear.since` | ISO time | First refresh that planned the clear. In memory the clear also holds `planned_seq` (see [Observation order](#observation-order)); it is not persisted. |
 | `pending_clear.attempts` | int | Dispatches so far. This drives escalation (reset, then name and PIN) and the FR-053 count. |
 | `retained` | list of objects | Evidence kept for slots no entry's current link and range cover (FR-040). Each item has `lock_key`, `slot`, `code` (encoded with `salt`) and `read_at`; a slot can hold several items with different codes. It belongs to no entry. |
 | `in_flight` | list of objects | In-flight write reservations of every entry (FR-032), see below |
@@ -86,10 +87,11 @@ only reported (R0).
   in `recovery.unrecorded_lock_codes`, reserved against issuance, until
   one of these happens:
   1. any entry's read of the same `lock_key` shows that slot readable
-     and without the code, in a read taken after the code's `read_at`.
-     The end does not depend on which entry made the read. The read's
-     observation time, not the time its cycle publishes, is compared,
-     so an older observation processed late never ends newer evidence;
+     and without the code, in a read observed after the code's read
+     (see [Observation order](#observation-order)). The end does not
+     depend on which entry made the read. The observation order, not
+     the time a cycle publishes, is compared, so an older observation
+     processed late never ends newer evidence;
   2. no entry's managed range on that `lock_key` covers the slot any
      more. This is R0: a reservation outside every managed range is
      dropped. "Every entry" means every configured RC config entry
@@ -97,6 +99,22 @@ only reported (R0).
      options, whether or
      not it has set up yet. Load order at startup therefore cannot
      drop a reservation (SC-008).
+- **Observation order.** <a id="observation-order"></a>The allocator
+  keeps a process-wide counter. `build_cycle_observation` takes the
+  next value as `CycleObservation.observed_seq`, with an
+  `observed_at` wall-clock stamp, when the slot states are sampled and
+  before any await. Each recorded code keeps the `read_seq` and
+  `read_at` of the last readable read that showed it, in
+  `_read_locks`, `_retained_reads` and the mirror; an unreadable carry,
+  a drop, a capture and a save keep the original stamp and never take
+  the carrying cycle's. A pending clear takes the next value as
+  `planned_seq` when it is planned, and an in-flight item takes one as
+  `settled_seq` when it settles. "Observed after" compares these
+  sequence numbers only, so a wall-clock adjustment never reorders
+  reads. The counter restarts each process, so evidence, clears and
+  in-flight items restored from the Store get sequence 0 and count as
+  older than every read of the new process. `read_at` is kept for
+  diagnostics and persistence only.
 - **Restoring.** The Store is loaded once per process, in
   `allocator/singleton.async_get_or_create_allocator`, after
   `allocator.async_load()` returns, whatever its activation outcome, and
@@ -106,7 +124,11 @@ only reported (R0).
   once, as retained codes under the section's `lock_key`, so an entry
   that sets up late, fails setup or is disabled never leaves its codes
   unreserved during another entry's cycles; rules 1 and 2 apply to them
-  meanwhile. A section still keyed by a legacy lock slug, because a
+  meanwhile. Every loaded section is marked awaiting apply there, and
+  keeps the mark until its entry's setup applies it, so rules 1 and 2
+  reconcile it (see [Dropping `_read_locks`](#dropping-_read_locks))
+  and a late setup never restores a code or clear a sibling's read has
+  already ended. A section still keyed by a legacy lock slug, because a
   same-lock confirm committed while its entry was unloaded
   (`lock_link.slot_cache_confirmed`), is re-keyed there to the
   confirmed Keymaster ID before its codes are reserved. Rule 2 resolves
@@ -182,7 +204,8 @@ only reported (R0).
   therefore keeps its code reserved and its clear retried across a
   range widen (US6).
 - **Ending a pending clear.** `pending_clear` is removed in either case:
-  - a read independent of RC's own write shows the slot empty (FR-012);
+  - a read independent of RC's own write, observed after the clear's
+    `planned_seq`, shows the slot empty (FR-012);
   - the plan selects the stay whose code the slot shows, so the slot
     is updated in place (FR-011, FR-013).
 - **Storage failure.** A save failure is logged and shown in diagnostics
@@ -280,9 +303,13 @@ Rules:
 - The codes return to `_read_locks` when the section is applied at
   setup or re-applied after an in-place config change. A read that
   finds one of the entry's slots unreadable on the same lock also
-  takes the slot's code back: `_carried_codes` carries it from
-  `_retained_reads` as it does from a prior `_read_locks` item, so the
-  section never loses an unreadable slot's code.
+  takes the slot's code back: `_carried_codes` carries the entry's own
+  code, the one its prior `_read_locks` item or its mirror section
+  holds for the slot, with its original stamp, from `_retained_reads`
+  as it does from a prior `_read_locks` item. It never takes another
+  retained code for the slot, which stays reserved, so the section
+  never loses an unreadable slot's code and never adopts another
+  section's.
 - Rules 1 and 2 keep ending these codes while they are retained. They
   also reconcile every entry section in the mirror that awaits its
   apply, whether or not a retained item for the slot remains (two
@@ -290,14 +317,17 @@ Rules:
   removes the shared retained item). Applying a section moves into
   `_read_locks` only the retained item with that section's code, so a
   different code another waiting section holds for the slot stays
-  reserved. A readable read of a `lock_key` taken after a section's
-  code's `read_at` removes that code for the slot from the section if
-  the read does not show it, and when the read shows the slot empty it
-  also ends the section's pending clear, since the read is independent of
-  RC's write (FR-012). Rule 2 removes from such a section any slot no
-  configured entry's range covers. The apply therefore never restores a code
-  or a clear that another entry's read or a range retirement has already
-  ended.
+  reserved. A retained item another waiting section also holds stays
+  until that section is applied or reconciled too, and keeps the newest
+  `read_seq` and `read_at` any holder contributed. A readable read of a
+  `lock_key` observed after a section's code's `read_seq` removes that
+  code for the slot from the section if the read does not show it, and
+  when the read shows the slot empty and was observed after the
+  clear's `planned_seq` it also ends the section's pending clear, since the
+  read is independent of RC's write (FR-012). Rule 2 removes from such a
+  section any slot no configured entry's range covers. The apply therefore
+  never restores a code or a clear that another entry's read or a range
+  retirement has already ended.
 
 ## In-flight write reservation (FR-032)
 
@@ -316,7 +346,7 @@ reservation.
 | `slot` | int | Target slot |
 | `code` | str | Encoded code (persisted form) |
 | `dispatched_at` | ISO time | When the write was dispatched |
-| `settled_at` | time or null | In memory only, never persisted. When the dispatch settled (acknowledged, failed or raised). Null while the write is unsettled. |
+| `settled_at` | time or null | In memory only, never persisted. When the dispatch settled (acknowledged, failed or raised), with its `settled_seq`. Null while the write is unsettled. |
 
 Rules:
 
@@ -325,6 +355,9 @@ Rules:
   it for every entry.
 - `settled_at` is set in a `finally` around the `async_fire_set_code`
   call, so an acknowledged, failed or raising dispatch all settle it.
+  The settle also takes `settled_seq`, and "taken after `settled_at`"
+  below compares the read's `observed_seq` with it (see
+  [Observation order](#observation-order)).
 - It ends at the first readable read of its own `lock_key` and `slot`
   taken after `settled_at`: a read that either records the code (the
   evidence rule takes over) or shows it absent. A read that leaves the
@@ -345,7 +378,8 @@ Rules:
   `allocator.async_load()` returns, whatever its activation outcome. This
   runs before any entry's first cycle, so setup order cannot let one
   entry issue another's unsettled code (SC-008). A restored item counts
-  as settled at restore, because no write survives the process. A reload
+  as settled at restore, with `settled_seq` 0, because no write
+  survives the process. A reload
   keeps the item in memory.
 
 ## Held record change (FR-032)
