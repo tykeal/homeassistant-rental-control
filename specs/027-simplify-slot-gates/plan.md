@@ -268,8 +268,11 @@ PR splits into further Phase 2 PRs (FR-082).
     `lock_link_transition._Transition.publish_state`,
     `allocator_lifecycle._forget_removed_entry_gate`,
     `_mark_entry_removed_unlocked` and the lockless branch of
-    `track_read_lock`. A drop leaves the entry's section in the Store
-    unchanged until it is applied again, and `_carried_codes` takes an
+    `track_read_lock`. Unload, a live drop and an `EventOverrides`
+    rebuild capture the entry's live state (codes and pending clears)
+    into its mirror section once; the section is then left unchanged
+    except by rules 1 and 2 (read-time ordered, per distinct code) until
+    it is applied again, and `_carried_codes` takes an
     unreadable slot's code back from `_retained_reads`. This closes the
     reload window between the drop and the section's apply. Live moves,
     the setup apply and the in-place re-apply hold `_mutation_lock`, so
